@@ -141,4 +141,33 @@
     <string name="listen_together_create_footer">6자리 코드를 받아요. 코드가 있는 사람은 누구나 참여할 수 있어요.</string>
     <string name="lyrics">가사</string>
     <string name="show_audio_quality">음질 표시</string>
+    <!-- Listen together: copy the desktop code held as literals; English stays at the call site. -->
+    <string name="d_lt_start_party">방 만들기</string>
+    <string name="d_lt_start_party_subtitle">친구들에게 보일 이름과 들어올 수 있는 인원을 정해요.</string>
+    <string name="d_lt_nickname">닉네임</string>
+    <string name="d_lt_party_size">인원</string>
+    <string name="d_lt_join_party">방 참여하기</string>
+    <string name="d_lt_join_party_subtitle">먼저 코드를 입력해요. 들어가기 전에 누가 있는지 볼 수 있어요.</string>
+    <string name="d_lt_party_code">방 코드</string>
+    <string name="d_lt_look_up_party">방 찾기</string>
+    <string name="d_lt_party_server">같이 듣기 서버</string>
+    <string name="d_lt_party_server_hint">비워 두면 이 빌드에 들어 있는 서버를 써요.</string>
+    <string name="d_lt_custom_server">직접 입력한 서버 주소</string>
+    <string name="d_lt_test">확인</string>
+    <string name="d_lt_back">뒤로</string>
+    <string name="d_lt_leave_party">방 나가기</string>
+    <string name="d_lt_party_code_caps">방 코드</string>
+    <string name="d_lt_scan_or_copy">폰으로 QR을 찍거나 초대 링크를 복사하세요</string>
+    <string name="d_lt_copy_invite">초대 링크 복사</string>
+    <string name="d_lt_now_playing_caps">지금 재생 중</string>
+    <string name="d_lt_nothing_playing_yet">아직 재생 중인 곡이 없어요</string>
+    <string name="d_lt_host_play_hint">곡을 재생하면 모두에게 나와요.</string>
+    <string name="d_lt_up_next_caps">다음 곡</string>
+    <string name="d_lt_shared_queue_empty">함께 쓰는 대기열이 비어 있어요</string>
+    <string name="d_lt_listening_caps">듣는 사람</string>
+    <string name="d_lt_host_controls_caps">방장 설정</string>
+    <string name="d_lt_only_host_controls">나만 재생을 조작할 수 있게</string>
+    <string name="d_lt_guests_can_pause">참여자도 자기 기기에서는 일시정지할 수 있어요.</string>
+    <string name="d_lt_never_removes">이미 들어온 사람은 내보내지 않아요.</string>
+    <string name="d_lt_activity_caps">활동</string>
 </resources>

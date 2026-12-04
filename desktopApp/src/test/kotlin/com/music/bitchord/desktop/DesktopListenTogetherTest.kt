@@ -32,4 +32,28 @@ class DesktopListenTogetherTest {
             )
         }
     }
+
+    // KO: an invite opens the page of the server the party is on; only upstream's uses upstream's.
+    @Test
+    fun `an invite links to the page of the party's own server`() {
+        val griffin = "https://griffin-music.party"
+        val upstream = DesktopListenTogether.UPSTREAM_SERVER
+        val upstreamPage = com.music.bitchord.data.listentogether.JamInvite.url("ABC123")
+        assertEquals("$griffin/invite/ABC123", DesktopListenTogether.inviteUrlFor("abc123", null, griffin))
+        assertEquals("$griffin/invite/ABC123", DesktopListenTogether.inviteUrlFor("abc123", "$griffin/", griffin))
+        assertEquals(upstreamPage, DesktopListenTogether.inviteUrlFor("ABC123", upstream, griffin))
+        assertEquals(upstreamPage, DesktopListenTogether.inviteUrlFor("ABC123", null, upstream))
+        assertEquals(upstreamPage, DesktopListenTogether.inviteUrlFor("ABC123", null, ""))
+        assertEquals("https://party.example.com/invite/ABC123", DesktopListenTogether.inviteUrlFor("ABC123", "https://party.example.com", griffin))
+    }
+
+    @Test
+    fun `a pasted invite link from any server gives its code`() {
+        assertEquals("ABC123", DesktopListenTogether.inviteCode("https://griffin-music.party/invite/abc123"))
+        assertEquals("ABC123", DesktopListenTogether.inviteCode(" https://griffin-music.party/invite/ABC123?noapp=1 "))
+        assertEquals("ABC123", DesktopListenTogether.inviteCode("https://party.example.com/base/invite/ABC123"))
+        assertEquals(null, DesktopListenTogether.inviteCode("ABC123"))
+        assertEquals(null, DesktopListenTogether.inviteCode("https://griffin-music.party/invite/ABC12"))
+        assertEquals(null, DesktopListenTogether.inviteCode("https://griffin-music.party/invite/ABC1234"))
+    }
 }

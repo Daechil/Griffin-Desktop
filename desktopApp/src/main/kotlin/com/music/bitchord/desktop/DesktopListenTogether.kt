@@ -243,12 +243,25 @@ internal object DesktopListenTogether {
     fun myAvatarUrl(): String? = identity()?.avatar
 
     /** Public invite for the server that actually owns the current membership. */
-    fun inviteUrl(code: String): String {
-        val server = activePartyServerBase
-        return if (server.isNullOrBlank() || server == DEFAULT_SERVER) {
+    fun inviteUrl(code: String): String = inviteUrlFor(code, activePartyServerBase, DEFAULT_SERVER)
+
+    // KO: Griffin's default server has its own invite page (griffin-music.party/invite/CODE, which
+    // opens Griffin), so only a party on upstream's server links to upstream's page — as Android's
+    // JamInviteLink.shareUrl does.
+    internal const val UPSTREAM_SERVER = "https://bitchord-listen-together.onrender.com"
+
+    private val INVITE_LINK = Regex("""^https?://[^/\s]+(?:/[^\s]*)?/invite/([A-Za-z0-9]{6})(?:[/?#]\S*)?$""", RegexOption.IGNORE_CASE)
+
+    /** KO: the code in any server's invite link (griffin-music.party/invite/CODE), or null. */
+    internal fun inviteCode(text: String): String? =
+        INVITE_LINK.matchEntire(text.trim())?.groupValues?.get(1)?.uppercase()
+
+    internal fun inviteUrlFor(code: String, partyServer: String?, defaultServer: String): String {
+        val base = (partyServer?.takeIf { it.isNotBlank() } ?: defaultServer).trim().trimEnd('/')
+        return if (base.isBlank() || base.equals(UPSTREAM_SERVER, ignoreCase = true)) {
             JamInvite.url(code)
         } else {
-            "$server/invite/${code.uppercase()}"
+            "$base/invite/${code.uppercase()}"
         }
     }
 
