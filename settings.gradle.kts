@@ -18,6 +18,9 @@ dependencyResolutionManagement {
 rootProject.name = "BitChord"
 include(":shared")
 include(":sharedUi")
+// KO: the Windows/desktop app upstream dropped on 2026-10-16 (e4dd63d8), restored.
+include(":desktopUi")
+include(":desktopApp")
 
 // The Android module only when there is an SDK to build it against. A machine
 // set up for the desktop alone has none, and including it there fails at
