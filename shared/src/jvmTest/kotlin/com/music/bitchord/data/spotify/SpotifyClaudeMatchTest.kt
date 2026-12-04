@@ -8,6 +8,21 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SpotifyClaudeMatchTest {
+    /**
+     * KO: [SpotifyClaudeMatch.match] with every lookup a test does not give answered offline. Left to
+     * their defaults, the album and video lookups went to YouTube Music for real: where it answers
+     * (CI), "God-ish" turned up candidates and Claude was asked; where it does not, the test passed.
+     */
+    private suspend fun match(
+        track: SpotifyTrack,
+        useClaude: Boolean,
+        search: suspend (String) -> List<Song>,
+        searchVideos: suspend (String) -> List<Song> = { emptyList() },
+        searchAlbumTracks: suspend (album: String, performer: String) -> List<Song> = { _, _ -> emptyList() },
+        askClaude: suspend (List<Song>, askForSearches: Boolean, fromAlbum: Set<String>) -> SpotifyClaudeMatch.Answer? =
+            { _, _, _ -> null },
+    ) = SpotifyClaudeMatch.match(track, useClaude, search, searchVideos, searchAlbumTracks, askClaude)
+
     private fun track(title: String, artist: String, seconds: Int = 0) =
         SpotifyTrack(id = "t", title = title, artist = artist, album = null, durationMs = seconds * 1000, imageUrl = null)
     private fun song(title: String, artist: String, length: String? = null) =
@@ -45,7 +60,7 @@ class SpotifyClaudeMatchTest {
 
     @Test
     fun `searches turned away are not an answer`() = kotlinx.coroutines.runBlocking {
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             track("God-ish", "PinocchioP", 200),
             useClaude = true,
             search = { throw SpotifyClaudeMatch.SearchRefused(it) },
@@ -57,7 +72,7 @@ class SpotifyClaudeMatchTest {
 
     @Test
     fun `searches that find nothing are the answer, without a call`() = kotlinx.coroutines.runBlocking {
-        val outcome = SpotifyClaudeMatch.match(track("Nonexistent", "Nobody", 200), useClaude = true, search = { emptyList() })
+        val outcome = match(track("Nonexistent", "Nobody", 200), useClaude = true, search = { emptyList() })
         assertNull(outcome.song)
         assertEquals(0, outcome.claudeCalls)
         assertTrue(outcome.settled)
@@ -65,7 +80,7 @@ class SpotifyClaudeMatchTest {
 
     @Test
     fun `a plain match by the rules is settled`() = kotlinx.coroutines.runBlocking {
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             track("God-ish", "PinocchioP", 200),
             useClaude = true,
             search = { listOf(song("God-ish", "PinocchioP", "3:20")) },
@@ -77,7 +92,7 @@ class SpotifyClaudeMatchTest {
     @Test
     fun `when Claude cannot answer, the rules' pick still plays`() = kotlinx.coroutines.runBlocking {
         // No key in tests, so the call is refused, as when a limit is reached on a phone.
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             track("God-ish", "PinocchioP", 200),
             useClaude = true,
             search = { listOf(song("God-ish (神っぽいな)", "ピノキオピー", "3:21")) },
@@ -99,22 +114,22 @@ class SpotifyClaudeMatchTest {
 
     @Test
     fun `no results and refused searches say so`() = kotlinx.coroutines.runBlocking {
-        val empty = SpotifyClaudeMatch.match(track("Nothing", "Nobody", 200), useClaude = true, search = { emptyList() })
+        val empty = match(track("Nothing", "Nobody", 200), useClaude = true, search = { emptyList() })
         assertEquals(SpotifyClaudeMatch.MissKind.NO_RESULTS, empty.miss?.kind)
-        val refused = SpotifyClaudeMatch.match(track("Nothing", "Nobody", 200), useClaude = true, search = { throw SpotifyClaudeMatch.SearchRefused(it) })
+        val refused = match(track("Nothing", "Nobody", 200), useClaude = true, search = { throw SpotifyClaudeMatch.SearchRefused(it) })
         assertEquals(SpotifyClaudeMatch.MissKind.UNREACHABLE, refused.miss?.kind)
     }
 
     @Test
     fun `with nothing of the right length, the performer's own songs are searched`() = kotlinx.coroutines.runBlocking {
         val asked = mutableListOf<String>()
-        SpotifyClaudeMatch.match(
+        match(
             track("Galaxy", "BOL4", 210),
             useClaude = false,
             search = { q -> asked += q; if (q == "BOL4") listOf(song("우주를 줄게", "볼빨간사춘기", "3:31")) else listOf(song("Galaxy", "Someone", "2:40")) },
         )
         // Without Claude the rules' path stops early; with it, the performer search follows.
-        val withClaude = SpotifyClaudeMatch.match(
+        val withClaude = match(
             track("Galaxy", "BOL4", 210),
             useClaude = true,
             search = { q -> asked += q; if (q == "BOL4") listOf(song("우주를 줄게", "볼빨간사춘기", "3:31")) else listOf(song("Galaxy", "Someone", "2:40")) },
@@ -137,7 +152,7 @@ class SpotifyClaudeMatchTest {
     fun `music videos are looked at only when no song has the length`() = kotlinx.coroutines.runBlocking {
         var videoSearches = 0
         val video = Song(videoId = "mv", title = "シックマン", artist = "Chinozo", thumbnailUrl = null, durationText = "2:58", isVideo = true)
-        SpotifyClaudeMatch.match(
+        match(
             track("シックマン", "Chinozo, GANMI", 177),
             useClaude = true,
             search = { listOf(song("シェーマ", "Chinozo", "3:28")) },
@@ -145,7 +160,7 @@ class SpotifyClaudeMatchTest {
         )
         assertEquals(1, videoSearches)
         // A song of the right length found: no video search at all.
-        SpotifyClaudeMatch.match(
+        match(
             track("Lemon", "Kenshi Yonezu", 255),
             useClaude = true,
             search = { listOf(song("Lemon", "Kenshi Yonezu", "4:16")) },
@@ -158,7 +173,7 @@ class SpotifyClaudeMatchTest {
     fun `the track's own album is opened when the searches miss it`() = kotlinx.coroutines.runBlocking {
         val track = SpotifyTrack(id = "t", title = "ヒバナ -Reloaded-", artist = "DECO*27", album = "アンドロイドガール", durationMs = 206_000, imageUrl = null)
         var albumAsked: Pair<String, String>? = null
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             track,
             useClaude = true,
             search = { listOf(song("HIBANA", "SHUHEI ENDO", "3:51")) },
@@ -176,7 +191,7 @@ class SpotifyClaudeMatchTest {
     @Test
     fun `a song of the right length but another title does not keep the videos away`() = kotlinx.coroutines.runBlocking {
         val video = Song(videoId = "mv", title = "TheFatRat - Rise Up", artist = "TheFatRat", thumbnailUrl = null, durationText = "2:49", isVideo = true)
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             track("Rise Up", "TheFatRat", 169),
             useClaude = true,
             // "Sunlight" is the right length, so the first round looks no further.
@@ -197,7 +212,7 @@ class SpotifyClaudeMatchTest {
     @Test
     fun `same title, performer and length need no Claude`() = kotlinx.coroutines.runBlocking {
         var asked = 0
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             track("September", "Earth, Wind & Fire", 215),
             useClaude = true,
             search = {
@@ -215,7 +230,7 @@ class SpotifyClaudeMatchTest {
     @Test
     fun `a podcast episode is not looked for as a song`() = kotlinx.coroutines.runBlocking {
         val episode = SpotifyTrack(id = "episode:abc", title = "Ep. 12 - Lemon talk", artist = "", album = null, durationMs = 0, imageUrl = null)
-        val outcome = SpotifyClaudeMatch.match(
+        val outcome = match(
             episode,
             useClaude = true,
             search = { error("searched for an episode") },
