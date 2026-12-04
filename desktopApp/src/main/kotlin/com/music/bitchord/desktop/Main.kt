@@ -41,6 +41,8 @@ fun main() {
     LyricsTranslation.cacheDir = DesktopMediaCache.directory.toFile()
     // KO: Tidal/Qobuz sessions (sealed with DPAPI on Windows), before the sources are built.
     DesktopLossless.install()
+    // KO: Claude translation, pronunciation and furigana choices (the key sealed with DPAPI on Windows).
+    DesktopLyricsSettings.install()
     // The Spotify library both apps share, on the tokens the web player mints in JavaFX.
     SpotifyLibrary.auth = SpotifyLibrary.Auth {
         DesktopSpotifyToken.accessToken()?.let { SpotifyLibrary.Tokens(it, DesktopSpotifyToken.clientToken()) }

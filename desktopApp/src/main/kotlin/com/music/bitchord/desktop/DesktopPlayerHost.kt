@@ -6,13 +6,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.music.bitchord.data.canvas.CanvasArtwork
+import com.music.bitchord.data.lyrics.Furigana
+import com.music.bitchord.data.lyrics.HangulReading
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.lyrics.LyricsTranslation
+import com.music.bitchord.data.lyrics.SongBackgrounds
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.LastPlayerScreen
 import com.music.bitchord.data.settings.MixBlend
+import com.music.bitchord.data.settings.MixTransitionView
+import com.music.bitchord.data.settings.PlayerTheme
 import com.music.bitchord.data.settings.SmartAnalysis
 import com.music.bitchord.data.settings.TransitionWindow
 import com.music.bitchord.ui.player.AudioOutputDevice
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
@@ -133,27 +139,134 @@ internal object DesktopPlayerHost : PlayerHost {
         }
         .stateIn(scope, SharingStarted.Eagerly, PartyUi())
 
+    override fun claudeTranslationLive(): Boolean = DesktopLyricsSettings.claudeLive
+
+    /**
+     * KO: as the phone's, without its batch translation: Claude where it is on and usable, Google
+     * Translate otherwise or when Claude fails. A long press ([fresh]) asks again, reading the song's
+     * background first where that is on.
+     */
     override suspend fun translateLyrics(
         trackId: String,
         lines: List<LyricLine>,
         targetLanguageTag: String,
-    ): LyricsTranslationResult =
-        when (val result = LyricsTranslation.translate(trackId, lines, targetLanguageTag)) {
-            is LyricsTranslation.Result.Translated -> LyricsTranslationResult.Translated(result.lines)
+        fresh: Boolean,
+        cacheOnly: Boolean,
+    ): LyricsTranslationResult {
+        val claudeLive = DesktopLyricsSettings.claudeLive
+        if (fresh && claudeLive) {
+            SongBackgrounds.nameOf(trackId)?.let { name ->
+                runCatching { SongBackgrounds.ensure(name, targetLanguageTag, lines.map { it.text }) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
+        }
+        val result = LyricsTranslation.translate(
+            trackId, lines, targetLanguageTag, fresh = fresh, cacheOnly = cacheOnly,
+        )
+        return when (result) {
+            is LyricsTranslation.Result.Translated -> LyricsTranslationResult.Translated(
+                lines = result.lines,
+                byClaude = result.engine == LyricsTranslation.Engine.CLAUDE,
+                // A Google answer read from storage only "fell back" when Claude would have been asked.
+                claudeFellBack = result.claudeFellBack && (!cacheOnly || claudeLive),
+                claudeFailure = result.claudeFailure,
+                sonnetStandIn = result.sonnetStandIn,
+                fromCache = result.fromCache,
+                kept = result.kept,
+            )
             is LyricsTranslation.Result.SameLanguage -> LyricsTranslationResult.SameLanguage(result.language)
             LyricsTranslation.Result.Unavailable -> LyricsTranslationResult.Unavailable
         }
+    }
 
+    override val translationStoreChanges: kotlinx.coroutines.flow.Flow<Unit> by lazy {
+        LyricsTranslation.translationsChanged.map { }
+    }
+
+    /** KO: Claude's furigana for a Japanese song, in kana or Hangul as Settings asks. */
+    override suspend fun furiganaLyrics(trackId: String, lines: List<LyricLine>, storedOnly: Boolean): List<String?>? {
+        val script = if (DesktopLyricsSettings.furiganaHangul.value) Furigana.Script.HANGUL else Furigana.Script.HIRAGANA
+        return LyricsTranslation.claudeFurigana(trackId, lines, script, storedOnly = storedOnly)?.lines
+    }
+
+    /**
+     * KO: the pronunciation button, as on the phone: the free Hangul reading (Google's romanisation
+     * written in Hangul), Claude's reading, or the romanisation as it is — and Claude's for one song
+     * on a long press ([preferClaude]).
+     */
     override suspend fun romanizeLyrics(
         trackId: String,
         lines: List<LyricLine>,
         targetLanguageTag: String,
-    ): LyricsRomanizationResult =
-        when (val result = LyricsTranslation.romanize(trackId, lines, targetLanguageTag)) {
-            is LyricsTranslation.RomanizationResult.Romanized -> LyricsRomanizationResult.Romanized(result.lines)
+        preferClaude: Boolean,
+        cacheOnly: Boolean,
+    ): LyricsRomanizationResult {
+        val mode = DesktopLyricsSettings.pronunciationMode.value
+        fun claude(result: LyricsTranslation.RomanizationResult?) =
+            (result as? LyricsTranslation.RomanizationResult.Romanized)
+                ?.let { LyricsRomanizationResult.Romanized(it.lines, byClaude = true) }
+        if (cacheOnly) {
+            claude(LyricsTranslation.claudeReading(trackId, lines, targetLanguageTag, storedOnly = true, quiet = true))
+                ?.let { return it }
+            if (mode == DesktopLyricsSettings.PRONOUNCE_CLAUDE) return LyricsRomanizationResult.Unavailable
+        }
+        if (preferClaude || mode == DesktopLyricsSettings.PRONOUNCE_CLAUDE) {
+            claude(LyricsTranslation.claudeReading(trackId, lines, targetLanguageTag, force = preferClaude))
+                ?.let { return it }
+        } else if (mode == DesktopLyricsSettings.PRONOUNCE_FREE) {
+            // A reading Claude already wrote for this song is better than the free one, and costs nothing now.
+            claude(LyricsTranslation.claudeReading(trackId, lines, targetLanguageTag, storedOnly = true))
+                ?.let { return it }
+        }
+        return when (val result = LyricsTranslation.romanize(trackId, lines, targetLanguageTag, cacheOnly = cacheOnly)) {
+            is LyricsTranslation.RomanizationResult.Romanized -> {
+                val korean = targetLanguageTag.trim().lowercase().substringBefore('-').substringBefore('_') == "ko"
+                LyricsRomanizationResult.Romanized(
+                    if (mode == DesktopLyricsSettings.PRONOUNCE_FREE && korean) inHangul(lines, result) else result.lines,
+                )
+            }
             LyricsTranslation.RomanizationResult.AlreadyRomanized -> LyricsRomanizationResult.AlreadyRomanized
             LyricsTranslation.RomanizationResult.Unavailable -> LyricsRomanizationResult.Unavailable
         }
+    }
+
+    /** The phone's free reading: Google's romanisation of [original], written in Hangul line for line. */
+    private fun inHangul(original: List<LyricLine>, result: LyricsTranslation.RomanizationResult.Romanized): List<LyricLine> {
+        fun read(romanized: String, source: String): String {
+            if (source.any { it in '\uAC00'..'\uD7A3' } && source.none { it in '\u3040'..'\u30FF' || it in '\u4E00'..'\u9FFF' }) {
+                return source
+            }
+            return HangulReading.convert(romanized, source, result.sourceLanguage) ?: romanized
+        }
+        return result.lines.mapIndexed { index, line ->
+            val source = original.getOrNull(index) ?: return@mapIndexed line
+            line.copy(
+                text = if (line.text.isBlank()) line.text else read(line.text, source.text),
+                background = line.background?.let { back ->
+                    val sourceBack = source.background?.text.orEmpty()
+                    if (back.text.isBlank()) back else back.copy(text = read(back.text, sourceBack))
+                },
+            )
+        }
+    }
+
+    override val songMeaningAvailable: StateFlow<Boolean> by lazy {
+        combine(DesktopLyricsSettings.claudeApiKey, LyricsTranslation.claudeKeyRejected) { key, rejected ->
+            key.isNotBlank() && !rejected
+        }.stateIn(scope, SharingStarted.Eagerly, DesktopLyricsSettings.claudeApiKey.value.isNotBlank())
+    }
+
+    override suspend fun songMeaning(
+        song: Song,
+        lines: List<LyricLine>,
+        targetLanguageTag: String,
+    ): LyricsTranslation.MeaningResult = LyricsTranslation.explain(
+        trackId = song.videoId,
+        title = song.title,
+        artist = song.artist,
+        lines = lines,
+        targetLanguageTag = targetLanguageTag,
+    )
 
     /** The newest notice, for the window to show and clear. */
     val messages = MutableStateFlow<String?>(null)
@@ -193,7 +306,7 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
         runCatching { LastPlayerScreen.valueOf(persistence.string(KEY_LAST_SCREEN, "MAIN")) }
             .getOrDefault(LastPlayerScreen.MAIN),
     )
-    override val legacyMeshGradient = MutableStateFlow(false)
+    override val playerTheme = MutableStateFlow(PlayerTheme.DEFAULT)
     override val lyricsBlur = MutableStateFlow(true)
     override val lyricsOffsetMs = MutableStateFlow(
         persistence.int(KEY_LYRICS_OFFSET, 0).coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS),
@@ -216,6 +329,26 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     override val syncedLyrics = MutableStateFlow(true)
     override val translationLanguage = MutableStateFlow("")
     override val versionAlignmentInProgress = MutableStateFlow(false)
+    override val showTotalDuration = MutableStateFlow(false)
+    override val hideLyricsPreview = MutableStateFlow(false)
+    // A desktop picks its stream from the Sources list, never a per-network ceiling.
+    override val streamCeilingOverride = MutableStateFlow<AudioQuality?>(null)
+    override val disableSpotifyCanvas = MutableStateFlow(false)
+    override val disableBlendEffects = MutableStateFlow(false)
+    override val showBestPart = MutableStateFlow(true)
+    override val showListenTogetherButton = MutableStateFlow(false)
+    override val automixDetail = MutableStateFlow<String?>(null)
+    override val smartMixView = MutableStateFlow<MixTransitionView?>(null)
+    override val smartMixProgress = MutableStateFlow(0f)
+    override val smartMixPreview = MutableStateFlow<MixTransitionView?>(null)
+
+    // KO: the phone's lyric choices, kept by [DesktopLyricsSettings].
+    override val lyricsHintsSeen: StateFlow<Set<String>> get() = DesktopLyricsSettings.lyricsHintsSeen
+    override val autoClaudeTranslation: StateFlow<Boolean> get() = DesktopLyricsSettings.autoClaudeTranslation
+    override fun markLyricsHintSeen(key: String) = DesktopLyricsSettings.markLyricsHintSeen(key)
+    override val lyricsSubLineSize: StateFlow<Int> get() = DesktopLyricsSettings.lyricsSubLineSize
+
+    override fun setMixViewOpen(open: Boolean) = Unit
 
     override fun setLastPlayerScreen(value: LastPlayerScreen) {
         lastPlayerScreen.value = value
@@ -254,8 +387,6 @@ private fun DesktopAudioPipeline.toOutputFormat(): OutputFormatUi {
         ?.let { "${"%.1f".format(Locale.ROOT, it / 1000f).removeSuffix(".0")} kHz" }
     return OutputFormatUi(
         summary = listOfNotNull(depth, rate).joinToString(" · "),
-        carriesHiRes = outputIsFloat == true || (outputBytesPerSample ?: 2) > 2 ||
-            (outputSampleRateHz ?: 0) > 48_000,
     )
 }
 

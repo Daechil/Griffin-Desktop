@@ -145,6 +145,11 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.NorthWest
@@ -1916,6 +1921,9 @@ fun BitChordDesktopApp() {
             lyricsLoading = false
             return@LaunchedEffect
         }
+        // KO: named for the translation requests about this track, as on the phone — Claude reads
+        // the song by its name too.
+        com.music.bitchord.data.lyrics.SongBackgrounds.noteSong(current.videoId, current.title, current.artist, current.albumName)
         if (!syncedLyrics) {
             lyricsError = "Synced lyrics are switched off"
             lyricsLoading = false
@@ -3023,7 +3031,7 @@ fun BitChordDesktopApp() {
     SideEffect {
         DesktopPlayerSettings.animatedCanvas.value = animatedCanvas
         DesktopPlayerSettings.fullBleedArtwork.value = fullBleedArtwork
-        DesktopPlayerSettings.legacyMeshGradient.value = legacyMeshGradient
+        DesktopPlayerSettings.playerTheme.value = if (legacyMeshGradient) com.music.bitchord.data.settings.PlayerTheme.LEGACY else com.music.bitchord.data.settings.PlayerTheme.DEFAULT
         DesktopPlayerSettings.lyricsBlur.value = lyricsBlur
         DesktopPlayerSettings.syncedLyrics.value = syncedLyrics
         DesktopPlayerSettings.showNerdStats.value = showNerdStats
@@ -3400,6 +3408,11 @@ fun BitChordDesktopApp() {
                             onPlayPause = ::togglePlayPauseFromUser,
                             onNext = ::playNext,
                             onPrevious = ::playPrevious,
+                            // KO: as [playPrevious] decides — a restart past 10 s or with nothing before.
+                            previousRestarts = {
+                                playbackEngine.state.value.positionMs > BACK_RESTARTS_AFTER_MS || !liveQueue.hasPrevious
+                            },
+                            currentPlaybackSong = { liveQueue.current },
                             onBlockedControl = {
                                 DesktopPlayerHost.showMessage("Only the party host can change playback")
                             },
@@ -4150,7 +4163,6 @@ fun BitChordDesktopApp() {
                             onLoadMore = ::loadMoreHome,
                             loadingMore = homeLoadingMore,
                             recentlyPlayedLoading = homeRecentsLoading,
-                            leadHero = false,
                         )
                         destination == DesktopDestination.EXPLORE && selectedMoodGenre != null -> Column(Modifier.fillMaxSize()) {
                             MoodGenrePlaylistsScreen(
@@ -6210,6 +6222,8 @@ private fun DesktopSettingsScreen(
                         )
                     }
                 }
+                // KO: the phone's Korean lyric features — Claude translation, pronunciation, furigana.
+                if (syncedLyrics) KoLyricsSettingsGroups()
             }
             if (section == DesktopSettingsSection.LANGUAGE) item {
                 SettingsGroup(DesktopStrings["language", "Language"]) {
@@ -8025,6 +8039,226 @@ internal fun DesktopBareSlider(
         },
         modifier = modifier,
     )
+}
+
+/**
+ * KO: the phone's Claude and pronunciation settings, on the desktop: AI translation with its key and
+ * model, auto translation, the song background lookup, what the pronunciation button reads with,
+ * furigana's script and the size of the lines under each lyric. See [DesktopLyricsSettings].
+ */
+@Composable
+private fun KoLyricsSettingsGroups() {
+    val claude by DesktopLyricsSettings.claudeTranslation.collectAsState()
+    val key by DesktopLyricsSettings.claudeApiKey.collectAsState()
+    val rejected by com.music.bitchord.data.lyrics.LyricsTranslation.claudeKeyRejected.collectAsState()
+    val model by DesktopLyricsSettings.claudeModel.collectAsState()
+    val auto by DesktopLyricsSettings.autoClaudeTranslation.collectAsState()
+    val background by DesktopLyricsSettings.songBackground.collectAsState()
+    val pronounce by DesktopLyricsSettings.pronunciationMode.collectAsState()
+    val furiganaHangul by DesktopLyricsSettings.furiganaHangul.collectAsState()
+    val subSize by DesktopLyricsSettings.lyricsSubLineSize.collectAsState()
+    var keyDialog by remember { mutableStateOf(false) }
+
+    SettingsGroup(DesktopStrings["ko_features_claude", "Claude AI"]) {
+        SettingsToggle(
+            DesktopStrings["claude_translation", "AI lyric translation (Claude)"],
+            when {
+                key.isBlank() -> DesktopStrings["claude_translation_subtitle_missing", "Tap to add a Claude API key"]
+                rejected -> DesktopStrings[
+                    "claude_translation_subtitle_rejected",
+                    "Claude refused this key or the account is out of credit, so Google Translate is being used. Tap to check the key.",
+                ]
+                else -> DesktopStrings[
+                    "claude_translation_subtitle_ready",
+                    "Claude reads the whole song for a natural translation. Falls back to Google Translate if it fails.",
+                ]
+            },
+            claude && key.isNotBlank(),
+        ) { on ->
+            if (on && key.isBlank()) keyDialog = true else DesktopLyricsSettings.setClaudeTranslation(on)
+        }
+        SettingsRow(
+            Icons.Rounded.Key,
+            DesktopStrings["claude_api_key", "Claude API key"],
+            if (key.isBlank()) DesktopStrings["d_claude_key_none", "No key yet"] else DesktopStrings["d_claude_key_saved", "Saved on this computer"],
+        ) { keyDialog = true }
+        KoChoiceRow(
+            icon = Icons.Rounded.AutoAwesome,
+            title = DesktopStrings["claude_model", "Claude model"],
+            choices = listOf(
+                com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_HAIKU to
+                    (DesktopStrings["claude_model_haiku", "Haiku 5.5"] to DesktopStrings["claude_model_haiku_detail", "Fast and cheap."]),
+                com.music.bitchord.data.lyrics.LyricsTranslation.CLAUDE_SONNET to
+                    (DesktopStrings["claude_model_sonnet", "Sonnet 5.5"] to DesktopStrings["claude_model_sonnet_detail", "More natural translations, about 20x the price."]),
+            ),
+            selected = model,
+            onSelect = DesktopLyricsSettings::setClaudeModel,
+        )
+        if (claude && key.isNotBlank()) {
+            SettingsToggle(
+                DesktopStrings["auto_claude_translation", "Auto-translate (Claude)"],
+                DesktopStrings[
+                    "auto_claude_translation_subtitle",
+                    "With the translation left on, the next song is translated by Claude when nothing is stored.",
+                ],
+                auto,
+                DesktopLyricsSettings::setAutoClaudeTranslation,
+            )
+            SettingsToggle(
+                DesktopStrings["song_background", "Song background (web search)"],
+                DesktopStrings[
+                    "song_background_subtitle",
+                    "Each song is looked up once on namu.wiki and Wikipedia, for its translation and explanation",
+                ],
+                background,
+                DesktopLyricsSettings::setSongBackground,
+            )
+        }
+        Text(
+            DesktopStrings[
+                "ko_features_claude_footer",
+                "These use your own Claude API key and are billed to that account by use. Without a key, lyrics are translated by Google Translate as before.",
+            ],
+            color = DesktopSecondary,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+    }
+    SettingsGroup(DesktopStrings["pronounce_header", "Romanize button"]) {
+        KoChoiceRow(
+            icon = Icons.Rounded.RecordVoiceOver,
+            title = DesktopStrings["pronounce_header", "Romanize button"],
+            choices = listOf(
+                DesktopLyricsSettings.PRONOUNCE_FREE to
+                    (DesktopStrings["pronounce_free", "Free Hangul reading"] to DesktopStrings["pronounce_free_detail", "Google's romanisation written in Hangul."]),
+                DesktopLyricsSettings.PRONOUNCE_CLAUDE to
+                    (DesktopStrings["pronounce_claude", "Claude's reading"] to DesktopStrings["pronounce_claude_detail", "Most accurate. Costs about as much as a translation."]),
+                DesktopLyricsSettings.PRONOUNCE_ROMAJI to
+                    (DesktopStrings["pronounce_romaji", "Romanisation as it is"] to DesktopStrings["pronounce_romaji_detail", "Google's Latin letters. No cost."]),
+            ),
+            selected = pronounce,
+            onSelect = DesktopLyricsSettings::setPronunciationMode,
+        )
+        KoChoiceRow(
+            icon = Icons.Rounded.Translate,
+            title = DesktopStrings["furigana_header", "Furigana (Japanese)"],
+            choices = listOf(
+                "hiragana" to (DesktopStrings["furigana_hiragana", "Hiragana"] to DesktopStrings["furigana_hiragana_detail", "As Japanese books print it"]),
+                "hangul" to (DesktopStrings["furigana_hangul", "Hangul"] to DesktopStrings["furigana_hangul_detail", "For reading without kana"]),
+            ),
+            selected = if (furiganaHangul) "hangul" else "hiragana",
+            onSelect = { DesktopLyricsSettings.setFuriganaHangul(it == "hangul") },
+        )
+        KoChoiceRow(
+            icon = Icons.Rounded.TextFields,
+            title = DesktopStrings["lyrics_sub_size", "Translation & pronunciation size"],
+            choices = listOf(
+                "0" to (DesktopStrings["lyrics_sub_size_small", "Small"] to ""),
+                "1" to (DesktopStrings["lyrics_sub_size_normal", "Normal"] to ""),
+                "2" to (DesktopStrings["lyrics_sub_size_large", "Large"] to ""),
+            ),
+            selected = subSize.toString(),
+            onSelect = { DesktopLyricsSettings.setLyricsSubLineSize(it.toInt()) },
+        )
+        Text(
+            DesktopStrings[
+                "pronounce_footer",
+                "Hold the button down to get Claude's reading for that one song, whatever is chosen here.",
+            ],
+            color = DesktopSecondary,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+    }
+
+    if (keyDialog) {
+        // The key is typed here, masked, and goes straight to [DesktopLyricsSettings]; it is never shown back.
+        var entered by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { keyDialog = false },
+            title = { Text(DesktopStrings["claude_api_key", "Claude API key"]) },
+            text = {
+                Column {
+                    Text(
+                        DesktopStrings[
+                            "claude_api_key_description",
+                            "Create a key under API Keys at platform.claude.com and paste it here. API use is billed to that account.",
+                        ],
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = entered,
+                        onValueChange = { entered = it },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        placeholder = { Text("sk-ant-…") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = entered.isNotBlank(),
+                    onClick = {
+                        DesktopLyricsSettings.setClaudeApiKey(entered)
+                        DesktopLyricsSettings.setClaudeTranslation(true)
+                        keyDialog = false
+                    },
+                ) { Text(DesktopStrings["save", "Save"]) }
+            },
+            dismissButton = {
+                Row {
+                    if (key.isNotBlank()) {
+                        TextButton(onClick = {
+                            DesktopLyricsSettings.setClaudeApiKey("")
+                            DesktopLyricsSettings.setClaudeTranslation(false)
+                            keyDialog = false
+                        }) { Text(DesktopStrings["remove", "Remove"]) }
+                    }
+                    TextButton(onClick = { keyDialog = false }) { Text(DesktopStrings["cancel", "Cancel"]) }
+                }
+            },
+        )
+    }
+}
+
+/** A settings row that opens a short menu of [choices] (value to label and detail). */
+@Composable
+private fun KoChoiceRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    choices: List<Pair<String, Pair<String, String>>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        SettingsRow(icon, title, choices.firstOrNull { it.first == selected }?.second?.first.orEmpty()) { open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            choices.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = {
+                        Column(Modifier.widthIn(max = 420.dp)) {
+                            Text(text.first)
+                            if (text.second.isNotBlank()) {
+                                Text(text.second, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
+                    trailingIcon = if (value == selected) {
+                        { Icon(BitChordIcons.Check, contentDescription = null) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        onSelect(value)
+                        open = false
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable

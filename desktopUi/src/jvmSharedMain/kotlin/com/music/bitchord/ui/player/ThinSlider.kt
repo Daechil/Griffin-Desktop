@@ -36,7 +36,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -94,12 +93,23 @@ fun ThinSlider(
      * unplayed bar so the mix is visible before it arrives.
      */
     transitionWindow: ClosedFloatingPointRange<Float>? = null,
+    /**
+     * The song's loudness from start to end, 0..1: the bar is drawn as its
+     * waveform instead, played bars bright and the rest dim. Null for the
+     * plain bar. A wait for a version switch still draws the plain bar's sheen.
+     */
+    levels: FloatArray? = null,
     idleHeight: Dp = 7.dp,
     activeHeight: Dp = 12.dp,
     activeColor: Color = Color.White.copy(alpha = 0.92f),
     inactiveColor: Color = Color.White.copy(alpha = 0.26f),
     /** Halfway between the two track colours: visible against unplayed, invisible under played. */
     markerColor: Color = Color.White.copy(alpha = 0.5f),
+    /**
+     * Colour-dodges the bar into what is behind it, as the player's glyphs
+     * are — see [vibrantChrome]. The colours are then the dodge's ink.
+     */
+    vibrant: Boolean = false,
 ) {
     var dragging by remember { mutableStateOf(false) }
     val height by animateDpAsState(
@@ -132,6 +142,17 @@ fun ThinSlider(
     // beat; a version swap's crossfade follows the audio engine and fades when it finishes.
     // An Automix blend has its own treatment — the beat pulse — and keeps the fill.
     val sheenVisible = shownLoading || (mixing && mixPulse?.active != true)
+    // The window fades in when it is first known and out when it goes, and
+    // the last one is kept drawn for the fade-out rather than vanishing.
+    var shownWindow by remember { mutableStateOf(transitionWindow) }
+    LaunchedEffect(transitionWindow) {
+        if (transitionWindow != null) shownWindow = transitionWindow
+    }
+    val windowAlpha by animateFloatAsState(
+        targetValue = if (transitionWindow != null) 1f else 0f,
+        animationSpec = tween(durationMillis = WINDOW_FADE_MS, easing = FastOutSlowInEasing),
+        label = "transitionWindowAlpha",
+    )
     val fillFactor by animateFloatAsState(
         targetValue = if (sheenVisible) 0f else 1f,
         animationSpec = tween(durationMillis = MORPH_MS, easing = FastOutSlowInEasing),
@@ -171,25 +192,64 @@ fun ThinSlider(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val wave = levels?.takeIf { it.size >= 4 && !sheenVisible }
         Canvas(
             Modifier
                 .fillMaxWidth()
-                .height(height),
+                .height(if (wave != null) WAVE_HEIGHT else height)
+                .vibrantChrome(vibrant),
         ) {
+            if (wave != null) {
+                val cover = if (dragging) 0f else mixPulse?.cover ?: 0f
+                val base = value.coerceIn(0f, 1f)
+                val alpha = if (dragging) activeColor.alpha else mixPulse?.alpha(activeColor.alpha) ?: activeColor.alpha
+                drawWaveform(
+                    levels = wave,
+                    fraction = base + (1f - base) * cover,
+                    played = activeColor.copy(alpha = alpha),
+                    unplayed = inactiveColor,
+                    window = shownWindow?.takeIf { windowAlpha > 0f },
+                    marker = markerColor.copy(alpha = markerColor.alpha * windowAlpha),
+                )
+                return@Canvas
+            }
             val radius = CornerRadius(size.height / 2f)
             drawRoundRect(color = inactiveColor, cornerRadius = radius)
             // Between the two track colours, and drawn *under* the played fill:
             // once the playhead reaches the window the transition is no longer
             // upcoming, and the ordinary progress colour taking it over is what
             // says so.
-            transitionWindow?.let { window ->
+            //
+            // Feathered at both ends rather than drawn as a capsule of its own:
+            // a blend has no hard edge in time, so the marker shouldn't either.
+            // It is painted across the bar's own capsule, so its ends dissolve
+            // into the track instead of sitting on it as a second pill.
+            shownWindow?.takeIf { windowAlpha > 0f }?.let { window ->
                 val from = size.width * window.start.coerceIn(0f, 1f)
                 val to = size.width * window.endInclusive.coerceIn(0f, 1f)
-                if (to > from) {
+                val span = to - from
+                if (span > 0f) {
+                    val feather = (span * WINDOW_FEATHER_SHARE)
+                        .coerceIn(WINDOW_FEATHER_MIN.toPx(), WINDOW_FEATHER_MAX.toPx())
+                        .coerceAtMost(span / 2f)
+                    val f = feather / span
+                    val full = markerColor.alpha * windowAlpha
+                    // Smoothstep down each feather: no slope break where the
+                    // ramp meets the flat middle, so there is no line for the
+                    // eye to catch at either end.
+                    val ramp = (0..WINDOW_FEATHER_STEPS).map { step ->
+                        val t = step / WINDOW_FEATHER_STEPS.toFloat()
+                        t to markerColor.copy(alpha = full * t * t * (3f - 2f * t))
+                    }
+                    val stops = ramp.map { (t, c) -> f * t to c } +
+                        ramp.reversed().map { (t, c) -> 1f - f * t to c }
                     drawRoundRect(
-                        color = markerColor,
-                        topLeft = Offset(from, 0f),
-                        size = Size(to - from, size.height),
+                        brush = Brush.horizontalGradient(
+                            colorStops = stops.toTypedArray(),
+                            startX = from,
+                            endX = to,
+                        ),
+                        size = size,
                         cornerRadius = radius,
                     )
                 }
@@ -237,12 +297,28 @@ fun ThinSlider(
                 ),
             exit = fadeOut(tween(durationMillis = MORPH_MS, easing = FastOutSlowInEasing)),
         ) {
-            MixSheen(height = height, color = activeColor)
+            // Outside the dodge, so in plain white rather than its grey ink.
+            MixSheen(height = height, color = if (vibrant) Color.White.copy(alpha = 0.92f) else activeColor)
         }
     }
 }
 
 private const val SHEEN_BAND_FRACTION = 0.34f
+
+/** Share of the Automix window each feathered end takes, before the limits below. */
+private const val WINDOW_FEATHER_SHARE = 0.4f
+
+/** Shortest feather, so a narrow window still dissolves rather than ends. */
+private val WINDOW_FEATHER_MIN = 6.dp
+
+/** Longest feather, so a long blend still reads as a stretch rather than a smudge. */
+private val WINDOW_FEATHER_MAX = 40.dp
+
+/** Gradient stops per feather; enough that the smoothstep has no visible facets. */
+private const val WINDOW_FEATHER_STEPS = 6
+
+/** How long the Automix window takes to fade in or out. */
+private const val WINDOW_FADE_MS = 500
 
 /**
  * One beat clock for everything that pulses with an Automix blend — the seek bar's fill and
@@ -462,3 +538,52 @@ private fun MixSheen(height: Dp, color: Color) {
         )
     }
 }
+
+/** How tall the waveform is drawn; it fits inside the slider's touch target. */
+private val WAVE_HEIGHT = 24.dp
+
+/** One bar per this much width, so a phone and a tablet both get evenly spaced bars. */
+private val WAVE_SLOT = 4.dp
+
+/**
+ * [levels] as vertical bars, centred, at least a dot tall: those before
+ * [fraction] in [played], those after in [unplayed], and those inside an
+ * upcoming Automix [window] in [marker].
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWaveform(
+    levels: FloatArray,
+    fraction: Float,
+    played: Color,
+    unplayed: Color,
+    window: ClosedFloatingPointRange<Float>?,
+    marker: Color,
+) {
+    val count = (size.width / WAVE_SLOT.toPx()).toInt().coerceIn(8, 400)
+    val slot = size.width / count
+    val barWidth = (slot * 0.6f).coerceAtLeast(1f)
+    val minHeight = barWidth
+    val corner = CornerRadius(barWidth / 2f)
+    for (bar in 0 until count) {
+        // The loudest of the values this bar covers.
+        val from = bar * levels.size / count
+        val to = ((bar + 1) * levels.size / count).coerceAtLeast(from + 1).coerceAtMost(levels.size)
+        var level = 0f
+        for (i in from until to) if (levels[i] > level) level = levels[i]
+        val height = (level * size.height).coerceAtLeast(minHeight)
+        val centre = (bar + 0.5f) / count
+        val color = when {
+            centre <= fraction -> played
+            window != null && centre in window -> unplayed.compositeOverOrSelf(marker)
+            else -> unplayed
+        }
+        drawRoundRect(
+            color = color,
+            topLeft = androidx.compose.ui.geometry.Offset(bar * slot + (slot - barWidth) / 2f, (size.height - height) / 2f),
+            size = Size(barWidth, height),
+            cornerRadius = corner,
+        )
+    }
+}
+
+/** [marker] where it shows, else this colour: a window's bars stand out from the rest of the unplayed ones. */
+private fun Color.compositeOverOrSelf(marker: Color): Color = if (marker.alpha > alpha) marker else this

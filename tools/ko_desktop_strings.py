@@ -43,7 +43,8 @@ def code_fallbacks():
     """Keys desktopApp asks DesktopStrings for, with the English its call site holds."""
     src = ''.join(p.read_text(encoding='utf-8') for p in (ROOT / 'desktopApp/src/main/kotlin').rglob('*.kt'))
     out = {}
-    for m in re.finditer(r'DesktopStrings(?:\[|\.format\(|\.get\()\s*"([a-zA-Z0-9_]+)"(.{0,300})', src, re.S):
+    # The lookahead leaves the following text for the next call: calls a few lines apart were missed.
+    for m in re.finditer(r'DesktopStrings(?:\[|\.format\(|\.get\()\s*"([a-zA-Z0-9_]+)"(?=(.{0,300}))', src, re.S):
         fb = re.search(r'fallback\s*=\s*"((?:[^"\\]|\\.)*)"|^\s*,\s*"((?:[^"\\]|\\.)*)"', m.group(2), re.S)
         if fb:
             out.setdefault(m.group(1), (fb.group(1) or fb.group(2)).replace('\\$', '$'))

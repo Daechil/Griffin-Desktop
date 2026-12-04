@@ -68,6 +68,8 @@ fun LyricsSidePanel(
     // The provider drawer frosts this column, not the page beside it.
     val haze = remember { HazeState() }
     var showLyricsProviders by remember { mutableStateOf(false) }
+    var showSongMeaning by remember { mutableStateOf(false) }
+    val songMeaningAvailable by PlayerPlatform.host.songMeaningAvailable.collectAsStateWithLifecycle()
 
     Box(modifier) {
         Box(Modifier.fillMaxSize().hazeSource(haze)) {
@@ -84,19 +86,26 @@ fun LyricsSidePanel(
                 // provider from, and the line is the only way to.
                 onStatusClick = { showLyricsProviders = true },
                 romanizationToggle = {
-                    RomanizationToggleButton(
-                        state = lyricsTranslation.romanizationState,
-                        showingRomanization = lyricsTranslation.showingRomanization,
+                    ReadingToggleButtons(
+                        lyricsTranslation = lyricsTranslation,
                         enabled = !lyrics.isNullOrEmpty(),
-                        onClick = lyricsTranslation.toggleRomanization,
                     )
                 },
                 translationToggle = {
                     TranslationToggleButton(
                         state = lyricsTranslation.translationState,
                         showingTranslation = lyricsTranslation.showingTranslation,
+                        badge = lyricsTranslation.byClaude,
+                        onLongClick = lyricsTranslation.retranslate,
                         enabled = !lyrics.isNullOrEmpty(),
                         onClick = lyricsTranslation.toggleTranslation,
+                    )
+                },
+                showMeaningToggle = songMeaningAvailable,
+                meaningToggle = {
+                    SongMeaningButton(
+                        enabled = !lyrics.isNullOrEmpty(),
+                        onClick = { showSongMeaning = true },
                     )
                 },
             ) { panelModifier ->
@@ -110,7 +119,9 @@ fun LyricsSidePanel(
                     // bring back.
                     LyricsPanel(
                         lines = lyrics.orEmpty(),
-                        subLines = lyricsTranslation.subLines,
+                        subLines = lyricsTranslation.translationLines,
+                        readingLines = lyricsTranslation.readingLines,
+                        furiganaLines = lyricsTranslation.furiganaLines,
                         trackKey = song.videoId,
                         playhead = lyricsPlayhead,
                         looking = !lyricsUnavailable,
@@ -120,6 +131,7 @@ fun LyricsSidePanel(
                         onRevealControls = {},
                         onHideControls = {},
                         translationProgress = particleProgress,
+                        centerFocus = true,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -132,6 +144,15 @@ fun LyricsSidePanel(
                 states = lyricsProviderStates,
                 onSelect = onSelectLyricsProvider,
                 onDismiss = { showLyricsProviders = false },
+            )
+        }
+        if (showSongMeaning) {
+            SongMeaningSheet(
+                hazeState = haze,
+                song = song,
+                lines = lyrics.orEmpty(),
+                targetLanguage = lyricsTranslation.targetLanguage,
+                onDismiss = { showSongMeaning = false },
             )
         }
     }
@@ -154,6 +175,7 @@ fun QueueSidePanel(
         currentIndex = queueIndex,
         autoplayEnabled = autoplayEnabled,
         controlsLocked = rememberControlsLocked(),
+        hazeState = remember { HazeState() },
         onJumpTo = onJumpTo,
         onRemove = onRemove,
         onMove = onMove,

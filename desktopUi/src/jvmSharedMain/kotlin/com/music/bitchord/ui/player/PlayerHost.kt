@@ -2,18 +2,23 @@ package com.music.bitchord.ui.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntSize
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.listentogether.PartyMember
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
+import com.music.bitchord.data.lyrics.LyricsTranslation
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.LastPlayerScreen
+import com.music.bitchord.data.settings.PlayerTheme
 import com.music.bitchord.data.settings.SmartAnalysis
 import com.music.bitchord.data.settings.MixBlend
+import com.music.bitchord.data.settings.MixTransitionView
 import com.music.bitchord.data.settings.TransitionWindow
+import com.music.bitchord.playback.AutoMixVisualState
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +34,31 @@ import kotlinx.coroutines.flow.StateFlow
  * [PlayerPlatform.install] before the player is first drawn.
  */
 interface PlayerHost {
+    /**
+     * KO: whether a translation asked for now would go to Claude — on in Settings, a key it
+     * has not refused, under the monthly limit. Translating on its own waits for this.
+     */
+    fun claudeTranslationLive(): Boolean = false
+
     val settings: PlayerSettingsSource
+
+    /** Optional in-process feed; platforms without AutoMix leave it absent. */
+    val autoMixVisualState: StateFlow<AutoMixVisualState?>? get() = null
+
+    /** Visual-only seek intent, before the scrubber dispatches its transport command. */
+    fun onAutoMixScrubIntent() = Unit
+
+    /** Incoming layer only. [blur] is off for thumbnails, independently of the reveal. */
+    @Composable
+    fun autoMixIncomingReveal(
+        eased: () -> Float,
+        reducedMotion: () -> Boolean,
+        generation: Long,
+        blur: Boolean,
+    ): Modifier = Modifier.graphicsLayer { alpha = eased() }
+
+    val supportsAutoMixCanvas: Boolean get() = false
+
 
     /** A Canvas already settled for [song], without a lookup. */
     fun cachedCanvas(song: Song): CanvasArtwork?
@@ -37,9 +66,43 @@ interface PlayerHost {
     /** Looks a Canvas up for [song]; null is the normal answer. */
     suspend fun canvasFor(song: Song): CanvasArtwork?
 
+    /**
+     * Where [song]'s best part starts, in ms: the stretch listeners replay most,
+     * or failing that its chorus. Null when neither is known — a guess is not
+     * worth a button.
+     */
+    suspend fun bestPartMs(song: Song): Long? = null
+
     /** The looping clip over the cover, decoded however this platform decodes video. */
     @Composable
     fun CanvasVideo(spec: CanvasVideoSpec, modifier: Modifier)
+
+    /**
+     * Whether this platform shows a music video's picture over the playing
+     * audio. False keeps every video surface out of the player altogether.
+     */
+    val musicVideoSupported: Boolean get() = false
+
+    /**
+     * The playing music video's picture, fitted into these bounds ([fit]) or
+     * cropped to fill them. Draws nothing until a frame of [videoId] has
+     * landed, reported through [onRenderedChanged], so the caller keeps its
+     * still artwork under it until then.
+     */
+    @Composable
+    fun MusicVideo(videoId: String, fit: Boolean, onRenderedChanged: (Boolean) -> Unit, modifier: Modifier) = Unit
+
+    /** Whether [videoId] shows its picture, rather than playing as audio by the listener's choice. */
+    fun showsMusicVideoPicture(videoId: String): Boolean = true
+
+    /** The playing music video's width over its height. */
+    val musicVideoAspect: StateFlow<Float> get() = DefaultVideoAspect
+
+    /** The heights the playing music video offers, and which one is held. */
+    val musicVideoQuality: StateFlow<MusicVideoQualityUi> get() = NoVideoQuality
+
+    /** Holds the picture at [height] from now on, or lets it choose with null. Remembered. */
+    fun setMusicVideoQuality(height: Int?) = Unit
 
     /**
      * Artwork for [song], resolving covers that live inside a remote file
@@ -74,13 +137,54 @@ interface PlayerHost {
         trackId: String,
         lines: List<LyricLine>,
         targetLanguageTag: String,
+        /** Skip the cached answer and ask again — a long press on the translate disc. */
+        fresh: Boolean = false,
+        /** Only a translation already stored; never a request — the player showing one on its own. */
+        cacheOnly: Boolean = false,
     ): LyricsTranslationResult
+
+    /**
+     * Fires when a stored translation may have changed — one written, or a
+     * batch translating ahead moving on — so a song on screen can look again.
+     */
+    val translationStoreChanges: kotlinx.coroutines.flow.Flow<Unit> get() = kotlinx.coroutines.flow.emptyFlow()
+
+    /**
+     * KO: furigana markup for [lines], line for line ([com.music.bitchord.data.lyrics.Furigana]),
+     * or null where there is none — not Japanese with kanji, Claude off, or the
+     * request failed. [storedOnly] never asks. None where a platform has no Claude.
+     */
+    /**
+     * KO: a list row lit as the song playing now was tapped — open the player
+     * on what is playing (playing on if it was paused) rather than starting the
+     * row again. False where nothing is loaded; the list then starts the row.
+     */
+    fun openPlayingNow(): Boolean = false
+
+    suspend fun furiganaLyrics(trackId: String, lines: List<LyricLine>, storedOnly: Boolean = false): List<String?>? = null
 
     suspend fun romanizeLyrics(
         trackId: String,
         lines: List<LyricLine>,
         targetLanguageTag: String,
+        /** Claude's reading for this song, whatever Settings reads with — a long press on the romanize disc. */
+        preferClaude: Boolean = false,
+        /** Only a reading already stored; never a request. */
+        cacheOnly: Boolean = false,
     ): LyricsRomanizationResult
+
+    /**
+     * Whether "what this song means" can be offered: a Claude key is set and
+     * Claude has not refused it. False hides the button.
+     */
+    val songMeaningAvailable: StateFlow<Boolean> get() = NoSongMeaning
+
+    /** Claude's explanation of [song], in [targetLanguageTag]. */
+    suspend fun songMeaning(
+        song: Song,
+        lines: List<LyricLine>,
+        targetLanguageTag: String,
+    ): LyricsTranslation.MeaningResult = LyricsTranslation.MeaningResult.Unavailable
 
     /** A short, non-blocking notice — a Toast on the phone. */
     fun showMessage(message: String)
@@ -109,6 +213,14 @@ interface PlayerHost {
     fun CastDialog(hazeState: HazeState, onDismiss: () -> Unit) = Unit
 
     /**
+     * The ⋯ menu's frost for the player's drawers and popups — see
+     * [PlayerFrost]. Null where the platform can't draw it, and the drawers
+     * fall back to the player's haze.
+     */
+    @Composable
+    fun rememberPlayerFrost(): PlayerFrost? = null
+
+    /**
      * Whether lines can be put on a share card here. False hides the pick mode
      * altogether rather than offering a mode with nowhere to put its result.
      */
@@ -123,6 +235,46 @@ interface PlayerHost {
 }
 
 private val NoCast = MutableStateFlow(CastUi())
+private val NoSongMeaning = MutableStateFlow(false)
+
+private val DefaultVideoAspect = MutableStateFlow(16f / 9f)
+private val DefaultLyricsSubLineSize = MutableStateFlow(1)
+
+private val NoVideoQuality = MutableStateFlow(MusicVideoQualityUi())
+
+/** What the video quality box draws — the web player's VideoQuality, by the same rules. */
+data class MusicVideoQualityUi(
+    /** Every height the loaded video offers, largest first. */
+    val heights: List<Int> = emptyList(),
+    /** The listener's pick, or null for Auto. */
+    val held: Int? = null,
+    /** The height actually on screen. */
+    val activeHeight: Int? = null,
+)
+
+/** How a height is named on screen: the marketing name where there is one, the height otherwise. */
+internal fun videoQualityLabel(height: Int): String = when {
+    height >= 4320 -> "8K"
+    height >= 2160 -> "4K"
+    height >= 1440 -> "2K"
+    height >= 1080 -> "FullHD"
+    height >= 720 -> "HD"
+    else -> "${height}p"
+}
+
+/** Whether [song]'s picture can be shown here — a music video, on a platform that plays one. */
+internal fun showsMusicVideo(song: Song): Boolean =
+    song.isVideo && PlayerPlatform.host.musicVideoSupported &&
+        PlayerPlatform.host.showsMusicVideoPicture(song.videoId)
+
+/** @see PlayerHost.MusicVideo */
+@Composable
+internal fun MusicVideoSurface(
+    videoId: String,
+    modifier: Modifier = Modifier,
+    fit: Boolean = true,
+    onRenderedChanged: (Boolean) -> Unit = {},
+) = PlayerPlatform.host.MusicVideo(videoId, fit, onRenderedChanged, modifier)
 
 private val NoWatch = MutableStateFlow(WatchOutputUi())
 
@@ -156,6 +308,9 @@ object PlayerPlatform {
     fun install(host: PlayerHost) {
         installed = host
     }
+
+    /** KO: the host where one is installed, for a list's tap that must not fail without one. */
+    val hostOrNull: PlayerHost? get() = installed
 }
 
 /** The settings the player reads, named and typed as the phone's AppSettings has them. */
@@ -165,41 +320,87 @@ interface PlayerSettingsSource {
     val audioQualityWifi: StateFlow<AudioQuality>
     val canvasOverCellular: StateFlow<Boolean>
     val fullBleedArtwork: StateFlow<Boolean>
+    val showTotalDuration: StateFlow<Boolean>
     val hideSongStatus: StateFlow<Boolean>
+    /** Hides the lyrics preview strip on the main and mini player screens. */
+    val hideLyricsPreview: StateFlow<Boolean>
     val showQueueHistory: StateFlow<Boolean>
     val hideVolumeBar: StateFlow<Boolean>
     /** Hide the device status bar while the player is up. Always false where there is none. */
     val hideStatusBar: StateFlow<Boolean>
     val lastPlayerScreen: StateFlow<LastPlayerScreen>
-    val legacyMeshGradient: StateFlow<Boolean>
+    val playerTheme: StateFlow<PlayerTheme>
     val lyricsBlur: StateFlow<Boolean>
     val lyricsOffsetMs: StateFlow<Int>
     val lyricsSourceOrder: StateFlow<List<LyricsSource>>
     val meteredConnection: StateFlow<Boolean?>
+    /** A temporary cap over both ceilings, null when none applies — the watch's, on the phone. */
+    val streamCeilingOverride: StateFlow<AudioQuality?>
     val preferUsbDac: StateFlow<Boolean>
+    val disableSpotifyCanvas: StateFlow<Boolean>
     val prioritizeSpotifyCanvas: StateFlow<Boolean>
     val reduceAnimation: StateFlow<Boolean>
     val reduceDynamicBlur: StateFlow<Boolean>
+    /** Turns [LocalPlayerChrome] off: glyphs and text over the artwork in plain white. */
+    val disableBlendEffects: StateFlow<Boolean>
     val showNerdStats: StateFlow<Boolean>
+    /** Whether the "Best Part" button is offered on the artwork. */
+    val showBestPart: StateFlow<Boolean>
+    /** Whether the output / Listen Together pill sits under the transport. */
+    val showListenTogetherButton: StateFlow<Boolean>
     val smartAnalysis: StateFlow<SmartAnalysis>
+    /**
+     * Automix's detailed stats line — both songs' analysis, then the planned
+     * mix (loop lengths and what cleared them, the tempo ramp) — or null when
+     * there is nothing to say beyond [smartAnalysis].
+     */
+    val automixDetail: StateFlow<String?>
+    /**
+     * KO: [automixDetail] in a few words, for the line over the artwork; the full
+     * line goes to the copied log. Null while there is nothing past the analysis to say.
+     */
+    val automixSummary: StateFlow<com.music.bitchord.playback.smart.AutomixSummary?> get() = noAutomixSummary
     val smartFadeEnabled: StateFlow<Boolean>
+    val autoMixArtwork: StateFlow<AutoMixArtworkPreferences> get() = defaultAutoMixArtwork
     /** True only while an analysed Automix transition is audibly mixing two tracks. */
     val smartMixInProgress: StateFlow<Boolean>
     /** The Automix blend in flight, for the scrubber's beat glow; null between blends. */
     val smartMixBlend: StateFlow<MixBlend?>
+    /** The Automix blend in flight laid out for the mix popup; null between blends. */
+    val smartMixView: StateFlow<MixTransitionView?>
+    /** Progress through [smartMixView]'s blend, 0..1. */
+    val smartMixProgress: StateFlow<Float>
+    /** The next transition as planned, while the mix popup is open between blends; null otherwise. */
+    val smartMixPreview: StateFlow<MixTransitionView?>
     val smartTransitionWindow: StateFlow<TransitionWindow?>
     val spotifyCanvasAutoHide: StateFlow<Boolean>
     val syncedLyrics: StateFlow<Boolean>
     val translationLanguage: StateFlow<String>
     val versionAlignmentInProgress: StateFlow<Boolean>
+    /** The translation and pronunciation lines' size: 0 small, 1 normal, 2 large. */
+    val lyricsSubLineSize: StateFlow<Int> get() = DefaultLyricsSubLineSize
 
     fun setLastPlayerScreen(value: LastPlayerScreen)
     fun setLyricsOffsetMs(value: Int)
+    /** Whether the mix popup is up, so the host lays out [smartMixPreview] for it. */
+    fun setMixViewOpen(open: Boolean)
+
+    /** KO: the lyrics discs whose first-use hint this device has shown; see [LyricsHints]. */
+    val lyricsHintsSeen: StateFlow<Set<String>> get() = noHintsSeen
+
+    /** KO: Settings' "자동 번역 (Claude)"; see [PlayerHost.claudeTranslationLive]. */
+    val autoClaudeTranslation: StateFlow<Boolean> get() = noAutoTranslation
+    fun markLyricsHintSeen(key: String) = Unit
 }
 
 /** The player's name for the installed host's settings, read where AppSettings used to be. */
 internal val PlayerSettings: PlayerSettingsSource
     get() = PlayerPlatform.host.settings
+
+private val noAutomixSummary: StateFlow<com.music.bitchord.playback.smart.AutomixSummary?> = MutableStateFlow(null)
+private val noHintsSeen: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+private val noAutoTranslation: StateFlow<Boolean> = MutableStateFlow(false)
+private val defaultAutoMixArtwork: StateFlow<AutoMixArtworkPreferences> = MutableStateFlow(AutoMixArtworkPreferences())
 
 /** The lyric offset sheet's range, in milliseconds either way. */
 const val MIN_LYRICS_OFFSET_MS = -5_000
@@ -226,13 +427,30 @@ data class AudioOutputDevice(
     val name: String,
     val kind: AudioOutputKind,
     val isActive: Boolean = false,
+    /**
+     * What shape of thing a [AudioOutputKind.BLUETOOTH] device is. Buds and
+     * speakers connect as the same A2DP sink, so this is worked out from the
+     * device's name and class — and [BluetoothForm.UNKNOWN] wherever neither
+     * says, rather than a guess drawn as fact.
+     */
+    val form: BluetoothForm = BluetoothForm.UNKNOWN,
 )
+
+enum class BluetoothForm { UNKNOWN, BUDS, HEADPHONES, SPEAKER, CAR }
 
 data class OutputFormatUi(
     /** "24-bit PCM · 48 kHz" — whichever parts are known. */
     val summary: String = "",
-    /** Whether the negotiated output could carry more than 16-bit / 48 kHz. */
-    val carriesHiRes: Boolean = false,
+    /**
+     * Whether the music is reaching the DAC bit-perfect right now: on the
+     * exclusive output, with every sample of the track carried exactly.
+     */
+    val bitPerfect: Boolean = false,
+    /**
+     * On the exclusive output, converted to the best format the DAC has because
+     * it can't take the track's own. As good as this DAC gets, but not bit-perfect.
+     */
+    val dacLimited: Boolean = false,
 )
 
 data class PartyUi(
@@ -244,13 +462,33 @@ data class PartyUi(
 )
 
 sealed interface LyricsTranslationResult {
-    data class Translated(val lines: List<LyricLine>) : LyricsTranslationResult
+    data class Translated(
+        val lines: List<LyricLine>,
+        /** Claude wrote it, rather than Google Translate; the status line says so. */
+        val byClaude: Boolean = false,
+        /** Claude was asked and failed, so this is Google's; the status line says that too. */
+        val claudeFellBack: Boolean = false,
+        /** Why Claude failed, named on the status line. */
+        val claudeFailure: com.music.bitchord.data.lyrics.ClaudeFailure? = null,
+        /** Haiku declined and Sonnet translated it; the status line names Sonnet. */
+        val sonnetStandIn: Boolean = false,
+        /** A stored translation rather than one asked for just now; the status line says which. */
+        val fromCache: Boolean = false,
+        /** Stored in the kept store, which nothing clears, rather than the cache. */
+        val kept: Boolean = false,
+        /** Google's stand-in while Claude's answer is in a batch still out; it is swapped in when it arrives. */
+        val aheadPending: Boolean = false,
+    ) : LyricsTranslationResult
     data class SameLanguage(val language: String) : LyricsTranslationResult
     data object Unavailable : LyricsTranslationResult
 }
 
 sealed interface LyricsRomanizationResult {
-    data class Romanized(val lines: List<LyricLine>) : LyricsRomanizationResult
+    data class Romanized(
+        val lines: List<LyricLine>,
+        /** Claude's reading in the reader's own script, not Google's romanisation. */
+        val byClaude: Boolean = false,
+    ) : LyricsRomanizationResult
     data object AlreadyRomanized : LyricsRomanizationResult
     data object Unavailable : LyricsRomanizationResult
 }
@@ -278,6 +516,29 @@ class CanvasVideoSpec(
     val bottomFade: Float,
     val bottomFadeEndPx: Float?,
     val pausedForTransition: Boolean,
+    val resumeDelayMs: Long,
+    val startPositionMs: Long,
+    val revealInstantly: Boolean,
+    val captureStill: Boolean,
+    val onStillCaptured: (ImageBitmap?, Long) -> Unit,
+    val onResumed: () -> Unit,
+    val nowPlaying: Boolean = false,
+    val organicReveal: CanvasOrganicReveal? = null,
+)
+
+/** Audio-clock coverage, independent of the video slot's presentation alpha. */
+class CanvasOrganicReveal(
+    val generation: Long,
+    val progress: () -> Float,
+    val allowSpatialMask: Boolean,
+    val outgoingStill: CanvasStillRevealTarget? = null,
+)
+
+/** The still sleeve's full-width, top-aligned bounds in the outgoing view's pixels. */
+class CanvasStillRevealTarget(
+    val bounds: IntSize,
+    val bottomFade: Float,
+    val presentationAlpha: () -> Float,
 )
 
 /**
@@ -297,11 +558,33 @@ fun CanvasArtworkPlayer(
     onRenderedChanged: (Boolean) -> Unit = {},
     onFrameCaptured: (ImageBitmap) -> Unit = {},
     refreshFrameEveryMs: Long? = null,
-    frameCapturePx: Int = CANVAS_FRAME_CAPTURE_PX,
+    /**
+     * 0 for no frames at all, which saves a main-thread readback on each
+     * fade-in: only a caller that takes [onFrameCaptured] asks for a size.
+     */
+    frameCapturePx: Int = 0,
     onCoverChanged: (Float) -> Unit = {},
     bottomFade: Float = 0f,
     bottomFadeEndPx: Float? = null,
     pausedForTransition: Boolean = false,
+    /** How long the clip holds still after [pausedForTransition] lifts before it plays on. */
+    resumeDelayMs: Long = 0L,
+    /** Where in the clip to start — a still's position, so its first frame is that still. */
+    startPositionMs: Long = 0L,
+    /** Shows the first frame at once rather than fading it in: there is a still under it that it matches. */
+    revealInstantly: Boolean = false,
+    /**
+     * Asks for the frame on screen, once each time this turns true, through
+     * [onStillCaptured] with the position it was taken at — null if it could
+     * not be read. Only while [pausedForTransition], so the frame holds still.
+     */
+    captureStill: Boolean = false,
+    onStillCaptured: (ImageBitmap?, Long) -> Unit = { _, _ -> },
+    /** The clip has moved on from the frame it was last captured or started at. */
+    onResumed: () -> Unit = {},
+    nowPlaying: Boolean = false,
+    /** Optional spatial reveal for a compatible incoming slot. */
+    organicReveal: CanvasOrganicReveal? = null,
 ) {
     PlayerPlatform.host.CanvasVideo(
         CanvasVideoSpec(
@@ -320,6 +603,14 @@ fun CanvasArtworkPlayer(
             bottomFade = bottomFade,
             bottomFadeEndPx = bottomFadeEndPx,
             pausedForTransition = pausedForTransition,
+            resumeDelayMs = resumeDelayMs,
+            startPositionMs = startPositionMs,
+            revealInstantly = revealInstantly,
+            captureStill = captureStill,
+            onStillCaptured = onStillCaptured,
+            onResumed = onResumed,
+            nowPlaying = nowPlaying,
+            organicReveal = organicReveal,
         ),
         modifier,
     )

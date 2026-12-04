@@ -183,4 +183,6 @@
     <string name="d_lossless_page_done">%1$s 인증을 마쳤어요. 이 탭을 닫고 Griffin으로 돌아가도 돼요.</string>
     <string name="d_lossless_browser_hint">브라우저에서 Cloudflare 확인을 마쳐 주세요. 끝나면 Griffin이 알아서 이어 가요.</string>
     <string name="d_update_body">Griffin %1$s 버전이 나왔어요. 지금은 %2$s 버전이에요.</string>
+    <string name="d_claude_key_none">아직 키가 없어요</string>
+    <string name="d_claude_key_saved">이 컴퓨터에 저장돼 있어요</string>
 </resources>
