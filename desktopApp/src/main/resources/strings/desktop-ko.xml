@@ -170,4 +170,7 @@
     <string name="d_lt_guests_can_pause">참여자도 자기 기기에서는 일시정지할 수 있어요.</string>
     <string name="d_lt_never_removes">이미 들어온 사람은 내보내지 않아요.</string>
     <string name="d_lt_activity_caps">활동</string>
+    <string name="d_lt_qr">같이 듣기 초대 QR 코드</string>
+    <string name="d_spotify_forget_subtitle">sp_dc 쿠키를 지워요. 다시 로그인할 때까지 캔버스가 멈춰요.</string>
+    <string name="d_sign_in_with_google">Google로 로그인</string>
 </resources>

@@ -4510,7 +4510,7 @@ private fun DesktopTopBar(
                                     color = tint,
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.semantics { contentDescription = "Repeat one" },
+                                    modifier = Modifier.semantics { contentDescription = DesktopStrings["repeat_one", "Repeat one"] },
                                 )
                             } else {
                                 Icon(
