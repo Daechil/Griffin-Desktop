@@ -26,7 +26,10 @@ val isArm64 = hostArch == "aarch64" || hostArch == "arm64"
 // Windows installer metadata requires MAJOR.MINOR.BUILD even though the app's public version is
 // intentionally displayed without a patch number (1.7 rather than 1.7.0).
 // The build number is the desktop version code; it also keeps "-beta1" out of the numeric installer version.
-val desktopVersionCode = 29
+// KO: Griffin's CI passes its run number (-Pbitchord.desktopBuild) so each installer upgrades the
+// last one; MSI caps this part at 65535.
+val desktopVersionCode = providers.gradleProperty("bitchord.desktopBuild").orNull?.toIntOrNull()
+    ?.takeIf { it in 1..65535 } ?: 29
 val nativePackageVersion = appVersion.substringBefore('-').split('.').take(2).joinToString(".") + ".$desktopVersionCode"
 
 // FFmpeg decodes audio; see DesktopAudioDecoder.

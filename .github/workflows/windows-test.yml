@@ -57,7 +57,7 @@ jobs:
           # The same party server as the Android build, so the two can join each other.
           LISTEN_TOGETHER_SERVER: https://griffin-music.party
         run: |
-          .\gradlew.bat :desktopApp:packageMsi :desktopApp:packageExe :desktopApp:createDistributable "-Pbitchord.version=${{ steps.version.outputs.value }}"
+          .\gradlew.bat :desktopApp:packageMsi :desktopApp:packageExe :desktopApp:createDistributable "-Pbitchord.version=${{ steps.version.outputs.value }}" "-Pbitchord.desktopBuild=${{ github.run_number }}"
 
       - name: The analyser, models and media controls are in the jar
         shell: bash
