@@ -1,8 +1,8 @@
 package com.music.bitchord.data.sources.lossless
 
-import org.junit.Test
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class ZarzSessionTest {
 
@@ -30,5 +30,17 @@ class ZarzSessionTest {
         assertEquals("gr_4/56", ZarzSession.grantFrom("mornye://session-grant?cb_version=v2grant&state=n&grant=gr_4%2F56"))
         assertNull(ZarzSession.grantFrom("mornye://session-grant?state=n"))
         assertNull(ZarzSession.grantFrom("https://evil.example/?grant=x"))
+    }
+
+    // KO: the desktop runs the check in the listener's browser, with the grant sent to its loopback page.
+    @Test
+    fun `a callback replaces the challenge page's own`() {
+        val page = "https://api.zarz.moe/v2/challenge?id=ch_1&cb=mornye%3A%2F%2Fsession-grant%3Fcb_version%3Dv2grant"
+        val moved = ZarzSession.withCallback(page, "http://127.0.0.1:5123/session-grant")
+        assertEquals(
+            "https://api.zarz.moe/v2/challenge?id=ch_1&cb=http%3A%2F%2F127.0.0.1%3A5123%2Fsession-grant",
+            moved,
+        )
+        assertEquals("not a url", ZarzSession.withCallback("not a url", "http://127.0.0.1:1/x"))
     }
 }

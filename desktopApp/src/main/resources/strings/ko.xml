@@ -746,8 +746,16 @@
     <string name="spotify_import_local_fallback">\'%1$s\' 항목을 YouTube Music에 생성할 수 없어, 대신 이 기기에 저장했어요.</string>
     <string name="spotify_library_subtitle">내 Spotify 플레이리스트</string>
     <string name="home">홈</string>
+    <string name="lossless_auto_verify">만료되면 자동으로 다시 인증</string>
+    <string name="lossless_auto_verify_off">인증이 끝나면 소스가 꺼지고 알림만 보내요.</string>
     <string name="source_downloads_off">스트리밍만</string>
     <string name="spotify_disconnect">연결 해제</string>
+    <string name="lossless_verified_toast">%1$s 인증을 마쳤어요</string>
+    <string name="lossless_verify_failed">인증하지 못했어요</string>
+    <string name="lossless_verified_until">인증됨 · %1$s까지</string>
+    <string name="lossless_verify_on_enable">켜면 인증해요</string>
+    <string name="lossless_verify_expired_notice">%1$s 인증이 만료됐어요. 무손실로 계속 들으려면 소스에서 다시 켜 주세요.</string>
+    <string name="lossless_verify_title">%1$s 인증</string>
     <string name="spotify_import_title">Spotify 플레이리스트 가져오기</string>
     <string name="spotify_import_fetching">Spotify 플레이리스트 읽는 중…</string>
     <string name="spotify_import_none">이 곡들은 YouTube Music에서 찾을 수 없어요.</string>

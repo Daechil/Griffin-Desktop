@@ -527,7 +527,10 @@ fun BitChordDesktopApp() {
             title = { Text(DesktopStrings["d_update_available", "Update available"]) },
             text = {
                 Text(
-                    "BitChord ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}." +
+                    DesktopStrings.format(
+                        "d_update_body", update.version, DesktopUpdateChecker.currentVersion,
+                        fallback = "Griffin %1\$s is out — you have %2\$s.",
+                    ) +
                         (update.notes?.takeIf { it.isNotBlank() }?.let { "\n\n${it.take(600)}" } ?: ""),
                 )
             },
@@ -782,6 +785,11 @@ fun BitChordDesktopApp() {
     var audioQuality by remember { mutableStateOf(persistence.audioQuality()) }
     var sourceConfigs by remember { mutableStateOf(persistence.sourceConfigs()) }
     var sourceStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // KO: Tidal/Qobuz checks, auto verify and session upkeep, as on the phone.
+    DesktopLosslessHost(sourceConfigs) { config ->
+        persistence.saveSourceConfigs(sourceConfigs.map { if (it.id == config.id) it.copy(enabled = false) else it })
+        sourceConfigs = persistence.sourceConfigs()
+    }
     val youtubeSourceEnabled = sourceConfigs.any {
         it.kind == DesktopSourceKind.YOUTUBE && it.enabled
     }
@@ -3937,6 +3945,15 @@ fun BitChordDesktopApp() {
                                         persistence.saveSourceConfigs(next)
                                         sourceConfigs = persistence.sourceConfigs()
                                         DesktopModuleSource.reload()
+                                        // KO: Tidal/Qobuz verify when turned on and forget their session when off.
+                                        if (DesktopLossless.isLossless(config.kind)) {
+                                            if (enabled) {
+                                                DesktopLosslessVerifier.request(config.kind)
+                                            } else {
+                                                if (DesktopLosslessVerifier.pending.value?.kind == config.kind) DesktopLosslessVerifier.dismiss()
+                                                DesktopLossless.provider(config.kind).session.forget()
+                                            }
+                                        }
                                     },
                                     onSaveSource = { saved ->
                                         // Replaced by id, so any number of addons can be configured.
@@ -6556,7 +6573,7 @@ private fun DesktopSettingsScreen(
                         DesktopSourceSettingsRow(
                             position = index + 1,
                             config = config,
-                            status = sourceStatus[config.id],
+                            status = if (DesktopLossless.isLossless(config.kind)) losslessSourceStatus(config) else sourceStatus[config.id],
                             skippedByQuality = config.enabled && !audioQuality.permits(config.kind),
                             onEdit = if (config.kind.needsServer) {
                                 { editingSource = config }
@@ -6574,6 +6591,23 @@ private fun DesktopSettingsScreen(
                             onMoveDown = if (userAddedIds.indexOf(config.id) in 0 until userAddedIds.lastIndex) {
                                 { onMoveSource(config, 1) }
                             } else null,
+                        )
+                    }
+                    // KO: as the phone's Sources screen, once Tidal or Qobuz is listed.
+                    if (sourceConfigs.any { DesktopLossless.isLossless(it.kind) }) {
+                        val autoVerify by DesktopLossless.autoVerify.collectAsState()
+                        SettingsToggle(
+                            DesktopStrings["lossless_auto_verify", "Verify again automatically"],
+                            if (autoVerify) {
+                                DesktopStrings[
+                                    "lossless_auto_verify_on",
+                                    "While the app is open, a source switched on but not verified opens its check by itself. Ended sessions keep the source on.",
+                                ]
+                            } else {
+                                DesktopStrings["lossless_auto_verify_off", "When verification ends, the source turns off and you get a notice."]
+                            },
+                            autoVerify,
+                            DesktopLossless::setAutoVerify,
                         )
                     }
                     // One entry point, and it creates an addon.
@@ -6768,7 +6802,7 @@ private fun DesktopSourceSettingsRow(
             when (config.kind) {
                 DesktopSourceKind.ADDON -> Icons.Rounded.Extension
                 DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Icons.Rounded.Extension
-                DesktopSourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
+                DesktopSourceKind.JIOSAAVN, DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ -> Icons.Rounded.GraphicEq
                 DesktopSourceKind.YOUTUBE -> Icons.Rounded.PlayCircle
             },
             contentDescription = null,

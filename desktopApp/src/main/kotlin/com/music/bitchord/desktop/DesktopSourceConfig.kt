@@ -43,6 +43,23 @@ internal enum class DesktopSourceKind(
         supportsLossless = true,
         rank = 1,
     ),
+    /** KO: built-in Tidal through the SpotiFLAC extensions' broker, as on the phone; see [DesktopLossless]. */
+    TIDAL(
+        label = "Tidal",
+        detail = DesktopStrings["d_src_detail_tidal", "Lossless FLAC from Tidal"],
+        labels = listOf("FLAC", "Lossless"),
+        needsServer = false,
+        supportsLossless = true,
+        rank = 1,
+    ),
+    QOBUZ(
+        label = "Qobuz",
+        detail = DesktopStrings["d_src_detail_qobuz", "Lossless and Hi-Res FLAC from Qobuz"],
+        labels = listOf("FLAC", "Lossless", "Hi-Res"),
+        needsServer = false,
+        supportsLossless = true,
+        rank = 1,
+    ),
     JIOSAAVN(
         label = "JioSaavn",
         detail = "High Quality · 320kbps",

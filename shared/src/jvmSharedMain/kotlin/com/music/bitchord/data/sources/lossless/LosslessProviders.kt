@@ -1,6 +1,5 @@
 package com.music.bitchord.data.sources.lossless
 
-import com.music.bitchord.BuildConfig
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.sources.StreamFormat
@@ -47,7 +46,7 @@ data class LosslessStream(val url: String, val format: StreamFormat, val transpo
  * The built-in Tidal and Qobuz sources: catalogue search against each service's
  * own public web API, streams through the broker the SpotiFLAC extensions use —
  * see [ZarzSession]. Logic ported from SpotiFLAC-Extension `tidal-web` and
- * `qobuz-web` (LGPL-3.0), by way of GripS.
+ * `qobuz-web` (LGPL-3.0), by way of GripS. Shared by the phone and the desktop.
  */
 sealed class LosslessProvider(val id: String, val label: String, appVersion: String) {
     val session = ZarzSession(appVersion) { userAgent }
@@ -245,10 +244,13 @@ sealed class LosslessProvider(val id: String, val label: String, appVersion: Str
 
         /**
          * Sent on every broker and catalogue call. Matches what Mornye sends to
-         * api.zarz.moe (`Mornye/{version}`); set at build time from
-         * LOSSLESS_USER_AGENT, defaulting to the release these sources follow.
+         * api.zarz.moe (`Mornye/{version}`). The phone sets it at startup from
+         * its build's LOSSLESS_USER_AGENT; the desktop keeps this default, the
+         * release these sources follow.
          */
-        val userAgent: String get() = BuildConfig.LOSSLESS_USER_AGENT
+        @Volatile var userAgent: String = DEFAULT_USER_AGENT
+
+        const val DEFAULT_USER_AGENT = "Mornye/5.4.0"
 
         val all: List<LosslessProvider> get() = listOf(Tidal, Qobuz)
 

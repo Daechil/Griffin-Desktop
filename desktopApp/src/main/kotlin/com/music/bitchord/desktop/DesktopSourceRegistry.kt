@@ -86,6 +86,21 @@ internal object DesktopSourceRegistry {
         override suspend fun matches(song: Song): List<Song> = DesktopModuleSource.matches(config, song)
     }
 
+    /** KO: Tidal and Qobuz, built in; see [DesktopLossless]. */
+    private class LosslessAdapter(
+        override val config: DesktopSourceConfig,
+    ) : SourceAdapter {
+        override val descriptor: DesktopSourceDescriptor
+            get() = config.descriptor()
+
+        override fun owns(song: Song): Boolean = DesktopLossless.owns(config.kind, song)
+
+        override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
+            DesktopLossless.stream(config, song)
+
+        override suspend fun matches(song: Song): List<Song> = DesktopLossless.matches(config.kind, song)
+    }
+
     private class JioAdapter(
         override val config: DesktopSourceConfig,
     ) : SourceAdapter {
@@ -190,6 +205,7 @@ internal object DesktopSourceRegistry {
                     DesktopSourceKind.CUSTOM_MODULE,
                     DesktopSourceKind.MODULE,
                     -> ModuleAdapter(config)
+                    DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ -> LosslessAdapter(config)
                     DesktopSourceKind.JIOSAAVN -> JioAdapter(config)
                     DesktopSourceKind.YOUTUBE -> YouTubeAdapter(config)
                 }
@@ -222,15 +238,17 @@ internal object DesktopSourceRegistry {
                 it.config.kind == DesktopSourceKind.CUSTOM_MODULE || it.config.kind == DesktopSourceKind.MODULE
             }
             song.videoId.startsWith("jiosaavn:") -> available.firstOrNull { it.config.kind == DesktopSourceKind.JIOSAAVN }
-            else -> null
+            // KO: a Tidal/Qobuz row (a song saved from their catalogue).
+            else -> available.firstOrNull { it is LosslessAdapter && it.owns(song) }
         }
+        val losslessRow = owned is LosslessAdapter
 
         // A row from an addon that is out of the walk only for policy — a download from one whose
         // manifest says `allowDownloads: 0` — is looked up elsewhere, like any other track, rather
         // than refused the way a disabled source's row is.
         val heldBack = addonReference != null && owned == null &&
             configs().any { it.id == addonReference.sourceId && it.enabled && it.isComplete }
-        if (!heldBack && (addonReference != null || moduleReference != null || song.videoId.startsWith("jiosaavn:"))) {
+        if (!heldBack && (addonReference != null || moduleReference != null || losslessRow || song.videoId.startsWith("jiosaavn:"))) {
             if (owned == null) error("The source for this track is disabled or no longer configured")
             // This path has nothing to race.
             DesktopTrackLog.log(

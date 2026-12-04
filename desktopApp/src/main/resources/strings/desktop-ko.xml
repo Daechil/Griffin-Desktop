@@ -173,4 +173,14 @@
     <string name="d_lt_qr">같이 듣기 초대 QR 코드</string>
     <string name="d_spotify_forget_subtitle">sp_dc 쿠키를 지워요. 다시 로그인할 때까지 캔버스가 멈춰요.</string>
     <string name="d_sign_in_with_google">Google로 로그인</string>
+    <!-- Tidal/Qobuz (KO lossless sources). -->
+    <string name="d_src_detail_tidal">Tidal의 무손실 FLAC</string>
+    <string name="d_src_detail_qobuz">Qobuz의 무손실·Hi-Res FLAC</string>
+    <string name="d_lossless_page_title">%1$s 인증</string>
+    <string name="d_lossless_page_intro">작은 창에 Cloudflare 확인이 열려요. 거기서 확인을 마치면 Griffin이 알아서 끝내요.</string>
+    <string name="d_lossless_page_open">확인 창 열기</string>
+    <string name="d_lossless_page_blocked">브라우저가 창을 막았어요. 버튼을 눌러 열어 주세요.</string>
+    <string name="d_lossless_page_done">%1$s 인증을 마쳤어요. 이 탭을 닫고 Griffin으로 돌아가도 돼요.</string>
+    <string name="d_lossless_browser_hint">브라우저에서 Cloudflare 확인을 마쳐 주세요. 끝나면 Griffin이 알아서 이어 가요.</string>
+    <string name="d_update_body">Griffin %1$s 버전이 나왔어요. 지금은 %2$s 버전이에요.</string>
 </resources>

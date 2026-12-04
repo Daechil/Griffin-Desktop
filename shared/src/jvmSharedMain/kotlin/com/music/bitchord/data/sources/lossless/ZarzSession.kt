@@ -20,6 +20,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -187,9 +188,15 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
      * The captcha page to show, or "" when the broker granted a session
      * outright. Bootstrap is unsigned; the `state` it carries is echoed back on
      * the callback and is not checked here — the grant is only ever read from a
-     * page this app opened itself, inside its own WebView.
+     * page this app opened itself (the phone's WebView, or the desktop's own
+     * loopback page).
+     *
+     * [callback] is where the page sends its grant. The phone catches the
+     * default inside its WebView; the desktop passes a loopback URL, so the
+     * check runs in the listener's own browser — as GripS's desktop and
+     * Mornye-Python's desktop flow do, with `cb` replaced outright.
      */
-    suspend fun verificationUrl(): String = mutex.withLock {
+    suspend fun verificationUrl(callback: String = CALLBACK): String = mutex.withLock {
         val response = send(
             "GET",
             "$BASE/bootstrap?app_version=${appVersion.urlEncoded()}&install_id=${record.installId}",
@@ -203,11 +210,13 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
             save(record.copy(sessionId = session, sessionSecret = body.str("session_secret"), expiresAt = body.str("expires_at")))
             return ""
         }
-        body.str("auth_url").ifBlank { body.str("challenge_url") }.ifBlank {
+        val url = body.str("auth_url").ifBlank { body.str("challenge_url") }.ifBlank {
             body.str("challenge_id").takeIf { it.isNotBlank() }?.let {
                 "$BASE/challenge?id=${it.urlEncoded()}&cb=${"$CALLBACK?cb_version=v2grant".urlEncoded()}"
             }
         } ?: throw ZarzException("Verification service returned neither a session nor a challenge")
+        if (callback == CALLBACK) return url
+        withCallback(body.str("challenge_url").ifBlank { url }, callback)
     }
 
     /** Trades the grant from the captcha callback for a session. */
@@ -391,6 +400,10 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
 
         private fun randomHex(bytes: Int): String =
             ByteArray(bytes).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+
+        /** [page] with its `cb` parameter set to [callback]; [page] as it was when it is no URL. */
+        internal fun withCallback(page: String, callback: String): String =
+            page.toHttpUrlOrNull()?.newBuilder()?.setQueryParameter("cb", callback)?.build()?.toString() ?: page
 
         internal fun String.urlEncoded(): String = URLEncoder.encode(this, "UTF-8").replace("+", "%20")
     }

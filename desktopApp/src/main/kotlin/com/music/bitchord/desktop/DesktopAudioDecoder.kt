@@ -157,6 +157,12 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         av_dict_set(options, "reconnect_on_network_error", "1", 0)
         av_dict_set(options, "reconnect_delay_max", "5", 0)
         av_dict_set(options, "rw_timeout", "15000000", 0)
+        // KO: a manifest saved to disk (Tidal's DASH) may only fetch file/crypto/data by default; its
+        // segments are https. A URI scheme tells that local path from an addon's network manifest
+        // on any OS — a "/" prefix never matches a Windows path (GripS #59).
+        if (transport != null && !url.contains("://")) {
+            av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
+        }
 
         val opened = if (windowed) windowedContext(url, headers) else AVFormatContext(null)
         // The code matters.

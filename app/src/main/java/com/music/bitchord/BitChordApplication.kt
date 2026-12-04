@@ -125,6 +125,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // threads racing to create it. Joined before onCreate returns, so
         // nothing that runs after startup can see any of them half open.
         val backgroundInit = thread(name = "startup-init") {
+            // KO: the lossless core lives in shared (the desktop uses it too); this build's User-Agent.
+            com.music.bitchord.data.sources.lossless.LosslessProvider.userAgent = BuildConfig.LOSSLESS_USER_AGENT
             // Tidal/Qobuz broker sessions are secrets: encrypted-only, and with no
             // Keystore they live for this run alone rather than in plain prefs.
             // Wired before the registry builds those sources, which read it.

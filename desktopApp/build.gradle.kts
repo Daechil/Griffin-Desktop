@@ -550,6 +550,9 @@ compose.desktop {
                 "java.xml",
                 "jdk.crypto.ec",
                 "jdk.dynalink",
+                // KO: Tidal/Qobuz verification serves its one-shot page from
+                // com.sun.net.httpserver.HttpServer, which lives here (DesktopLossless.verify).
+                "jdk.httpserver",
                 // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject.
                 // Without this module the slim production runtime crashes in twkExecuteScript,
                 // while development runs work because the full JDK already contains it.
