@@ -7,6 +7,8 @@ every file that carries the mark comes out of this script:
 
     python3 tools/griffin_icon.py            # writes the vector drawables and assets
     python3 tools/griffin_icon.py --raster   # also the legacy launcher webps (needs cairosvg, Pillow)
+    python3 tools/griffin_icon.py --desktop  # also the desktop app's logos and installer icons
+                                             # (needs Pillow and cairosvg or resvg-py)
 
 The icon-picker variants (glass, neon) are restyled by tools/griffin_icon_variants.py.
 """
@@ -187,5 +189,43 @@ def main():
                 print("wrote", os.path.relpath(out, ROOT))
 
 
+def _svg_to_png(svg):
+    try:
+        import cairosvg
+        return cairosvg.svg2png(bytestring=svg.encode())
+    except (ImportError, OSError):  # no cairosvg, or no libcairo under it
+        import resvg_py
+        return bytes(resvg_py.svg_to_bytes(svg_string=svg))
+
+
+def desktop():
+    """The desktop app's window/tray logo, toolbar mark and installer icons."""
+    import io
+    from PIL import Image
+    drawable = os.path.join(ROOT, "desktopApp/src/main/composeResources/drawable")
+    write(os.path.join(drawable, "logo.svg"), icon_svg(1024, rounded=128))
+    # The toolbar mark: white, cropped to its bounds (the toolbar fits it into 28 x 18dp).
+    x0, y0, x1, y1 = bounds()
+    w, h = x1 - x0, y1 - y0
+    write(os.path.join(drawable, "logo_mark.svg"),
+          f'<svg xmlns="http://www.w3.org/2000/svg" width="{round(w)}" height="{round(h)}" '
+          f'viewBox="0 0 {round(w)} {round(h)}">{svg_glyph(Place(1.0, w / 2, h / 2))}</svg>\n')
+    icons = os.path.join(ROOT, "desktopApp/packaging/icons")
+    # Installer and taskbar icons: the launcher's rounded square with a little margin.
+    big = 1024
+    inner = round(big * 0.92)
+    art = Image.open(io.BytesIO(_svg_to_png(icon_svg(inner, rounded=inner * 0.22, glyph_scale=0.74)))).convert("RGBA")
+    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    im.alpha_composite(art, ((big - inner) // 2, (big - inner) // 2))
+    for name, fmt, extra in (("AppIcon.png", "PNG", {}),
+                             ("AppIcon.ico", "ICO", {"sizes": [(s, s) for s in (16, 24, 32, 48, 64, 128, 256)]}),
+                             ("AppIcon.icns", "ICNS", {})):
+        out = os.path.join(icons, name)
+        im.save(out, fmt, **extra)
+        print("wrote", os.path.relpath(out, ROOT))
+
+
 if __name__ == "__main__":
     main()
+    if "--desktop" in sys.argv:
+        desktop()
