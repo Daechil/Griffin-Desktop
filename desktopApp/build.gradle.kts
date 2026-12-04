@@ -526,10 +526,11 @@ compose.desktop {
                 TargetFormat.Deb,
                 TargetFormat.Rpm,
             )
-            packageName = "BitChord"
+            // KO: its own name and upgrade id, so it installs beside (never over) BitChord.
+            packageName = "Griffin"
             packageVersion = nativePackageVersion
-            description = if (targetOs == "windows") "BitChord" else "Aesthetic YouTube Music client"
-            vendor = "BitChord contributors"
+            description = if (targetOs == "windows") "Griffin" else "Griffin, an unofficial Korean BitChord"
+            vendor = "Griffin (unofficial BitChord fork)"
             copyright = "Copyright © 2026 BitChord contributors"
 
             modules(
@@ -560,7 +561,7 @@ compose.desktop {
                 iconFile.set(project.file("packaging/icons/AppIcon.icns"))
                 bundleID = "com.music.bitchord"
                 appCategory = "public.app-category.music"
-                dockName = "BitChord"
+                dockName = "Griffin"
                 infoPlist {
                     extraKeysRawXml = """
                         <key>NSRequiresAquaSystemAppearance</key>
@@ -579,8 +580,8 @@ compose.desktop {
 
             windows {
                 iconFile.set(project.file("packaging/icons/AppIcon.ico"))
-                upgradeUuid = "8f3c1d24-6a2b-4f5e-9c17-2b8d54e0a913"
-                menuGroup = "BitChord"
+                upgradeUuid = "ad1992be-6e7e-40a5-9896-61f3ebc62b19"
+                menuGroup = "Griffin"
                 shortcut = true
                 dirChooser = false
                 perUserInstall = true
