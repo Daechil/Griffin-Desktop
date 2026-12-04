@@ -35,6 +35,24 @@ GripS 데스크톱에만 있는 개선(114개 커밋)은 B 위에 필요한 것�
    - 같이 듣기 창 문구 30개도 한국어로 옮겼어요.
 7. Windows 시험 빌드 워크플로(`windows-test.yml`)를 추가했어요. 이 브랜치에 푸시할 때만 돌고, 설치 파일은 워크플로 아티팩트(14일 보관)로만 올려요. 릴리스는 만들지 않고 비밀 키도 쓰지 않아요.
 
+## 2-1. Windows 시험 빌드 결과
+- 2번째 실행(`1.10.1-desktop.2`)이 성공했어요: https://github.com/Daechil/Griffin/actions/runs/47361940442
+  - 패키징은 6분 42초 걸렸어요(Gradle 캐시 덕분. 첫 실행은 17분 37초).
+  - Windows에서 `shared`, `desktopUi`, `desktopApp` 테스트가 모두 통과했어요.
+  - 분석기 DLL, AutoMix 모델, 미디어 키(SMTC) DLL이 jar에 들어 있는지도 확인했어요.
+- 아티팩트 `griffin-windows-test` 하나에 세 파일이 들어 있어요. 2026-12-18까지 받을 수 있어요.
+
+  | 파일 | 크기 |
+  |---|---|
+  | `Griffin-1.10.1-desktop.2-windows-x64-setup.exe` (설치 프로그램) | 약 340MB |
+  | `Griffin-1.10.1-desktop.2-windows-x64.msi` | 약 340MB |
+  | `Griffin-1.10.1-desktop.2-windows-x64-portable.zip` (설치 없이 실행) | 약 336MB |
+
+  아티팩트를 받으면 세 파일이 한 zip(약 1GB)으로 묶여 와요. 원본 BitChord 1.8의 Windows 설치 파일도 약 320MB였어요(JRE, FFmpeg, ONNX가 들어 있어서 커요).
+- 첫 실행에서는 테스트 2개가 실패했어요. 데스크톱이 아니라 Griffin의 Spotify 매칭 테스트였어요.
+  이 테스트들은 앨범·영상 검색을 실제 YouTube Music으로 보내고 있었어요. 서버에서는 결과가 비어서 통과했고, CI에서는 결과가 와서 실패했어요.
+  이 브랜치에서 테스트를 네트워크 없이 돌게 고쳤어요. `ko-1.10`에도 같은 테스트가 있지만, 밤사이에는 손대지 않았어요.
+
 ## 3. 남은 단계 (순서 제안)
 
 ### 3-1. 실제 PC에서 확인 (사용자)
