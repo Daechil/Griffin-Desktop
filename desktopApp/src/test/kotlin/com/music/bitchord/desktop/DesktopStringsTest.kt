@@ -153,4 +153,24 @@ class DesktopStringsTest {
             DesktopStrings.setLanguage(before)
         }
     }
+
+    // KO: Korean reads Android's Korean copy as Griffin, in 해요체.
+    @Test
+    fun `Korean is offered, names the app Griffin and speaks in haeyo`() {
+        val before = DesktopStrings.language.value
+        try {
+            DesktopStrings.setLanguage("ko")
+            assertEquals("ko", DesktopStrings.resolvedTag())
+            assertEquals("출력 정밀도", DesktopStrings["d_output_precision", "Output precision"])
+            assertEquals("Griffin", DesktopStrings["app_name", "BitChord"])
+            assertEquals("홈", DesktopStrings["home", "Home"])
+        } finally {
+            DesktopStrings.setLanguage(before)
+        }
+        val formal = Regex("""(합니다|습니다|십시오|입니까)[.!?]?\s*<""")
+        listOf("/strings/ko.xml", "/strings/desktop-ko.xml").forEach { resource ->
+            val text = DesktopStrings::class.java.getResourceAsStream(resource)!!.use { it.readBytes().decodeToString() }
+            assertFalse(formal.containsMatchIn(text), "$resource has 합니다체: ${formal.find(text)?.value}")
+        }
+    }
 }
