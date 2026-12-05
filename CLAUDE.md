@@ -1,7 +1,7 @@
 # Griffin Desktop — working notes
 
 The Windows app of **Griffin**, an unofficial Korean fork of BitChord (upstream 1.10.1).
-This repository carries Griffin's whole tree and history (`Daechil/Griffin`, branch `ko-1.10`) so its
+This repository carries Griffin's whole tree and history (`Daechil/Griffin`, branch `ko-1.10.1`) so its
 shared code merges straight in; only the desktop (`desktopApp`, `desktopUi`) is built here. The
 Android app is built and released from `Daechil/Griffin`, never from here.
 
@@ -12,7 +12,7 @@ Android app is built and released from `Daechil/Griffin`, never from here.
   DESKTOP_PLAN.md).
 
 ## Taking Griffin's changes
-- `git fetch griffin ko-1.10 && git merge griffin/ko-1.10` (remote `griffin` = Daechil/Griffin).
+- `git fetch griffin ko-1.10.1 && git merge griffin/ko-1.10.1` (remote `griffin` = Daechil/Griffin).
 - Workflows deleted here stay deleted: Griffin's would build and publish the Android app from this repository.
 - The lossless core lives in `shared/.../sources/lossless` here, while Griffin keeps it in `app/`;
   resolve toward `shared`.

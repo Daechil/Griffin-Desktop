@@ -90,8 +90,8 @@ GripS 데스크톱에만 있는 개선(114개 커밋)은 B 위에 필요한 것�
 
 ### 3-5. 저장소 (2026-12-05)
 - 데스크톱은 [Daechil/Griffin-Desktop](https://github.com/Daechil/Griffin-Desktop)으로 따로 옮겼어요. Griffin 전체 코드와 기록을 같이 가져와서, `main`이 데스크톱이에요.
-- Griffin의 `ko-1.10`은 그대로예요. 안드로이드 빌드와 릴리스는 영향을 받지 않아요.
-- Griffin의 새 기능은 `git merge griffin/ko-1.10`으로 가져와요. 방법은 CLAUDE.md에 적어 뒀어요.
+- Griffin의 작업 브랜치(`ko-1.10.1`, 12-05에 `ko-1.10`에서 이름을 바꿨어요)는 그대로예요. 안드로이드 빌드와 릴리스는 영향을 받지 않아요.
+- Griffin의 새 기능은 `git merge griffin/ko-1.10.1`으로 가져와요. 방법은 CLAUDE.md에 적어 뒀어요.
 - 이 저장소에는 Windows 시험 빌드 워크플로우만 있어요. 안드로이드 빌드·릴리스 워크플로우는 지웠어요.
 - 데스크톱 업데이트 확인은 이 저장소의 Releases를 봐요.
 
