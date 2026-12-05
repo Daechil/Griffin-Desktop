@@ -75,8 +75,12 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item desktopApp/build/compose/binaries/main/msi/*.msi "dist/Griffin-$v-windows-x64.msi"
           Copy-Item desktopApp/build/compose/binaries/main/exe/*.exe "dist/Griffin-$v-windows-x64-setup.exe"
-          7z a -tzip -mx=5 "dist/Griffin-$v-windows-x64-portable.zip" `
-            "desktopApp/build/compose/binaries/main/app/Griffin/*" | Out-Null
+          # From inside app/, so the zip opens to a Griffin folder rather than the whole build path.
+          $zip = Join-Path $PWD "dist/Griffin-$v-windows-x64-portable.zip"
+          Push-Location desktopApp/build/compose/binaries/main/app
+          7z a -tzip -mx=5 $zip Griffin | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed: $LASTEXITCODE" }
+          Pop-Location
           Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4

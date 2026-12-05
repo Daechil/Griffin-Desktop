@@ -10,6 +10,8 @@ Android app is built and released from `Daechil/Griffin`, never from here.
 - Pushing `main` or a `claude/**` branch runs "Windows test build": an installer artifact only, never a release.
 - **No release, tag or published installer until the owner decides** (version rule, code signing:
   DESKTOP_PLAN.md).
+  Build #4 went up as the pre-release `v1.10.1-desktop.4` on the owner's ask (2026-12-05); each further
+  release, pre-release or not, still waits for their ask.
 
 ## Taking Griffin's changes
 - `git fetch griffin ko-1.10.1 && git merge griffin/ko-1.10.1` (remote `griffin` = Daechil/Griffin).

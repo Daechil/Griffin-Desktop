@@ -86,6 +86,9 @@ GripS 데스크톱에만 있는 개선(114개 커밋)은 B 위에 필요한 것�
 - **릴리스**: Griffin-Desktop 릴리스에 `Griffin-<버전>-windows-x64-setup.exe`를 올리면, 데스크톱 업데이트 확인이 바로 알아봐요.
 - **버전**: MSI 버전은 숫자 3자리여야 해요. `-Pbitchord.desktopBuild`로 마지막 자리를 받게 바꿔서, 시험 빌드는 `1.10.<실행 번호>`로 매번 올라가고 새 설치 파일이 이전 것을 덮어 설치해요. 정식 배포 때는 KO 빌드 번호를 넘기면 돼요.
 - **코드 서명**: 서명이 없으면 Windows SmartScreen이 "알 수 없는 게시자" 경고를 띄워요. 개인 배포라면 경고를 감수하거나, 인증서(연 수십만 원)를 사야 해요.
+- **시험판 (2026-12-05)**: 소유자 결정으로 빌드 #4를 [v1.10.1-desktop.4](https://github.com/Daechil/Griffin-Desktop/releases/tag/v1.10.1-desktop.4) Pre-release로 올렸어요.
+  - Pre-release는 `/releases/latest`에 안 잡혀서 앱 업데이트 알림에 뜨지 않아요. 정식 배포(Latest)는 아직 결정 전이에요.
+  - 포터블 zip이 빌드 폴더 경로째로 묶여 있어서 `Griffin/`이 맨 위가 되게 다시 묶어 올렸어요. 워크플로우도 고쳤어요.
 - **Last.fm**: CI에 키를 넣지 않아서 시험 빌드에서는 Last.fm 스크로블이 꺼져 있어요. 정식 배포 때 GitHub Secrets로 넣을지 정해야 해요.
 
 ### 3-5. 저장소 (2026-12-05)
