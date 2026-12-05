@@ -410,7 +410,7 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
                 code == 404 -> throw DesktopAddonNotFound()
                 code >= 500 -> throw DesktopAddonUnavailable("HTTP $code")
                 code != 429 -> throw DesktopAddonException("HTTP $code")
-                attempt >= MAX_RETRIES -> throw DesktopAddonUnavailable("This addon is rate limiting BitChord")
+                attempt >= MAX_RETRIES -> throw DesktopAddonUnavailable(DesktopStrings["d_addon_rate_limiting", "This addon is rate limiting BitChord"])
                 else -> retryAfterMs(response.headers["Retry-After"], attempt)
             }
             quietUntilMs = System.currentTimeMillis() + wait
@@ -579,12 +579,12 @@ internal object DesktopAddonSource {
                     listOfNotNull(
                         manifest.displayName.takeIf { it.isNotBlank() },
                         manifest.version.takeIf { it.isNotBlank() }?.let { "v$it" },
-                    ).joinToString(" ").ifBlank { "Addon ready" },
+                    ).joinToString(" ").ifBlank { DesktopStrings["d_addon_ready", "Addon ready"] },
                 )
             },
             onFailure = { failure ->
                 if (addon.probeSearch().isSuccess) {
-                    Result.success("No manifest · search works")
+                    Result.success(DesktopStrings["d_no_manifest_search_works", "No manifest · search works"])
                 } else {
                     Result.failure(failure)
                 }
@@ -815,7 +815,7 @@ internal object DesktopSourceFormats {
             parsed.protocol.name.lowercase() !in setOf("http", "https")
         ) {
             return@withContext Result.success(
-                DesktopDetectedFormat.Unsupported("That is not a web address BitChord can open"),
+                DesktopDetectedFormat.Unsupported(DesktopStrings["d_not_a_web_address", "That is not a web address BitChord can open"]),
             )
         }
         val base = DesktopAddonClient.normalizeBase(url)
@@ -847,22 +847,22 @@ internal object DesktopSourceFormats {
         }
         // Report what was actually found over a transport error from a URL the user never typed.
         firstUnsupported?.let { return@withContext Result.success(it) }
-        Result.failure(lastFailure ?: DesktopAddonUnavailable("Nothing answered at that address"))
+        Result.failure(lastFailure ?: DesktopAddonUnavailable(DesktopStrings["d_nothing_answered_at_that_address", "Nothing answered at that address"]))
     }
 
     internal fun detect(body: String, url: String = ""): DesktopDetectedFormat {
         val root = runCatching { DesktopAddonClient.json.parseToJsonElement(body) }.getOrNull()
-            ?: return DesktopDetectedFormat.Unsupported("That address did not return JSON")
+            ?: return DesktopDetectedFormat.Unsupported(DesktopStrings["d_address_did_not_return_json", "That address did not return JSON"])
         val obj = root as? JsonObject
             ?: return DesktopDetectedFormat.Unsupported(
-                "That JSON is a list, and every format BitChord reads is an object",
+                DesktopStrings["d_json_is_a_list", "That JSON is a list, and every format BitChord reads is an object"],
             )
 
         // A module index first: its marker is unmistakable and belongs to no other format.
         if (obj.keys.any { it.startsWith("category:") }) {
             val modules = runCatching { DesktopModuleSource.parseIndex(body) }.getOrDefault(emptyList())
             return if (modules.isEmpty()) {
-                DesktopDetectedFormat.Unsupported("That module index listed no modules")
+                DesktopDetectedFormat.Unsupported(DesktopStrings["d_index_listed_no_modules", "That module index listed no modules"])
             } else {
                 DesktopDetectedFormat.ModuleIndex(modules.size, url)
             }
@@ -874,13 +874,17 @@ internal object DesktopSourceFormats {
             val manifest = runCatching {
                 DesktopAddonClient.json.decodeFromString<DesktopAddonManifest>(body)
             }.getOrNull() ?: return DesktopDetectedFormat.Unsupported(
-                "That looks like an addon manifest, but it could not be read",
+                DesktopStrings["d_manifest_could_not_be_read", "That looks like an addon manifest, but it could not be read"],
             )
             return when {
                 manifest.id.isBlank() ->
-                    DesktopDetectedFormat.Unsupported("That JSON has no addon id, so it is not a manifest")
+                    DesktopDetectedFormat.Unsupported(DesktopStrings["d_json_has_no_addon_id", "That JSON has no addon id, so it is not a manifest"])
                 !manifest.isPlayable -> DesktopDetectedFormat.Unsupported(
-                    "This addon declares ${manifest.resources.joinToString(", ")} — BitChord needs search",
+                    DesktopStrings.format(
+                        "d_addon_needs_search",
+                        manifest.resources.joinToString(", "),
+                        fallback = "This addon declares %1\$s — BitChord needs search",
+                    ),
                 )
                 else -> DesktopDetectedFormat.Addon(manifest, DesktopAddonClient.normalizeBase(url))
             }
@@ -889,11 +893,15 @@ internal object DesktopSourceFormats {
         val listKey = obj.entries.firstOrNull { it.value is JsonArray && (it.value as JsonArray).isNotEmpty() }?.key
         if (listKey != null) {
             return DesktopDetectedFormat.Unsupported(
-                "That JSON lists \"$listKey\", which is not a format BitChord reads",
+                DesktopStrings.format(
+                    "d_json_lists_unknown_format",
+                    listKey,
+                    fallback = "That JSON lists \"%1\$s\", which is not a format BitChord reads",
+                ),
             )
         }
         val keys = obj.keys.take(4).joinToString(", ").ifBlank { "nothing" }
-        return DesktopDetectedFormat.Unsupported("Unrecognised JSON — it holds $keys")
+        return DesktopDetectedFormat.Unsupported(DesktopStrings.format("d_unrecognised_json", keys, fallback = "Unrecognised JSON — it holds %1\$s"))
     }
 
     /** Stand-in for an addon that works but published nothing describing itself. */

@@ -95,7 +95,7 @@ internal fun DesktopLastfmLoginDialog(onDismiss: () -> Unit) {
         scope.launch {
             DesktopScrobbling.signInToLastFm(username.trim(), password)
                 .onSuccess { onDismiss() }
-                .onFailure { error = it.message ?: "Last.fm would not sign you in" }
+                .onFailure { error = it.message ?: DesktopStrings["d_lastfm_would_not_sign_you_in", "Last.fm would not sign you in"] }
             busy = false
         }
     }
@@ -558,7 +558,7 @@ internal fun DesktopDiscordTokenDialog(onDismiss: () -> Unit) {
         scope.launch {
             DesktopDiscordRpc.signIn(token.trim())
                 .onSuccess { onDismiss() }
-                .onFailure { error = "Discord would not accept that token" }
+                .onFailure { error = DesktopStrings["d_discord_would_not_accept_that_token", "Discord would not accept that token"] }
             busy = false
         }
     }

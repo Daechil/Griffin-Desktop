@@ -185,7 +185,9 @@ internal object DesktopListenTogether {
     }
 
     fun setCustomServerUrl(value: String): Result<Unit> = runCatching {
-        check(!_state.value.inParty) { "Leave the current party before changing servers." }
+        check(!_state.value.inParty) {
+            DesktopStrings["d_leave_party_before_changing_servers", "Leave the current party before changing servers."]
+        }
         val normalized = normalizeServerUrl(value).getOrThrow()
         persistence.saveString(KEY_SERVER, normalized)
         _customServer.value = normalized
@@ -861,8 +863,8 @@ internal object DesktopListenTogether {
     }
 
     private fun Throwable.displayMessage(): String = when (this) {
-        is PartyException -> message.orEmpty().ifBlank { UNREACHABLE }
-        else -> UNREACHABLE
+        is PartyException -> message.orEmpty().ifBlank { DesktopStrings["d_could_not_reach_party_server", UNREACHABLE] }
+        else -> DesktopStrings["d_could_not_reach_party_server", UNREACHABLE]
     }
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")

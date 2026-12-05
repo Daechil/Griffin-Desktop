@@ -123,7 +123,7 @@ private fun DownloadRow(item: DesktopDownloadItem) {
                         if (state.fraction > 0f) {
                             "Downloading · ${(state.fraction * 100).toInt()}%"
                         } else {
-                            "Downloading"
+                            DesktopStrings["downloading", "Downloading"]
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = DesktopSecondary,
@@ -176,8 +176,8 @@ private fun DownloadRow(item: DesktopDownloadItem) {
 }
 
 internal fun summary(total: Int, failed: Int, busy: Boolean): String = when {
-    total == 0 -> "Nothing downloading"
-    failed > 0 && !busy -> if (failed == 1) "1 download failed" else "$failed downloads failed"
+    total == 0 -> DesktopStrings["nothing_downloading", "Nothing downloading"]
+    failed > 0 && !busy -> DesktopStrings.format("d_downloads_failed", failed, fallback = if (failed == 1) "1 download failed" else "%1\$d downloads failed")
     total == 1 -> "1 track"
     else -> "$total tracks"
 }

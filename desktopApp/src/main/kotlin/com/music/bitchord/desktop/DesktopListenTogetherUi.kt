@@ -98,15 +98,15 @@ internal fun DesktopListenTogetherDialog(autoplayEnabled: Boolean, onDismiss: ()
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        if (state.inParty) "Everyone hears the same song at the same moment"
-                        else "Start a room or join friends with a six-character code",
+                        if (state.inParty) DesktopStrings["d_everyone_hears_the_same_song", "Everyone hears the same song at the same moment"]
+                        else DesktopStrings["d_start_a_room_or_join", "Start a room or join friends with a six-character code"],
                         color = DesktopSecondary,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
                 // A page is left by the window's back, as every other page is.
                 if (!LocalDesktopPanelIsPage.current) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Close") }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, DesktopStrings["close", "Close"]) }
                 }
             }
             if (!LocalDesktopPanelIsPage.current) HorizontalDivider(color = DesktopCardEdge)
@@ -258,7 +258,7 @@ private fun PartyLanding(
                         Stepper("+", enabled && maxMembers < 10) { onMaxMembersChange(maxMembers + 1) }
                     }
                     Spacer(Modifier.height(16.dp))
-                    PrimaryButton("Start party", busy, enabled, onCreate)
+                    PrimaryButton(DesktopStrings["d_start_party", "Start party"], busy, enabled, onCreate)
                 }
 
                 PartyChoiceCard(
@@ -285,7 +285,7 @@ private fun PartyLanding(
                 }
             }
         }
-        if (!signedIn) item { Notice("Sign in to YouTube Music before creating or joining a party.", true) }
+        if (!signedIn) item { Notice(DesktopStrings["d_sign_in_before_party", "Sign in to YouTube Music before creating or joining a party."], true) }
         error?.takeIf(String::isNotBlank)?.let { item { Notice(it, true) } }
         item {
             Column(Modifier.desktopCardInset(RoundedCornerShape(14.dp)).padding(18.dp)) {
@@ -320,7 +320,7 @@ private fun PartyLanding(
                     Button(
                         onClick = onSaveServer,
                         colors = ButtonDefaults.buttonColors(containerColor = DesktopCardInsetFill),
-                    ) { Text(if (server.isBlank()) "Use built-in" else "Save") }
+                    ) { Text(if (server.isBlank()) DesktopStrings["d_use_built_in", "Use built-in"] else DesktopStrings["save", "Save"]) }
                 }
             }
         }
@@ -356,7 +356,11 @@ private fun JoinConfirmation(
         Icon(Icons.Rounded.Groups, null, tint = DesktopAccent, modifier = Modifier.size(54.dp))
         Spacer(Modifier.height(14.dp))
         Text(
-            if (preview.hostName.isBlank()) "Join this party?" else "Join ${preview.hostName}’s party?",
+            if (preview.hostName.isBlank()) {
+                DesktopStrings["listen_together_join_question_unnamed", "Join this party?"]
+            } else {
+                DesktopStrings.format("listen_together_join_question", preview.hostName, fallback = "Join %1\$s’s party?")
+            },
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
         )
@@ -377,7 +381,7 @@ private fun JoinConfirmation(
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TextButton(onClick = onBack, enabled = !busy) { Text(DesktopStrings["d_lt_back", "Back"]) }
-            PrimaryButton("Join party", busy, !preview.isFull, onJoin, Modifier.width(190.dp))
+            PrimaryButton(DesktopStrings["d_join_party", "Join party"], busy, !preview.isFull, onJoin, Modifier.width(190.dp))
         }
     }
 }
@@ -443,7 +447,7 @@ private fun NowPlayingCard(state: DesktopListenTogether.State) {
                 Column(Modifier.weight(1f)) {
                     Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(track.artist, color = DesktopSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    state.playback.startedByName?.let { Text("Started by $it", color = DesktopSecondary, style = MaterialTheme.typography.bodySmall) }
+                    state.playback.startedByName?.let { Text(DesktopStrings.format("d_started_by", it, fallback = "Started by %1\$s"), color = DesktopSecondary, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
@@ -542,15 +546,20 @@ private fun MemberRow(member: PartyMember, isYou: Boolean, canKick: Boolean, onK
         PartyAvatar(member.avatarUrl, 34, member.displayName)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(member.displayName.ifBlank { "Someone" } + if (isYou) " · You" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(member.displayName.ifBlank { DesktopStrings["d_someone", "Someone"] } +
+                if (isYou) " · " + DesktopStrings["d_you", "You"] else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                when { member.isHost -> "Host"; !member.connected -> "Away"; else -> "Connected" },
+                when {
+                    member.isHost -> DesktopStrings["listen_together_host", "Host"]
+                    !member.connected -> DesktopStrings["status_idle", "Away"]
+                    else -> DesktopStrings["connected", "Connected"]
+                },
                 color = DesktopSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         if (canKick) IconButton(onClick = onKick, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Rounded.RemoveCircleOutline, "Remove", tint = DesktopDestructive, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.RemoveCircleOutline, DesktopStrings["remove", "Remove"], tint = DesktopDestructive, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -611,14 +620,18 @@ private fun Notice(text: String, destructive: Boolean) {
 @Composable
 private fun connectionLine(state: DesktopListenTogether.State): String = when {
     state.connection == DesktopListenTogether.Connection.CONNECTING -> "Reconnecting…"
-    state.connection == DesktopListenTogether.Connection.OFFLINE -> "Offline"
-    !state.clockSynced -> "Syncing clocks…"
-    else -> "In sync · ${state.roundTripMs} ms"
+    state.connection == DesktopListenTogether.Connection.OFFLINE -> DesktopStrings["d_offline", "Offline"]
+    !state.clockSynced -> DesktopStrings["d_syncing_clocks", "Syncing clocks…"]
+    else -> DesktopStrings.format("listen_together_in_sync", state.roundTripMs, fallback = "In sync · %1\$d ms")
 }
 
 private fun serverStatusLine(status: DesktopListenTogether.ServerStatus): String = when {
-    status.health == DesktopListenTogether.Health.CHECKING -> "Checking the party server…"
-    status.health == DesktopListenTogether.Health.OFFLINE -> "Party server is offline"
-    status.isFallback -> "Custom server is offline · built-in server online · ${status.latencyMs} ms"
-    else -> "Party server online · ${status.latencyMs} ms"
+    status.health == DesktopListenTogether.Health.CHECKING -> DesktopStrings["d_checking_the_party_server", "Checking the party server…"]
+    status.health == DesktopListenTogether.Health.OFFLINE -> DesktopStrings["d_party_server_is_offline", "Party server is offline"]
+    status.isFallback -> DesktopStrings.format(
+        "d_custom_server_offline_builtin_online",
+        status.latencyMs,
+        fallback = "Custom server is offline · built-in server online · %1\$d ms",
+    )
+    else -> DesktopStrings.format("d_party_server_online", status.latencyMs, fallback = "Party server online · %1\$d ms")
 }

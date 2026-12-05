@@ -309,11 +309,18 @@ private fun Habits(summary: DesktopReplaySummary) {
         }
         summary.peakHour?.let {
             Spacer(Modifier.height(10.dp))
-            Note("You listen most around ${formatHour(it)}.")
+            Note(DesktopStrings.format("listen_most_around", formatHour(it), fallback = "You listen most around %1\$s."))
         }
         summary.busiestDay?.let {
             Spacer(Modifier.height(6.dp))
-            Note("Your biggest day was ${formatDay(it)} — ${formatListening(summary.busiestDayMs)}.")
+            Note(
+                DesktopStrings.format(
+                    "biggest_day_note",
+                    formatDay(it),
+                    formatListening(summary.busiestDayMs),
+                    fallback = "Your biggest day was %1\$s — %2\$s.",
+                ),
+            )
         }
     }
 }
@@ -374,8 +381,8 @@ private fun EmptyReplay(period: DesktopReplayPeriod) {
         Spacer(Modifier.height(8.dp))
         Text(
             when (period) {
-                DesktopReplayPeriod.THIS_MONTH -> "Nothing this month. Play some music and it will fill up."
-                else -> "Play some music and your Replay will build itself."
+                DesktopReplayPeriod.THIS_MONTH -> DesktopStrings["d_replay_nothing_this_month", "Nothing this month. Play some music and it will fill up."]
+                else -> DesktopStrings["d_replay_play_some_music", "Play some music and your Replay will build itself."]
             },
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.6f),

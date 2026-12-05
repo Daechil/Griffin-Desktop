@@ -127,11 +127,11 @@ internal fun DesktopPlaylistDialog(
             }
             account.isEmpty() && localPlaylists.isEmpty() -> Text(
                 when {
-                    !signedIn -> "No playlists on this computer yet. Sign in to see the ones on your account."
+                    !signedIn -> DesktopStrings["d_no_playlists_sign_in", "No playlists on this computer yet. Sign in to see the ones on your account."]
                     // Signed in, but this track cannot go on the account — so offering to sign in
                     // would be answering a question nobody asked.
-                    !canUseAccount -> "No playlists on this computer yet. Make one and this track goes straight into it."
-                    else -> "No playlists yet. Make one and this song goes straight into it."
+                    !canUseAccount -> DesktopStrings["d_no_playlists_on_this_computer_make_one", "No playlists on this computer yet. Make one and this track goes straight into it."]
+                    else -> DesktopStrings["d_no_playlists_make_one", "No playlists yet. Make one and this song goes straight into it."]
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopSecondary,
@@ -203,7 +203,11 @@ private fun NewPlaylistForm(
                 color = Color.White,
             )
             Text(
-                if (signedIn) "Saved to your YouTube Music account" else "Saved on this computer",
+                if (signedIn) {
+                    DesktopStrings["saved_to_youtube_music_account", "Saved to your YouTube Music account"]
+                } else {
+                    DesktopStrings["d_saved_on_this_computer", "Saved on this computer"]
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopSecondary,
             )
@@ -363,7 +367,7 @@ internal fun DesktopReorderPlaylistDialog(
     val entries by produceState<UiState<List<Song>>>(UiState.Loading, browseId) {
         value = DesktopSearchClient.playlistEntries(browseId).fold(
             onSuccess = { UiState.Success(it) },
-            onFailure = { UiState.Error(it.message ?: "Could not load the playlist") },
+            onFailure = { UiState.Error(it.message ?: DesktopStrings["d_could_not_load_the_playlist", "Could not load the playlist"]) },
         )
     }
     // Null until a row has been dragged: an untouched list has nothing to send.

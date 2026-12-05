@@ -28,11 +28,13 @@ data class DesktopRankedEntry(
 )
 
 /** The stretches a Replay can cover. Months and years, because that is how the listening is kept. */
-enum class DesktopReplayPeriod(val chip: String) {
-    THIS_MONTH("This month"),
-    THIS_YEAR("This year"),
-    ALL_TIME("All time"),
+enum class DesktopReplayPeriod(private val key: String, private val english: String) {
+    THIS_MONTH("this_month", "This month"),
+    THIS_YEAR("this_year", "This year"),
+    ALL_TIME("all_time", "All time"),
     ;
+
+    val chip: String get() = DesktopStrings[key, english]
 
     fun covers(month: String, today: LocalDate): Boolean = when (this) {
         // Anything migrated from the store that predates monthly buckets.
@@ -195,7 +197,7 @@ object DesktopListeningStats {
         DesktopReplayPeriod.THIS_MONTH ->
             today.month.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)
         DesktopReplayPeriod.THIS_YEAR -> today.year.toString()
-        DesktopReplayPeriod.ALL_TIME -> "All time"
+        DesktopReplayPeriod.ALL_TIME -> DesktopStrings["all_time", "All time"]
     }
 
     internal fun mergeSong(old: Song?, current: Song): Song = old?.copy(

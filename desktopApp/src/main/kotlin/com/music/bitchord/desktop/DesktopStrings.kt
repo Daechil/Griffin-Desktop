@@ -100,7 +100,7 @@ object DesktopStrings {
 
     /** The label shown for the stored choice. */
     fun languageLabel(): String =
-        available.firstOrNull { it.tag == _language.value }?.label ?: "System default"
+        available.firstOrNull { it.tag == _language.value }?.label ?: get("d_system_default", "System default")
 
     /**
      * The string for [key], or [fallback] when no catalogue has one.

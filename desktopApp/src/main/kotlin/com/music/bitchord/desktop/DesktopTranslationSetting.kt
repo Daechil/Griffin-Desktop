@@ -37,7 +37,7 @@ internal object DesktopTranslationSetting {
     fun describe(tag: String): String {
         val locale = Locale.forLanguageTag(DesktopStrings.resolvedTag().ifBlank { "en" })
         val name = translationLanguageName(resolvedFor(tag), locale)
-        return if (tag.isBlank()) "$name · follows the app" else name
+        return if (tag.isBlank()) name + " · " + DesktopStrings["d_follows_the_app", "follows the app"] else name
     }
 
     private fun resolvedFor(tag: String): String =

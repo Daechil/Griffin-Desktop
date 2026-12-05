@@ -11,7 +11,7 @@ object DesktopExternalLinks {
     }
 
     fun open(uri: String): Result<Unit> = runCatching {
-        check(Desktop.isDesktopSupported()) { "This desktop environment cannot open links" }
+        check(Desktop.isDesktopSupported()) { DesktopStrings["d_cannot_open_links", "This desktop environment cannot open links"] }
         Desktop.getDesktop().browse(URI(uri))
     }
 }

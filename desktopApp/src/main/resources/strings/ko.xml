@@ -743,6 +743,8 @@
     <string name="listen_together_open">함께 듣기</string>
     <string name="listen_together_open_count">함께 듣기 · %1$d</string>
     <string name="miscellaneous_footer">켠 경우 최근 앱 화면에서 앱을 닫으면 음악 재생도 멈춰요.</string>
+    <string name="listen_together_join_question_unnamed">이 파티에 참여할까요?</string>
+    <string name="listen_together_join_question">%1$s의 파티에 참여할까요?</string>
     <string name="spotify_import_local_fallback">\'%1$s\' 항목을 YouTube Music에 생성할 수 없어, 대신 이 기기에 저장했어요.</string>
     <string name="spotify_library_subtitle">내 Spotify 플레이리스트</string>
     <string name="home">홈</string>

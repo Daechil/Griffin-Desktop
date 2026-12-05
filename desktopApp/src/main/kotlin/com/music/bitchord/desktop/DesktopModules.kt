@@ -464,8 +464,12 @@ internal object DesktopModuleSource {
     internal fun parseIndex(body: String): List<DesktopSpineModule> = manager.parseIndex(body)
 
     suspend fun health(config: DesktopSourceConfig): Result<String> = manager.modules(config.baseUrl.trim()).mapCatching { modules ->
-        check(modules.isNotEmpty()) { "The index listed no modules" }
-        "${modules.size} module${if (modules.size == 1) "" else "s"} available"
+        check(modules.isNotEmpty()) { DesktopStrings["d_index_listed_no_modules", "The index listed no modules"] }
+        DesktopStrings.format(
+            "d_modules_available",
+            modules.size,
+            fallback = if (modules.size == 1) "%1\$d module available" else "%1\$d modules available",
+        )
     }
 
     suspend fun search(config: DesktopSourceConfig, query: String, limit: Int): Result<List<SearchResult>> {

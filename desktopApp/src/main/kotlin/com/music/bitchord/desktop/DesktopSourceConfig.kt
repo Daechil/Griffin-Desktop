@@ -15,9 +15,12 @@ internal enum class DesktopSourceKind(
 ) {
     /** An addon server the user pointed at themselves. */
     ADDON(
-        label = "Addon",
-        detail = "An addon server you host or were given a link to. Searched and streamed over " +
-            "plain HTTP — no code is downloaded or run.",
+        label = DesktopStrings["d_addon", "Addon"],
+        detail = DesktopStrings[
+            "d_src_detail_addon",
+            "An addon server you host or were given a link to. Searched and streamed over " +
+                "plain HTTP — no code is downloaded or run.",
+        ],
         labels = listOf("FLAC", "Lossless", "Hi-Res"),
         needsServer = true,
         supportsLossless = true,
@@ -27,7 +30,7 @@ internal enum class DesktopSourceKind(
     /** A module index the user pointed at themselves. */
     CUSTOM_MODULE(
         label = DesktopStrings["d_custom_module", "Custom module"],
-        detail = "Your own compatible module index. Tried before the built-in one.",
+        detail = DesktopStrings["d_src_detail_custom_module", "Your own compatible module index. Tried before the built-in one."],
         labels = listOf("FLAC", "Lossless", "Hi-Res", "Plugins"),
         needsServer = true,
         supportsLossless = true,
@@ -37,7 +40,7 @@ internal enum class DesktopSourceKind(
     /** A module index seeded from a build-time URL. */
     MODULE(
         label = DesktopStrings["d_module_source", "Module source"],
-        detail = "JavaScript modules for FLAC, lossless, Hi-Res and more.",
+        detail = DesktopStrings["d_src_detail_module", "JavaScript modules for FLAC, lossless, Hi-Res and more."],
         labels = listOf("FLAC", "Lossless", "Hi-Res", "Plugins"),
         needsServer = true,
         supportsLossless = true,
@@ -62,7 +65,7 @@ internal enum class DesktopSourceKind(
     ),
     JIOSAAVN(
         label = "JioSaavn",
-        detail = "High Quality · 320kbps",
+        detail = DesktopStrings["high_quality", "High Quality"] + " · 320kbps",
         labels = listOf("High Quality", "320kbps"),
         needsServer = false,
         supportsLossless = false,
@@ -70,7 +73,7 @@ internal enum class DesktopSourceKind(
     ),
     YOUTUBE(
         label = "YouTube Music",
-        detail = "Lossy · Full catalogue · Radio",
+        detail = DesktopStrings["d_src_detail_youtube", "Lossy · Full catalogue · Radio"],
         labels = listOf("Lossy", "Full catalogue", "Radio"),
         needsServer = false,
         supportsLossless = false,
@@ -85,10 +88,14 @@ internal enum class DesktopAudioQuality(
     val label: String,
     val detail: String,
 ) {
-    LOW(64, "Low", "~64 kbps · smallest download"),
-    MEDIUM(Int.MAX_VALUE, "Medium", "Best available · ~171 kbps Opus"),
-    HIGH(Int.MAX_VALUE, "High", "JioSaavn up to 320kbps, YouTube fallback"),
-    LOSSLESS(Int.MAX_VALUE, "Lossless", "Your addons + JioSaavn, bit-exact where available"),
+    LOW(64, DesktopStrings["low", "Low"], DesktopStrings["d_quality_low_detail", "~64 kbps · smallest download"]),
+    MEDIUM(Int.MAX_VALUE, DesktopStrings["medium", "Medium"], DesktopStrings["d_quality_medium_detail", "Best available · ~171 kbps Opus"]),
+    HIGH(Int.MAX_VALUE, DesktopStrings["high", "High"], DesktopStrings["d_quality_high_detail", "JioSaavn up to 320kbps, YouTube fallback"]),
+    LOSSLESS(
+        Int.MAX_VALUE,
+        DesktopStrings["lossless", "Lossless"],
+        DesktopStrings["d_quality_lossless_detail", "Your addons + JioSaavn, bit-exact where available"],
+    ),
     ;
 
     /** Whether a stream started under this ceiling may be served by [kind]. */
