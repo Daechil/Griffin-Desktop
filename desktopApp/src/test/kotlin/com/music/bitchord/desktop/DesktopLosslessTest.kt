@@ -33,4 +33,13 @@ class DesktopLosslessTest {
         val script = java.io.File("build.gradle.kts").readText()
         assertTrue("\"jdk.httpserver\"" in script, "jdk.httpserver missing: verification would fail in the installed app")
     }
+
+    @Test
+    fun `the packaged runtime carries what JavaFX web needs`() {
+        val script = java.io.File("build.gradle.kts").readText()
+        // javafx.web requires both: scripts return JSObjects, and every loaded page is an HTMLDocument.
+        for (module in listOf("jdk.jsobject", "jdk.xml.dom")) {
+            assertTrue("\"$module\"" in script, "$module missing: the installed app's web views would fail")
+        }
+    }
 }

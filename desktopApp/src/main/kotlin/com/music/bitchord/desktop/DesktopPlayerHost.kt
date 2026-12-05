@@ -327,7 +327,20 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     override val smartTransitionWindow = MutableStateFlow<TransitionWindow?>(null)
     override val spotifyCanvasAutoHide = MutableStateFlow(true)
     override val syncedLyrics = MutableStateFlow(true)
-    override val translationLanguage = MutableStateFlow("")
+    /**
+     * KO: Settings' "Translation language", which the shared player never heard of before (it
+     * followed Windows' language). Blank follows the app's own language — the picker in Settings,
+     * not Windows — in the form the translation endpoints take.
+     */
+    override val translationLanguage: StateFlow<String> by lazy {
+        combine(DesktopTranslationSetting.language, DesktopStrings.language) { stored, _ ->
+            stored.ifBlank { translationTargetFor(DesktopStrings.resolvedTag()) }
+        }.stateIn(
+            CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            SharingStarted.Eagerly,
+            DesktopTranslationSetting.language.value.ifBlank { translationTargetFor(DesktopStrings.resolvedTag()) },
+        )
+    }
     override val versionAlignmentInProgress = MutableStateFlow(false)
     override val showTotalDuration = MutableStateFlow(false)
     override val hideLyricsPreview = MutableStateFlow(false)
@@ -363,6 +376,12 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
 
     private const val KEY_LAST_SCREEN = "last_player_screen"
     private const val KEY_LYRICS_OFFSET = "lyrics_offset_ms"
+}
+
+/** The app language as the translation endpoints take it: the base language, or zh-TW / zh-CN. */
+internal fun translationTargetFor(appTag: String): String = when {
+    com.music.bitchord.data.LocaleTags.isChineseTag(appTag) -> com.music.bitchord.data.LocaleTags.translationWireTarget(appTag)
+    else -> Locale.forLanguageTag(appTag).language.ifBlank { "en" }
 }
 
 /** Which glyph a mixer gets, from the only thing Java Sound says about it: its name. */

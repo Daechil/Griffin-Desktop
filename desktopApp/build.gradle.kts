@@ -553,6 +553,8 @@ compose.desktop {
                 // KO: Tidal/Qobuz verification serves its one-shot page from
                 // com.sun.net.httpserver.HttpServer, which lives here (DesktopLossless.verify).
                 "jdk.httpserver",
+                // KO: Truffle (the GraalJS module runtime) reads it when present; jdeps lists it.
+                "jdk.jfr",
                 // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject.
                 // Without this module the slim production runtime crashes in twkExecuteScript,
                 // while development runs work because the full JDK already contains it.
@@ -560,6 +562,10 @@ compose.desktop {
                 "jdk.localedata",
                 "jdk.security.auth",
                 "jdk.unsupported",
+                // KO: javafx.web requires it — every page WebEngine loads becomes an HTMLDocumentImpl,
+                // which implements org.w3c.dom.html.HTMLDocument. Without it the installed runtime
+                // fails on the first page the sign-in, PoToken or Canvas web view loads.
+                "jdk.xml.dom",
                 "jdk.zipfs",
             )
 

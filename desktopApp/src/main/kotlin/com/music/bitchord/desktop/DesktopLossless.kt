@@ -156,7 +156,8 @@ internal object DesktopLossless {
         val token = java.util.UUID.randomUUID().toString().replace("-", "")
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         val origin = "http://127.0.0.1:${server.address.port}"
-        var challenge = ""
+        // Written here, read on the server's own thread when the browser asks for the page.
+        val challenge = java.util.concurrent.atomic.AtomicReference("")
         server.createContext("/") { exchange ->
             val params = Url("$origin${exchange.requestURI.rawPath}?${exchange.requestURI.rawQuery.orEmpty()}").parameters
             val (status, html) = when {
@@ -165,7 +166,7 @@ internal object DesktopLossless {
                     params["grant"]?.takeIf { it.startsWith("gr_") }?.let(grant::complete)
                     200 to "ok"
                 }
-                else -> 200 to verifyPage(provider.label, challenge, token)
+                else -> 200 to verifyPage(provider.label, challenge.get(), token)
             }
             val bytes = html.toByteArray()
             exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
@@ -176,8 +177,8 @@ internal object DesktopLossless {
         server.start()
         try {
             // A callback the gateway won't accept leaves the page on its postMessage path.
-            challenge = provider.session.verificationUrl("$origin/session-grant")
-            if (challenge.isEmpty()) return
+            challenge.set(provider.session.verificationUrl("$origin/session-grant"))
+            if (challenge.get().isEmpty()) return
             DesktopExternalLinks.open("$origin/?t=$token").getOrThrow()
             DesktopTrackLog.log("${provider.label}: verification opened in the browser; waiting for it to finish")
             val received = withTimeout(VERIFY_TIMEOUT_MS) { grant.await() }

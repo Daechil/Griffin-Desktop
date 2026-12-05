@@ -8114,14 +8114,11 @@ private fun KoLyricsSettingsGroups() {
                 DesktopLyricsSettings::setSongBackground,
             )
         }
-        Text(
+        SettingsFooter(
             DesktopStrings[
                 "ko_features_claude_footer",
                 "These use your own Claude API key and are billed to that account by use. Without a key, lyrics are translated by Google Translate as before.",
             ],
-            color = DesktopSecondary,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(vertical = 8.dp),
         )
     }
     SettingsGroup(DesktopStrings["pronounce_header", "Romanize button"]) {
@@ -8160,14 +8157,11 @@ private fun KoLyricsSettingsGroups() {
             selected = subSize.toString(),
             onSelect = { DesktopLyricsSettings.setLyricsSubLineSize(it.toInt()) },
         )
-        Text(
+        SettingsFooter(
             DesktopStrings[
                 "pronounce_footer",
                 "Hold the button down to get Claude's reading for that one song, whatever is chosen here.",
             ],
-            color = DesktopSecondary,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(vertical = 8.dp),
         )
     }
 
@@ -8221,6 +8215,18 @@ private fun KoLyricsSettingsGroups() {
             },
         )
     }
+}
+
+/** A note under a group's rows; hidden while the settings search is filtering them. */
+@Composable
+private fun SettingsFooter(text: String) {
+    if (LocalSettingsQuery.current.isNotBlank()) return
+    Text(
+        text,
+        color = DesktopSecondary,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(vertical = 8.dp),
+    )
 }
 
 /** A settings row that opens a short menu of [choices] (value to label and detail). */
