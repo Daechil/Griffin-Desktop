@@ -21,7 +21,7 @@ GripS 데스크톱에만 있는 개선(114개 커밋)은 B 위에 필요한 것�
 1. 원본 데스크톱 복원 (`e4dd63d8^` 기준, Kotlin 약 6만 7천 줄). 지금 `shared`에 새로 생긴 `EntityType.OTHER`만 처리했어요.
 2. 이름과 설치 ID를 Griffin으로 바꿨어요. 패키지 이름, Windows 업그레이드 UUID, 시작 메뉴 그룹, 창 제목, 트레이 이름이 Griffin이에요.
    그래서 BitChord 데스크톱이 깔려 있어도 덮어쓰지 않고 따로 설치돼요.
-3. 업데이트 확인을 `Daechil/Griffin` 릴리스로 돌렸어요. 릴리스에 Windows 설치 파일이 있을 때만 업데이트를 알려요(지금 릴리스는 안드로이드 전용이라 알림 없음).
+3. 업데이트 확인을 Griffin 릴리스로 돌렸어요(12-05에 `Daechil/Griffin-Desktop` 릴리스로 바꿨어요). 릴리스에 Windows 설치 파일이 있을 때만 업데이트를 알려요.
 4. 한국어를 넣었어요.
    - 공유 문구 755개: 안드로이드 Griffin의 한국어를 그대로 가져와요(`tools/ko_desktop_strings.py`로 다시 만들 수 있어요).
    - 데스크톱 전용 문구 136개: 해요체로 새로 번역했어요(`desktop-ko.xml`).
@@ -83,21 +83,22 @@ GripS 데스크톱에만 있는 개선(114개 커밋)은 B 위에 필요한 것�
 - 테스트: `:desktopUi:jvmTest` 126개, `:desktopApp:test` 355개가 모두 통과했어요.
 
 ### 3-4. 배포 방식 (결정 필요)
-- **릴리스**: Griffin 릴리스에 `Griffin-<버전>-windows-x64-setup.exe`를 같이 올리면, 데스크톱 업데이트 확인이 바로 알아봐요.
+- **릴리스**: Griffin-Desktop 릴리스에 `Griffin-<버전>-windows-x64-setup.exe`를 올리면, 데스크톱 업데이트 확인이 바로 알아봐요.
 - **버전**: MSI 버전은 숫자 3자리여야 해요. `-Pbitchord.desktopBuild`로 마지막 자리를 받게 바꿔서, 시험 빌드는 `1.10.<실행 번호>`로 매번 올라가고 새 설치 파일이 이전 것을 덮어 설치해요. 정식 배포 때는 KO 빌드 번호를 넘기면 돼요.
 - **코드 서명**: 서명이 없으면 Windows SmartScreen이 "알 수 없는 게시자" 경고를 띄워요. 개인 배포라면 경고를 감수하거나, 인증서(연 수십만 원)를 사야 해요.
 - **Last.fm**: CI에 키를 넣지 않아서 시험 빌드에서는 Last.fm 스크로블이 꺼져 있어요. 정식 배포 때 GitHub Secrets로 넣을지 정해야 해요.
 
-### 3-5. `ko-1.10`에 합칠 때 영향
-- `settings.gradle.kts`에 데스크톱 모듈이 들어가면 안드로이드 빌드도 데스크톱 모듈을 구성만 해요.
-  서버에서 재 보니 `:app:assembleProdRelease` 구성은 그대로 성공했고, 실행 목록에 데스크톱 작업은 0개였어요. 구성 시간 차이도 거의 없었어요(2~4초, 데몬이 켜진 상태 기준).
-  그래도 합치기 전에 KO 빌드가 CI에서 그대로 도는지 한 번 확인해야 해요.
-- 걱정되면 데스크톱 모듈을 Gradle 속성(`-Pbitchord.desktop=true`)이 있을 때만 포함하게 할 수 있어요.
+### 3-5. 저장소 (2026-12-05)
+- 데스크톱은 [Daechil/Griffin-Desktop](https://github.com/Daechil/Griffin-Desktop)으로 따로 옮겼어요. Griffin 전체 코드와 기록을 같이 가져와서, `main`이 데스크톱이에요.
+- Griffin의 `ko-1.10`은 그대로예요. 안드로이드 빌드와 릴리스는 영향을 받지 않아요.
+- Griffin의 새 기능은 `git merge griffin/ko-1.10`으로 가져와요. 방법은 CLAUDE.md에 적어 뒀어요.
+- 이 저장소에는 Windows 시험 빌드 워크플로우만 있어요. 안드로이드 빌드·릴리스 워크플로우는 지웠어요.
+- 데스크톱 업데이트 확인은 이 저장소의 Releases를 봐요.
 
 ## 4. 결정이 필요한 것
 1. 시험 설치 파일을 PC에서 써 보고 방향(B)을 확정할지
-2. 언제 `ko-1.10`에 합칠지(그 전까지는 이 브랜치에서만 작업)
-3. 정식 배포 방식: Griffin 릴리스에 같이 올리기, 버전 규칙, 코드 서명 여부
+2. Griffin의 `claude/desktop-upstream` 브랜치를 지울지(이제 Griffin-Desktop이 원본이에요)
+3. 정식 배포 방식: Griffin-Desktop 릴리스, 버전 규칙, 코드 서명 여부
 4. 데스크톱에서도 Claude 월 한도를 둘지(지금은 없음)
 
 ## 5. 원본 BitChord 확인 (2026-12-05)

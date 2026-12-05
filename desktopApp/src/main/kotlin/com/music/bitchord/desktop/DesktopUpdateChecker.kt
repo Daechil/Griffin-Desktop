@@ -33,8 +33,8 @@ internal object DesktopUpdateChecker {
     )
 
     private const val LATEST_RELEASE_URL =
-        // KO: Griffin's own releases; see the note in check() on Android-only ones.
-        "https://api.github.com/repos/Daechil/Griffin/releases/latest"
+        // KO: Griffin Desktop's own releases (the Android app's are in Daechil/Griffin).
+        "https://api.github.com/repos/Daechil/Griffin-Desktop/releases/latest"
 
     val currentVersion: String = System.getProperty("bitchord.version") ?: "1.8-beta1"
 
@@ -58,7 +58,7 @@ internal object DesktopUpdateChecker {
         val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
         val latest = tag.removePrefix("v")
         if (!isNewer(latest, currentVersion)) return@runCatching null
-        // KO: most Griffin releases are Android-only; offer one only when it has this platform's installer.
+        // Offer a release only when it has this platform's installer.
         val installer = installerUrl(release) ?: return@runCatching null
         UpdateInfo(
             version = latest,

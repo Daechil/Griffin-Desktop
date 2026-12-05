@@ -1,46 +1,37 @@
-# Griffin — working notes
+# Griffin Desktop — working notes
 
-An unofficial Korean fork of BitChord (upstream 1.10.1), shipped as **Griffin** (formerly BitChord KO).
-Work happens on `ko-1.10`. Package (`com.music.bitchord.ko`) and code namespaces stay as they were.
+The Windows app of **Griffin**, an unofficial Korean fork of BitChord (upstream 1.10.1).
+This repository carries Griffin's whole tree and history (`Daechil/Griffin`, branch `ko-1.10`) so its
+shared code merges straight in; only the desktop (`desktopApp`, `desktopUi`) is built here. The
+Android app is built and released from `Daechil/Griffin`, never from here.
 
 ## Talking with the owner
 - Reply in Korean, 해요체. Plans are welcome before larger work.
-- **Never build without an explicit "빌드해".** A beta build is a push of `ko-1.10` to `beta`;
-  after a build finishes, report and ask before the next step.
-- New features go to beta first (A안). `main` is stable: push only a README-only commit there
-  (a code change on `main` starts a stable build).
+- Pushing `main` or a `claude/**` branch runs "Windows test build": an installer artifact only, never a release.
+- **No release, tag or published installer until the owner decides** (version rule, code signing:
+  DESKTOP_PLAN.md).
 
-## Builds and release notes
-- Pushing `beta` runs "Korean build (arm64)" and publishes `v1.10.1-ko.<run>-beta` (the base is upstream's `bitchordVersionName`); a newer push
-  cancels a running build.
-- Every beta needs an entry in `KO_CHANGELOG.md`: `## v1.10.1-ko.N-beta · date`, then `### ` sections
-  (each becomes a page in the app's update window). An entry whose build never published is folded
-  into the next release's notes by `.github/scripts/ko_release_notes.py`.
-- A stable entry sums up the betas since the last stable (its notes never fold beta entries).
-- `lyrics-check.yml` runs live probes on CI (e.g. `spotify` input; an entry `@ko-KR` searches as a
-  Korean phone). CI logs are public.
+## Taking Griffin's changes
+- `git fetch griffin ko-1.10 && git merge griffin/ko-1.10` (remote `griffin` = Daechil/Griffin).
+- Workflows deleted here stay deleted: Griffin's would build and publish the Android app from this repository.
+- The lossless core lives in `shared/.../sources/lossless` here, while Griffin keeps it in `app/`;
+  resolve toward `shared`.
+- When `sharedUi` changed, refresh `desktopUi` file by file with a three-way merge: `sharedUi` at
+  `fc742ffa` as the base, `desktopUi` as theirs, the new `sharedUi` as ours (DESKTOP_PLAN.md §3-3).
+- Then run `python3 tools/ko_desktop_strings.py` for the desktop's Korean.
 
 ## Strings
-- KO strings live in `app/src/main/res/values{,-ko}/strings_ko.xml`, never in upstream's `strings.xml`.
-  Add them with `python3 tools/ko_strings.py add new.json` (`[[name, english, korean], ...]`).
-- Korean copy is 해요체 (`KoreanToneTest` fails on ~합니다).
-- Before merging a new upstream: `python3 tools/ko_strings.py check-upstream <ref>`.
-
-## Name and icon (Griffin)
-- Upstream strings that name the app are overridden from `app/src/brand/res` (a flavour overlay); after
-  merging upstream run `python3 tools/ko_brand.py` (`BrandStringsTest` fails until then). Strings
-  about upstream's own things (official server, watch app, testers) keep "BitChord".
-- The mark is drawn by `tools/griffin_icon.py` (`--raster` for legacy webps); icon-picker variants by
-  `tools/griffin_icon_variants.py` from upstream's art. Don't hand-edit those outputs.
-- Releases carry `Griffin-<ver>-arm64.apk` plus a `BitChord-KO-…` copy that pre-Griffin builds update from.
+- Desktop copy goes through `DesktopStrings["key", "English"]`. A key Griffin's Android catalogues have
+  gets its Korean from them through `tools/ko_desktop_strings.py`; desktop-only Korean is hand-written in
+  `desktopApp/src/main/resources/strings/desktop-ko.xml`. Korean copy is 해요체.
+- Android strings rules, for merges that touch them: KO strings live in
+  `app/src/main/res/values{,-ko}/strings_ko.xml`, added with `python3 tools/ko_strings.py add new.json`.
 
 ## Code
-- `BitChordApp` in `MainActivity.kt` is at the JVM method-size limit: even inline list helpers
-  (`filter`, `indexOfFirst`) inside it break the build. Put logic in helper objects and call them.
-  A "Method too large" there after changing only `shared` can be the incremental cache: clear
-  `app/build/kotlin` and `app/build/tmp/kotlin-classes` and compile again before believing it.
-- Tests: `./gradlew :app:testDevDebugUnitTest :shared:jvmTest :sharedUi:jvmTest --offline`
-  — all of them pass; a failure is a real problem.
+- Tests: `./gradlew :shared:jvmTest :desktopUi:jvmTest :desktopApp:test --offline` — all of them pass;
+  a failure is a real problem.
+- Secrets the desktop keeps (Claude key, lossless sessions) are sealed with DPAPI on Windows
+  (`DesktopWindowsCrypto`) and never shown back or logged.
 
 ## Safety
 - Never log or print API keys or lyrics; keys stay out of exports and backups.

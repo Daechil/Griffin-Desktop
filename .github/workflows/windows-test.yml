@@ -5,7 +5,7 @@ name: Windows test build (desktop)
 # Last.fm scrobbling is off in these builds.
 on:
   push:
-    branches: ['claude/desktop-upstream']
+    branches: ['main', 'claude/**']
     paths-ignore:
       - '**.md'
   workflow_dispatch:
