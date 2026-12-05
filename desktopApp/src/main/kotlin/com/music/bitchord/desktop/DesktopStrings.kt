@@ -38,6 +38,11 @@ object DesktopStrings {
         DesktopLanguage("zh-Hant", "繁體中文"),
     )
 
+    // KO: declared before `init`, which reads catalogues through [unescape]: an object's properties
+    // start in order, and declared below it this was still null at start, so the chosen
+    // language failed to load and every launch came up in English.
+    private val UNICODE_ESCAPE = Regex("""\\u([0-9a-fA-F]{4})""")
+
     private val english: Map<String, String> by lazy { catalogue("en") }
 
     @Volatile
@@ -140,8 +145,6 @@ object DesktopStrings {
         val decoded = UNICODE_ESCAPE.replace(raw) { it.groupValues[1].toInt(16).toChar().toString() }
         return decoded.replace("\\'", "'").replace("\\\"", "\"").replace("\\n", "\n")
     }
-
-    private val UNICODE_ESCAPE = Regex("""\\u([0-9a-fA-F]{4})""")
 
     internal const val KEY_LANGUAGE = "app_language"
 }

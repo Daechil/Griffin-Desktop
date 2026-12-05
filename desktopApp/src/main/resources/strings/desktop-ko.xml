@@ -185,4 +185,19 @@
     <string name="d_update_body">Griffin %1$s 버전이 나왔어요. 지금은 %2$s 버전이에요.</string>
     <string name="d_claude_key_none">아직 키가 없어요</string>
     <string name="d_claude_key_saved">이 컴퓨터에 저장돼 있어요</string>
+    <string name="d_sidebar_playlists_empty">재생목록이 여기에 표시돼요</string>
+    <string name="d_home_empty">지금은 홈에 보여 줄 게 없어요</string>
+    <string name="d_not_found">못 찾았어요</string>
+    <string name="d_searching">찾는 중…</string>
+    <string name="d_view_queue">대기열 보기</string>
+    <string name="d_song_artists">아티스트</string>
+    <string name="d_later">나중에</string>
+    <string name="d_audio_files_on_this_computer">이 컴퓨터에 있는 오디오 파일</string>
+    <string name="automix_on_skip_subtitle">건너뛸 때 바로 끊지 않고 약 15초 동안 다음 곡과 섞어요</string>
+    <string name="d_window_material_subtitle">사이드바와 상단 바의 재질을 정해요</string>
+    <string name="d_app_background_subtitle">회색 단색 배경 대신 창 재질을 써요</string>
+    <string name="d_ambient_backdrop_subtitle">지금 곡의 아트워크 색을 창 유리 아래에 은은하게 퍼뜨려요</string>
+    <string name="show_audio_quality_subtitle">상태 카드에 Hi-Res, 무손실, Dolby 정보를 보여 줘요</string>
+    <string name="on">켬</string>
+    <string name="d_audio_output_subtitle">바꾸면 바로 적용돼요.</string>
 </resources>

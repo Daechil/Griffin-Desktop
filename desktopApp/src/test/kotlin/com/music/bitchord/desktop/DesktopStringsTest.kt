@@ -10,6 +10,22 @@ import kotlin.test.assertTrue
 class DesktopStringsTest {
 
     @Test
+    fun `the language chosen at start is loaded at start`() {
+        // KO: it once came up empty on every launch, so the app read English until a language was
+        // picked again in Settings. A fresh class loader starts the catalogue as a launch does (other
+        // tests here change the language), and the field is read itself: a lookup would quietly
+        // fall back to English.
+        val urls = System.getProperty("java.class.path").split(java.io.File.pathSeparator)
+            .map { java.io.File(it).toURI().toURL() }.toTypedArray()
+        java.net.URLClassLoader(urls, ClassLoader.getPlatformClassLoader()).use { loader ->
+            val type = loader.loadClass(DesktopStrings::class.java.name)
+            val instance = type.getField("INSTANCE").get(null)
+            val loaded = type.getDeclaredField("current").apply { isAccessible = true }.get(instance) as Map<*, *>
+            assertTrue(loaded.size > 100, "the start-up catalogue is empty")
+        }
+    }
+
+    @Test
     fun `every language offered has a catalogue behind it`() {
         DesktopStrings.available
             .filter { it.tag.isNotBlank() }
