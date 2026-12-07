@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The desktop's answers to the shared player's [PlayerHost].
@@ -268,11 +269,20 @@ internal object DesktopPlayerHost : PlayerHost {
         targetLanguageTag = targetLanguageTag,
     )
 
-    /** The newest notice, for the window to show and clear. */
-    val messages = MutableStateFlow<String?>(null)
+    /** One toast notice with a monotonic id so identical repeat messages still reset the timer. */
+    internal data class Notice(val id: Long, val text: String)
+
+    private val noticeSeq = AtomicLong(0L)
+
+    /** The newest notice, for the window overlay to show and clear. */
+    val notices = MutableStateFlow<Notice?>(null)
 
     override fun showMessage(message: String) {
-        messages.value = message
+        notices.value = Notice(noticeSeq.incrementAndGet(), message)
+    }
+
+    internal fun clearNotice(id: Long) {
+        if (notices.value?.id == id) notices.value = null
     }
 
     /** The desktop's signal-chain readout, supplied by the window that has the engine. */

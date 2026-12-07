@@ -18,6 +18,8 @@ import java.util.Collections
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** KO: Tidal and Qobuz on the desktop, on the phone's own broker and catalogue code. */
@@ -284,5 +286,27 @@ class DesktopLosslessTest {
             }
         }
         assertEquals(listOf("http://127.0.0.1:$chosenPort", "http://127.0.0.1:$chosenPort"), origins)
+    }
+
+    @Test
+    fun `showMessage assigns unique ids and clearNotice only drops matching notice`() {
+        DesktopPlayerHost.notices.value = null
+        try {
+            DesktopPlayerHost.showMessage("Tidal 세션을 연장했어요")
+            val first = assertNotNull(DesktopPlayerHost.notices.value)
+            assertEquals("Tidal 세션을 연장했어요", first.text)
+
+            DesktopPlayerHost.showMessage("Tidal 세션을 연장했어요")
+            val second = assertNotNull(DesktopPlayerHost.notices.value)
+            assertTrue(second.id > first.id, "repeat identical message must bump Notice.id")
+
+            DesktopPlayerHost.clearNotice(first.id)
+            assertEquals(second, DesktopPlayerHost.notices.value)
+
+            DesktopPlayerHost.clearNotice(second.id)
+            assertNull(DesktopPlayerHost.notices.value)
+        } finally {
+            DesktopPlayerHost.notices.value = null
+        }
     }
 }

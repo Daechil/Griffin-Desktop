@@ -3644,26 +3644,6 @@ fun BitChordDesktopApp() {
                                 )
                             }
                         }
-                        val message by DesktopPlayerHost.messages.collectAsState()
-                        LaunchedEffect(message) {
-                            if (message != null) {
-                                delay(2_500)
-                                DesktopPlayerHost.messages.value = null
-                            }
-                        }
-                        message?.let { text ->
-                            Text(
-                                text = text,
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 36.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.Black.copy(alpha = 0.72f))
-                                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                            )
-                        }
                     }
                     if (overlays.accounts) {
                         DesktopAccountSelector(
@@ -3862,6 +3842,31 @@ fun BitChordDesktopApp() {
                             pipeline = playbackEngine.pipeline(),
                             onDismiss = { overlays.pipeline = false },
                         )
+                    }
+                    val notice by DesktopPlayerHost.notices.collectAsState()
+                    LaunchedEffect(notice?.id) {
+                        val active = notice ?: return@LaunchedEffect
+                        delay(2_800)
+                        DesktopPlayerHost.clearNotice(active.id)
+                    }
+                    notice?.let { active ->
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.BottomCenter,
+                        ) {
+                            Text(
+                                text = active.text,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier
+                                    .padding(bottom = 36.dp)
+                                    .shadow(12.dp, RoundedCornerShape(50))
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xE61C1C1E))
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                            )
+                        }
                     }
                 },
             ) { contentPadding ->
@@ -7073,6 +7078,7 @@ private fun DesktopSettingsScreen(
             if (section == DesktopSettingsSection.SOURCES) item {
                 SettingsGroup(DesktopStrings["sources_order_header", "Sources · tried in this order"]) {
                     val sourcesHeading = DesktopStrings["sources_order_header", "Sources · tried in this order"]
+                    var renewingIds by remember { mutableStateOf(emptySet<String>()) }
                     val userAddedIds = sourceConfigs.inSourceOrder()
                         .filter(DesktopSourceConfig::isUserAdded)
                         .map(DesktopSourceConfig::id)
@@ -7084,6 +7090,7 @@ private fun DesktopSettingsScreen(
                         } else {
                             false
                         }
+                        val isRenewing = config.id in renewingIds
                         val actionLabel = when {
                             isLossless && losslessVerified -> DesktopStrings["d_lossless_renew", "Renew"]
                             isLossless && config.enabled -> DesktopStrings["d_lossless_verify_now", "Verify"]
@@ -7092,24 +7099,31 @@ private fun DesktopSettingsScreen(
                         val onAction: (() -> Unit)? = when {
                             isLossless && losslessVerified -> {
                                 {
-                                    settingsScope.launch {
-                                        val renewedUntil = DesktopLossless.provider(config.kind).session.renewNow()
-                                        if (renewedUntil != null) {
-                                            DesktopPlayerHost.showMessage(
-                                                DesktopStrings.format(
-                                                    "d_lossless_renewed_toast",
-                                                    config.displayName,
-                                                    fallback = "%1\$s session renewed",
-                                                ),
-                                            )
-                                        } else {
-                                            DesktopPlayerHost.showMessage(
-                                                DesktopStrings.format(
-                                                    "d_lossless_renew_failed_toast",
-                                                    config.displayName,
-                                                    fallback = "Could not renew %1\$s session. Please verify again.",
-                                                ),
-                                            )
+                                    if (config.id !in renewingIds) {
+                                        renewingIds = renewingIds + config.id
+                                        settingsScope.launch {
+                                            try {
+                                                val renewedUntil = DesktopLossless.provider(config.kind).session.renewNow()
+                                                if (renewedUntil != null) {
+                                                    DesktopPlayerHost.showMessage(
+                                                        DesktopStrings.format(
+                                                            "d_lossless_renewed_toast",
+                                                            config.displayName,
+                                                            fallback = "%1\$s session renewed",
+                                                        ) + " (${formatSessionEnd(renewedUntil)})",
+                                                    )
+                                                } else {
+                                                    DesktopPlayerHost.showMessage(
+                                                        DesktopStrings.format(
+                                                            "d_lossless_renew_failed_toast",
+                                                            config.displayName,
+                                                            fallback = "Could not renew %1\$s session. Please verify again.",
+                                                        ),
+                                                    )
+                                                }
+                                            } finally {
+                                                renewingIds = renewingIds - config.id
+                                            }
                                         }
                                     }
                                 }
@@ -7125,6 +7139,7 @@ private fun DesktopSettingsScreen(
                             status = if (isLossless) losslessSourceStatus(config) else sourceStatus[config.id],
                             skippedByQuality = config.enabled && !audioQuality.permits(config.kind),
                             actionLabel = actionLabel,
+                            actionBusy = isRenewing,
                             onAction = onAction,
                             onEdit = if (config.kind.needsServer) {
                                 { editingSource = config }
@@ -7441,6 +7456,7 @@ private fun DesktopSourceSettingsRow(
     status: String?,
     skippedByQuality: Boolean = false,
     actionLabel: String? = null,
+    actionBusy: Boolean = false,
     onAction: (() -> Unit)? = null,
     onEdit: (() -> Unit)?,
     onToggle: ((Boolean) -> Unit)?,
@@ -7498,8 +7514,17 @@ private fun DesktopSourceSettingsRow(
         if (actionLabel != null && onAction != null) {
             TextButton(
                 onClick = onAction,
+                enabled = !actionBusy,
                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
             ) {
+                if (actionBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = DesktopAccent,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(actionLabel, style = MaterialTheme.typography.labelMedium)
             }
         }
