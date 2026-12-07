@@ -390,6 +390,8 @@ interface PlayerSettingsSource {
 
     /** KO: Settings' "자동 번역 (Claude)"; see [PlayerHost.claudeTranslationLive]. */
     val autoClaudeTranslation: StateFlow<Boolean> get() = noAutoTranslation
+    /** KO: Settings' "가사 자동 번역" is on: show stored/arriving translations automatically. */
+    val autoTranslationEnabled: StateFlow<Boolean> get() = noAutoTranslation
     fun markLyricsHintSeen(key: String) = Unit
 }
 

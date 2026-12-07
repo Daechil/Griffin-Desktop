@@ -10,7 +10,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * Kept for the life of the app, not written down.
  */
 internal object LyricsViewMemory {
-    val translation = MutableStateFlow(false)
+    /**
+     * Explicit reader choice in this app session: null until tapped (falls back to
+     * Settings' "가사 자동 번역"), true when turned on, false when explicitly turned off.
+     */
+    val translation = MutableStateFlow<Boolean?>(null)
+
+    fun shouldAutoShowTranslation(userChoice: Boolean?, autoTranslationEnabled: Boolean): Boolean =
+        userChoice ?: autoTranslationEnabled
 
     /** The pronunciation switch. Brought along to the next song only with the translation, from what is stored. */
     val reading = MutableStateFlow(false)

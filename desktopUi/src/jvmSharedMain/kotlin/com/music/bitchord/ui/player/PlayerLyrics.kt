@@ -3555,9 +3555,15 @@ internal fun rememberLyricsTranslation(
     // A reader who left the translation on finds it on for this song too —
     // read from storage only, never asked for: a song with nothing stored
     // keeps its originals, quietly, and nothing is paid for.
+    val autoTranslationEnabled by PlayerSettings.autoTranslationEnabled.collectAsStateWithLifecycle()
+    fun shouldAutoShowTranslation(): Boolean =
+        LyricsViewMemory.shouldAutoShowTranslation(
+            userChoice = LyricsViewMemory.translation.value,
+            autoTranslationEnabled = PlayerSettings.autoTranslationEnabled.value,
+        )
     fun showStoredTranslation() {
         val source = lyrics.orEmpty()
-        if (source.isEmpty() || !LyricsViewMemory.translation.value) return
+        if (source.isEmpty() || !shouldAutoShowTranslation()) return
         if (translationState != LyricsTranslationUiState.Idle) return
         translationJob?.cancel()
         translationJob = translationScope.launch {
@@ -3594,7 +3600,7 @@ internal fun rememberLyricsTranslation(
     // With both on, the reading comes along too — stored ones only, the same way.
     fun showStoredReading() {
         val source = lyrics.orEmpty()
-        if (source.isEmpty() || !LyricsViewMemory.translation.value || !LyricsViewMemory.reading.value) return
+        if (source.isEmpty() || !shouldAutoShowTranslation() || !LyricsViewMemory.reading.value) return
         if (romanizationState != LyricsTranslationUiState.Idle) return
         romanizationJob?.cancel()
         romanizationJob = translationScope.launch {
@@ -3690,7 +3696,7 @@ internal fun rememberLyricsTranslation(
     }
     DisposableEffect(trackId, lyrics) { onDispose { furiganaJob?.cancel() } }
 
-    LaunchedEffect(trackId, translationLanguage, lyrics) {
+    LaunchedEffect(trackId, translationLanguage, lyrics, autoTranslationEnabled) {
         showStoredTranslation()
         showStoredReading()
         showStoredFurigana()

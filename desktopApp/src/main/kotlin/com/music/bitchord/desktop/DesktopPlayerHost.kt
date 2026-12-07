@@ -358,6 +358,7 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     // KO: the phone's lyric choices, kept by [DesktopLyricsSettings].
     override val lyricsHintsSeen: StateFlow<Set<String>> get() = DesktopLyricsSettings.lyricsHintsSeen
     override val autoClaudeTranslation: StateFlow<Boolean> get() = DesktopLyricsSettings.autoClaudeTranslation
+    override val autoTranslationEnabled: StateFlow<Boolean> get() = DesktopLyricsSettings.autoClaudeTranslation
     override fun markLyricsHintSeen(key: String) = DesktopLyricsSettings.markLyricsHintSeen(key)
     override val lyricsSubLineSize: StateFlow<Int> get() = DesktopLyricsSettings.lyricsSubLineSize
 
