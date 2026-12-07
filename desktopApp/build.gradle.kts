@@ -151,6 +151,9 @@ dependencies {
 
 tasks.withType<Test> {
     systemProperty("java.awt.headless", "true")
+    // Keep unit tests deterministic regardless of the host OS locale (e.g. Korean Windows).
+    systemProperty("user.language", "en")
+    systemProperty("user.country", "US")
 }
 
 kotlin {
