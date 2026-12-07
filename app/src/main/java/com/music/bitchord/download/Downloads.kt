@@ -1635,7 +1635,7 @@ object Downloads {
      * `ModuleSource.SEARCH_PATIENT_MS`) and does that once per query the matcher
      * offers. The bound is handed *to* the resolver rather than wrapped round
      * it: wrapped, running out of time threw away every answer already in hand
-     * along with the slow one, and a JioSaavn 320 found in the first second
+     * along with the slow one, and a fast 320kbps source found in the first second
      * went to YouTube's Opus because an addon was still thinking.
      *
      * Whether a candidate can become a file at all is [keepable]'s question,
@@ -1714,9 +1714,9 @@ object Downloads {
      * trusted with:
      *
      *  - **The container.** An addon's `aac` or `mp3` used to have no file
-     *    type to land in at all, so it went to YouTube — while JioSaavn, which
-     *    always says `mp4`, never did. That asymmetry was the whole of "with an
-     *    addon connected it still downloads JioSaavn or Opus".
+     *    type to land in at all, so it went to YouTube — while sources returning
+     *    `mp4` never did. That asymmetry was the whole of "with an
+     *    addon connected it still falls back to another lossy stream or Opus".
      *  - **Whether it is a manifest.** Labels lie about this one in particular;
      *    see [Downloader.probe].
      *  - **A codec and bitrate where the source stated neither.** Playback

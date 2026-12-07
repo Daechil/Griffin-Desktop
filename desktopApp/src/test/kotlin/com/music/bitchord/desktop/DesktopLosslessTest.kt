@@ -36,7 +36,7 @@ class DesktopLosslessTest {
         assertEquals(DesktopSourceKind.QOBUZ, DesktopLossless.kindOf(LosslessProvider.Qobuz))
         assertEquals(DesktopSourceKind.TIDAL, DesktopLossless.kindOf(LosslessProvider.Tidal))
         assertTrue(DesktopLossless.isLossless(DesktopSourceKind.TIDAL))
-        assertFalse(DesktopLossless.isLossless(DesktopSourceKind.JIOSAAVN))
+        assertFalse(DesktopLossless.isLossless(DesktopSourceKind.YOUTUBE))
     }
 
     @Test

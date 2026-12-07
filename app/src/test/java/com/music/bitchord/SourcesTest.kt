@@ -1,9 +1,6 @@
 package com.music.bitchord
 
 import com.music.bitchord.data.NerdStats
-import com.music.bitchord.data.jiosaavn.RawSongItem
-import com.music.bitchord.data.jiosaavn.prioritizeExplicit
-import com.music.bitchord.data.jiosaavn.selectBestSaavnStream
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.DeviceCodecs
@@ -486,12 +483,12 @@ class SourcesTest {
     }
 
     /**
-     * JioSaavn currently lists these as the same title and artist even though
+     * External catalogues can list these as the same title and artist even though
      * they are different recordings. The requested release must beat the row
      * whose runtime happens to be closer.
      */
     @Test
-    fun `uses the album to separate duplicate JioSaavn recordings`() {
+    fun `uses the album to separate duplicate catalogue recordings`() {
         val target = TrackMatcher.Target(
             "Brown Rang",
             "Yo Yo Honey Singh",
@@ -538,7 +535,7 @@ class SourcesTest {
     }
 
     @Test
-    fun `uses the uniquely fullest credit to resolve a JioSaavn release collision`() {
+    fun `uses the uniquely fullest credit to resolve a release collision`() {
         val target = TrackMatcher.Target("Ek Dil Ek Jaan", "Shivam Pathak", durationSec = 220)
         val original = song(
             "Ek Dil Ek Jaan",
@@ -563,7 +560,7 @@ class SourcesTest {
     }
 
     @Test
-    fun `retains JioSaavn refusal when conflicting releases tie on credit coverage`() {
+    fun `retains refusal when conflicting releases tie on credit coverage`() {
         val target = TrackMatcher.Target("Mere Bina", "Pritam, Nikhil D'Souza", durationSec = 290)
         val first = song("Mere Bina", "Pritam, Nikhil D'Souza", "4:49").copy(albumName = "Crook")
         val second = song("Mere Bina", "Pritam, Nikhil D'Souza", "4:51").copy(albumName = "Sad Love Hits")
@@ -579,56 +576,19 @@ class SourcesTest {
     }
 
     @Test
-    fun `JioSaavn prioritizes the uncensored duplicate`() {
-        val clean = RawSongItem(id = "clean", title = "Starboy", explicitContent = "0")
-        val explicit = RawSongItem(id = "explicit", title = "Starboy", explicitContent = "1")
-        val anotherClean = RawSongItem(id = "clean-2", title = "Starboy", explicitContent = "0")
-
+    fun `default sources seed Tidal, Qobuz and YouTube only`() {
+        val sources = SourceRegistry.sourcesForInit(emptyList())
         assertEquals(
-            listOf("explicit", "clean", "clean-2"),
-            prioritizeExplicit(listOf(clean, explicit, anotherClean)).map { it.id },
+            setOf(SourceKind.TIDAL, SourceKind.QOBUZ, SourceKind.YOUTUBE),
+            sources.map { it.kind }.toSet(),
         )
-    }
-
-    @Test
-    fun `JioSaavn accepts textual explicit flags defensively`() {
-        assertTrue(RawSongItem(explicitContent = "true").isExplicit)
-        assertFalse(RawSongItem(explicitContent = "false").isExplicit)
-        assertFalse(RawSongItem(explicitContent = "").isExplicit)
-    }
-
-    @Test
-    fun `JioSaavn is off by default on a fresh install`() {
-        assertFalse(SourceConfig(kind = SourceKind.JIOSAAVN).enabled)
-        val sources = SourceRegistry.sourcesForInit(emptyList(), forceJioSaavnOff = true)
-
-        assertFalse(sources.single { it.kind == SourceKind.JIOSAAVN }.enabled)
         assertTrue(sources.single { it.kind == SourceKind.YOUTUBE }.enabled)
+        assertFalse(sources.single { it.kind == SourceKind.TIDAL }.enabled)
+        assertFalse(sources.single { it.kind == SourceKind.QOBUZ }.enabled)
     }
 
     @Test
-    fun `the opt-in migration disables JioSaavn once for existing installs`() {
-        val previouslyEnabled = SourceConfig(kind = SourceKind.JIOSAAVN, enabled = true)
-
-        val migrated = SourceRegistry.sourcesForInit(
-            listOf(previouslyEnabled),
-            forceJioSaavnOff = true,
-        )
-        assertFalse(migrated.single { it.kind == SourceKind.JIOSAAVN }.enabled)
-
-        val userEnabledAgain = migrated.map {
-            if (it.kind == SourceKind.JIOSAAVN) it.copy(enabled = true) else it
-        }
-        val nextLaunch = SourceRegistry.sourcesForInit(
-            userEnabledAgain,
-            forceJioSaavnOff = false,
-        )
-        assertTrue(nextLaunch.single { it.kind == SourceKind.JIOSAAVN }.enabled)
-    }
-
-    @Test
-    fun `disabled JioSaavn and addons are excluded from the source list used by downloads`() {
-        val disabledJio = SourceConfig(kind = SourceKind.JIOSAAVN, enabled = false)
+    fun `disabled addons are excluded from the source list used by downloads`() {
         val disabledAddon = SourceConfig(
             kind = SourceKind.ADDON,
             baseUrl = "https://disabled.example",
@@ -642,37 +602,14 @@ class SourcesTest {
         val youtube = SourceConfig(kind = SourceKind.YOUTUBE)
 
         val enabled = SourceRegistry.enabledConfigs(
-            listOf(disabledJio, disabledAddon, enabledAddon, youtube),
+            listOf(disabledAddon, enabledAddon, youtube),
         )
 
         assertEquals(listOf(enabledAddon.id, youtube.id), enabled.map { it.id })
     }
 
     @Test
-    fun `JioSaavn upgrades a parameterized 96kbps CDN URL without losing its query`() {
-        val url = "https://aac.saavncdn.com/871/song_96.mp4?Expires=123&Signature=abc"
-
-        val selected = selectBestSaavnStream(url, supports320 = true)!!
-
-        assertEquals(
-            "https://aac.saavncdn.com/871/song_320.mp4?Expires=123&Signature=abc",
-            selected.url,
-        )
-        assertEquals(320, selected.kbps)
-    }
-
-    @Test
-    fun `JioSaavn never calls an unrecognised unchanged URL 320kbps`() {
-        val url = "https://aac.saavncdn.com/871/song.mp4?token=abc"
-
-        val selected = selectBestSaavnStream(url, supports320 = true)!!
-
-        assertEquals(url, selected.url)
-        assertNull(selected.kbps)
-    }
-
-    @Test
-    fun `explicit YouTube track cannot match the censored JioSaavn edition`() {
+    fun `explicit YouTube track cannot match the censored edition`() {
         val target = TrackMatcher.Target(
             "Starboy",
             "The Weeknd",
@@ -689,7 +626,7 @@ class SourcesTest {
     }
 
     @Test
-    fun `unknown YouTube explicit state does not reject the credited JioSaavn track`() {
+    fun `unknown YouTube explicit state does not reject the credited external track`() {
         val target = TrackMatcher.Target(
             "For A Reason",
             "Karan Aujla, IKKY",
@@ -928,7 +865,7 @@ class SourcesTest {
 
     /**
      * The '9:45' case, reduced to the comparison at the heart of it: a module
-     * ranked above JioSaavn offered 128kbps and JioSaavn held 320kbps, and the
+     * ranked above a fast source offered 128kbps and the fast source held 320kbps, and the
      * walk has to be able to say which of those it would rather have.
      *
      * Note this is a different question from [SourceResolver.worthSwapping] —
@@ -1070,7 +1007,7 @@ class SourcesTest {
     // ---- What a lossy source has to beat to become a file -------------------
 
     /**
-     * The case the floor exists for: JioSaavn's top rendition is better than
+     * The case the floor exists for: a 320kbps copy is better than
      * anything YouTube's AAC ladder holds, so a download takes it rather than
      * filing a copy worse than the one that would have been streamed.
      */
@@ -1108,14 +1045,15 @@ class SourcesTest {
      * Read-ahead resolves the track *after* the one playing, so a source that
      * needs ten seconds to answer is usually still answering when the listener
      * arrives — and a wasted module resolve costs a QuickJS engine and several
-     * backend searches, where a wasted JioSaavn one costs a round trip. Only
-     * JioSaavn earns the speculative ask.
+     * backend searches, whereas the lossless broker answers quickly.
      */
     @Test
-    fun `only the quick source is worth resolving ahead of playback`() {
-        assertTrue(SourceKind.JIOSAAVN.worthPrefetching)
+    fun `only the quick sources are worth resolving ahead of playback`() {
         assertFalse(SourceKind.MODULE.worthPrefetching)
         assertFalse(SourceKind.CUSTOM_MODULE.worthPrefetching)
+        // KO: the lossless broker answers in seconds, so the next track can start on FLAC.
+        assertTrue(SourceKind.TIDAL.worthPrefetching)
+        assertTrue(SourceKind.QOBUZ.worthPrefetching)
     }
 
     /**
@@ -1142,7 +1080,7 @@ class SourcesTest {
         override val displayName: String,
         private val answerAfterMs: Long,
         private val format: StreamFormat?,
-        override val kind: SourceKind = SourceKind.JIOSAAVN,
+        override val kind: SourceKind = SourceKind.TIDAL,
         private val candidates: List<Song>? = null,
     ) : MusicSource {
         override val configId = displayName
@@ -1281,9 +1219,9 @@ class SourcesTest {
     }
 
     @Test
-    fun `JioSaavn substitution refuses conflicting albums without a target album`() = runBlocking {
+    fun `source substitution refuses conflicting albums without a target album`() = runBlocking {
         val source = FakeSource(
-            displayName = "JioSaavn",
+            displayName = "Fast Source",
             answerAfterMs = 0,
             format = StreamFormat("mp4", kbps = 320),
             candidates = listOf(
@@ -1301,8 +1239,8 @@ class SourcesTest {
     /**
      * The '9:45' case itself, as a race rather than a queue.
      *
-     * JioSaavn answered in ~0.4s and the module in ~13.5s. Walked in rank order
-     * the module's slowness was JioSaavn's too, so the whole lookup lost the
+     * A fast source answered in ~0.4s and the module in ~13.5s. Walked in rank order
+     * the module's slowness blocked the fast source too, so the whole lookup lost the
      * race against YouTube and the listener got 160kbps Opus. Raced, the quick
      * answer is the one that starts the track — and the slow source is left to
      * [SourceResolver.upgradeFor], which judges it against what is playing.
@@ -1310,12 +1248,12 @@ class SourcesTest {
     @Test
     fun `takes the quick answer rather than waiting for a slow better one`() = runBlocking {
         val slow = FakeSource("Ricky's Addon", answerAfterMs = 2_000, format = StreamFormat("flac"))
-        val quick = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
+        val quick = FakeSource("Fast Source", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         val elapsed = measureTimeMillis {
             val (source, stream) = SourceResolver.bestAcross(
                 listOf(slow, quick), raceTarget(), StreamRequest.Lossless,
             )!!
-            assertEquals("JioSaavn", source.displayName)
+            assertEquals("Fast Source", source.displayName)
             assertEquals(320, stream.format.kbps)
         }
         // Nowhere near the slow source's two seconds.
@@ -1333,7 +1271,7 @@ class SourcesTest {
     @Test
     fun `abandons the sources still running once it has an answer`() = runBlocking {
         val slow = FakeSource("Ricky's Addon", answerAfterMs = 2_000, format = StreamFormat("flac"))
-        val quick = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
+        val quick = FakeSource("Fast Source", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         SourceResolver.bestAcross(listOf(slow, quick), raceTarget(), StreamRequest.Lossless)
         assertTrue("the slow source was left running", slow.cancelled)
     }
@@ -1346,11 +1284,11 @@ class SourcesTest {
     @Test
     fun `prefers the better of two answers that arrive together`() = runBlocking {
         val worse = FakeSource("Ricky's Addon", answerAfterMs = 5, format = StreamFormat("mp3", kbps = 128))
-        val better = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
+        val better = FakeSource("Fast Source", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         val (source, stream) = SourceResolver.bestAcross(
             listOf(worse, better), raceTarget(), StreamRequest.Lossless,
         )!!
-        assertEquals("JioSaavn", source.displayName)
+        assertEquals("Fast Source", source.displayName)
         assertEquals(320, stream.format.kbps)
     }
 
@@ -1363,31 +1301,31 @@ class SourcesTest {
     @Test
     fun `keeps waiting when the first source to answer has nothing`() = runBlocking {
         val empty = FakeSource("Ricky's Addon", answerAfterMs = 5, format = null)
-        val holder = FakeSource("JioSaavn", answerAfterMs = 200, format = StreamFormat("mp4", kbps = 320))
+        val holder = FakeSource("Fast Source", answerAfterMs = 200, format = StreamFormat("mp4", kbps = 320))
         val (source, _) = SourceResolver.bestAcross(
             listOf(empty, holder), raceTarget(), StreamRequest.Lossless,
         )!!
-        assertEquals("JioSaavn", source.displayName)
+        assertEquals("Fast Source", source.displayName)
     }
 
     /** Nobody has it: the race ends when the last source has said so. */
     @Test
     fun `has nothing when no source holds the track`() = runBlocking {
         val a = FakeSource("Ricky's Addon", answerAfterMs = 5, format = null)
-        val b = FakeSource("JioSaavn", answerAfterMs = 10, format = null)
+        val b = FakeSource("Fast Source", answerAfterMs = 10, format = null)
         assertNull(SourceResolver.bestAcross(listOf(a, b), raceTarget(), StreamRequest.Lossless))
     }
 
     /**
      * The background upgrade is deliberately patient. Its source searches have
      * already been given their full budget, so it must not cancel a slower FLAC
-     * merely because JioSaavn's valid 320kbps answer arrived first.
+     * merely because a fast 320kbps answer arrived first.
      */
     @Test
     fun `patient upgrade chooses the better later answer`() = runBlocking {
         val playing = StreamFormat(codec = "opus", kbps = 141)
         val slowLossless = FakeSource("Ricky's Addon", answerAfterMs = 200, format = StreamFormat("flac"))
-        val quickLossy = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
+        val quickLossy = FakeSource("Fast Source", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         val (source, stream) = SourceResolver.bestAcross(
             listOf(slowLossless, quickLossy),
             raceTarget(),
@@ -1431,26 +1369,26 @@ class SourcesTest {
     fun `keeps waiting when the quick answer is refused`() = runBlocking {
         val playing = StreamFormat(codec = "opus", kbps = 141)
         val quickRefused = FakeSource("Ricky's Addon", answerAfterMs = 5, format = StreamFormat("mp3", kbps = 128))
-        val slowTaken = FakeSource("JioSaavn", answerAfterMs = 200, format = StreamFormat("mp4", kbps = 320))
+        val slowTaken = FakeSource("Fast Source", answerAfterMs = 200, format = StreamFormat("mp4", kbps = 320))
         val (source, _) = SourceResolver.bestAcross(
             listOf(quickRefused, slowTaken),
             raceTarget(),
             StreamRequest.Lossless,
         ) { _, candidate -> SourceResolver.worthSwapping(candidate.format, playing) }!!
-        assertEquals("JioSaavn", source.displayName)
+        assertEquals("Fast Source", source.displayName)
     }
 
     /**
      * A tie goes to the source ranked first, however late it answers. Arrival
      * order used to decide it, which handed every 320-against-320 download to
-     * JioSaavn's four tenths of a second over the addon the user put first.
+     * the faster source's four tenths of a second over the addon the user put first.
      */
     @Test
     fun `a tie goes to the higher-ranked source rather than the quicker one`() = runBlocking {
         val addon = FakeSource("Ricky's Addon", answerAfterMs = 150, format = StreamFormat("aac", kbps = 320))
-        val jioSaavn = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
+        val secondary = FakeSource("Fast Source", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         val (source, _) = SourceResolver.bestAcross(
-            listOf(addon, jioSaavn),
+            listOf(addon, secondary),
             raceTarget(),
             StreamRequest.Best,
             waitForAll = true,
@@ -1460,13 +1398,13 @@ class SourcesTest {
 
     /**
      * Running out of time decides on what has answered rather than losing it.
-     * Bounded from outside, a slow addon used to take JioSaavn's answer down
+     * Bounded from outside, a slow addon used to take the fast source's answer down
      * with it, and the download went to YouTube's Opus.
      */
     @Test
     fun `a race that runs out of time keeps the answers already in hand`() = runBlocking {
         val slow = FakeSource("Ricky's Addon", answerAfterMs = 5_000, format = StreamFormat("flac"))
-        val quick = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
+        val quick = FakeSource("Fast Source", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         val elapsed = measureTimeMillis {
             val (source, _) = SourceResolver.bestAcross(
                 listOf(slow, quick),
@@ -1475,7 +1413,7 @@ class SourcesTest {
                 waitForAll = true,
                 timeoutMs = 300,
             )!!
-            assertEquals("JioSaavn", source.displayName)
+            assertEquals("Fast Source", source.displayName)
         }
         assertTrue("took ${elapsed}ms, so it waited out the slow source", elapsed < 2_000)
         assertTrue("the slow source was left running", slow.cancelled)
@@ -1485,7 +1423,7 @@ class SourcesTest {
     @Test
     fun `a refined-away candidate leaves the race to the next one`() = runBlocking {
         val unkeepable = FakeSource("Ricky's Addon", answerAfterMs = 5, format = StreamFormat("flac"))
-        val keepable = FakeSource("JioSaavn", answerAfterMs = 50, format = StreamFormat("mp4", kbps = 320))
+        val keepable = FakeSource("Fast Source", answerAfterMs = 50, format = StreamFormat("mp4", kbps = 320))
         val (source, _) = SourceResolver.bestAcross(
             listOf(unkeepable, keepable),
             raceTarget(),
@@ -1493,7 +1431,7 @@ class SourcesTest {
             waitForAll = true,
             refine = { candidate, stream -> stream.takeIf { candidate !== unkeepable } },
         )!!
-        assertEquals("JioSaavn", source.displayName)
+        assertEquals("Fast Source", source.displayName)
     }
 
     // ---- Asking ------------------------------------------------------------

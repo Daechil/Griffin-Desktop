@@ -2,9 +2,10 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.model.Song
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
@@ -114,14 +115,11 @@ class DesktopPersistence {
         } else {
             legacy
         }
-        val stored = raw?.let {
-            runCatching { sourceJson.decodeFromString<List<DesktopSourceConfig>>(it) }.getOrNull()
-        }
+        val stored = raw?.let(::decodeStoredSources)
         // Something is stored and could not be read.
         if ((raw != null || protected != null) && stored == null) {
             DesktopTrackLog.log("stored sources could not be read; leaving them untouched")
             return listOf(
-                DesktopSourceConfig("jiosaavn", DesktopSourceKind.JIOSAAVN, enabled = sourceEnabled("jiosaavn")),
                 DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE),
             )
         }
@@ -130,15 +128,6 @@ class DesktopPersistence {
         val initial = (stored ?: migrateLegacySources())
             .filterNot { it.kind == DesktopSourceKind.MODULE }
         val withBuiltIns = initial.toMutableList().apply {
-            if (none { it.kind == DesktopSourceKind.JIOSAAVN }) {
-                add(
-                    DesktopSourceConfig(
-                        "jiosaavn",
-                        DesktopSourceKind.JIOSAAVN,
-                        enabled = sourceEnabled("jiosaavn"),
-                    ),
-                )
-            }
             if (none { it.kind == DesktopSourceKind.YOUTUBE }) {
                 add(DesktopSourceConfig("youtube", DesktopSourceKind.YOUTUBE))
             }
@@ -160,6 +149,13 @@ class DesktopPersistence {
         }
         return normalized
     }
+
+    internal fun decodeStoredSources(raw: String): List<DesktopSourceConfig>? =
+        runCatching {
+            sourceJson.parseToJsonElement(raw).jsonArray.mapNotNull { element ->
+                runCatching { sourceJson.decodeFromJsonElement<DesktopSourceConfig>(element) }.getOrNull()
+            }
+        }.getOrNull()
 
     internal fun saveSourceConfigs(configs: List<DesktopSourceConfig>) {
         val normalized = configs.map { config ->

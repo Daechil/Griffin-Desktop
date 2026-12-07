@@ -7512,7 +7512,7 @@ private fun DesktopSourceSettingsRow(
             when (config.kind) {
                 DesktopSourceKind.ADDON -> Icons.Rounded.Extension
                 DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Icons.Rounded.Extension
-                DesktopSourceKind.JIOSAAVN, DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ -> Icons.Rounded.GraphicEq
+                DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ -> Icons.Rounded.GraphicEq
                 DesktopSourceKind.YOUTUBE -> Icons.Rounded.PlayCircle
             },
             contentDescription = null,

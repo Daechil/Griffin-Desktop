@@ -125,8 +125,6 @@ fun SourcesScreen(
     onEditWebDav: () -> Unit,
     /** As [onEditWebDav], for the SMB share editor. */
     onEditSmb: () -> Unit,
-    /** Opens the full-window warning before JioSaavn is opted into. */
-    onConfirmJioSaavn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -238,7 +236,7 @@ fun SourcesScreen(
             // The addons are split out from the rest because they are the only
             // rows whose order is the *user's*. Everything else ranks by kind,
             // which is fixed in [SourceKind] and not something a drag should be
-            // able to argue with — a gesture that let JioSaavn be dragged above
+            // able to argue with — a gesture that let a built-in source be dragged above
             // an addon would be offering a choice the resolver does not
             // actually honour.
             //
@@ -284,7 +282,7 @@ fun SourcesScreen(
                         onMetered = metered == true,
                         ceiling = ceiling,
                         // Anything the user configured is theirs to edit or
-                        // delete. JioSaavn and YouTube have no address to
+                        // delete. Built-in sources have no address to
                         // change, so a tap on them would open an empty editor.
                         onClick = if (config.kind.needsServer) ({ onEditSource(config) }) else null,
                         onChooseQuality = { onChooseSourceQuality(config) },
@@ -294,20 +292,16 @@ fun SourcesScreen(
                             null
                         } else {
                             ({ enabled ->
-                                if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
-                                    onConfirmJioSaavn()
-                                } else {
-                                    SourceRegistry.setEnabled(config.id, enabled)
-                                    // Turning a built-in lossless source on always verifies
-                                    // afresh; turning it off drops its session.
-                                    if (config.kind.isLossless) {
-                                        LosslessSource.toggled(enabled, LosslessSource.providerFor(config.kind))
-                                            ?.let {
-                                                // KO: with auto verify on, its own dialog takes the check.
-                                                if (LosslessAutoVerify.enabled.value) LosslessAutoVerify.request(it)
-                                                else verifying = it to config.id
-                                            }
-                                    }
+                                SourceRegistry.setEnabled(config.id, enabled)
+                                // Turning a built-in lossless source on always verifies
+                                // afresh; turning it off drops its session.
+                                if (config.kind.isLossless) {
+                                    LosslessSource.toggled(enabled, LosslessSource.providerFor(config.kind))
+                                        ?.let {
+                                            // KO: with auto verify on, its own dialog takes the check.
+                                            if (LosslessAutoVerify.enabled.value) LosslessAutoVerify.request(it)
+                                            else verifying = it to config.id
+                                        }
                                 }
                             })
                         },
@@ -861,7 +855,6 @@ private fun SourceRow(
                 SourceKind.ADDON -> SfIcons.Extension
                 SourceKind.CUSTOM_MODULE -> SfIcons.Extension
                 SourceKind.MODULE -> SfIcons.Extension
-                SourceKind.JIOSAAVN -> SfIcons.GraphicEq // or some other icon
                 SourceKind.TIDAL, SourceKind.QOBUZ -> SfIcons.GraphicEq
                 SourceKind.YOUTUBE -> SfIcons.PlayCircle
             },
@@ -1031,7 +1024,6 @@ private fun AudioQuality.localizedLabel(): String = stringResource(
 @Composable
 private fun SourceConfig.statusLine(health: SourceHealth?): String = when {
     !isComplete -> stringResource(R.string.source_setup_required)
-    kind == SourceKind.JIOSAAVN -> stringResource(R.string.jiosaavn_mismatch_warning)
     // Downloads are a line of their own under this one — see [SourceRow].
     health is SourceHealth.Ok -> listOfNotNull(
         health.detail,

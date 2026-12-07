@@ -101,20 +101,6 @@ internal object DesktopSourceRegistry {
         override suspend fun matches(song: Song): List<Song> = DesktopLossless.matches(config.kind, song)
     }
 
-    private class JioAdapter(
-        override val config: DesktopSourceConfig,
-    ) : SourceAdapter {
-        override val descriptor: DesktopSourceDescriptor
-            get() = config.descriptor()
-
-        override fun owns(song: Song): Boolean = song.videoId.startsWith("jiosaavn:")
-
-        override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
-            DesktopJioSaavn.stream(song.videoId)
-
-        override suspend fun matches(song: Song): List<Song> = DesktopJioSaavn.matches(song)
-    }
-
     private class YouTubeAdapter(
         override val config: DesktopSourceConfig,
     ) : SourceAdapter {
@@ -124,7 +110,7 @@ internal object DesktopSourceRegistry {
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopStreamClient.resolve(song, youtubeCeiling(quality)).map { it.copy(sourceId = config.id) }
 
-        /** Allows an unavailable module/Jio stream to fall back by identity. */
+        /** Allows an unavailable module stream to fall back by identity. */
         override suspend fun matches(song: Song): List<Song> = youTubeMatches(song)
     }
 
@@ -142,7 +128,7 @@ internal object DesktopSourceRegistry {
 
     /**
      * The YouTube upload Automix measures [song] on: the row itself when it is one, else the best
-     * YouTube Music match for an addon, module or JioSaavn row. Android's
+     * YouTube Music match for an addon or module row. Android's
      * `TrackAnalyzer.analysisUriFor` does the same.
      */
     suspend fun youTubeIdentity(song: Song): Song? = when {
@@ -206,7 +192,6 @@ internal object DesktopSourceRegistry {
                     DesktopSourceKind.MODULE,
                     -> ModuleAdapter(config)
                     DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ -> LosslessAdapter(config)
-                    DesktopSourceKind.JIOSAAVN -> JioAdapter(config)
                     DesktopSourceKind.YOUTUBE -> YouTubeAdapter(config)
                 }
             }
@@ -237,7 +222,6 @@ internal object DesktopSourceRegistry {
             moduleReference != null -> available.firstOrNull {
                 it.config.kind == DesktopSourceKind.CUSTOM_MODULE || it.config.kind == DesktopSourceKind.MODULE
             }
-            song.videoId.startsWith("jiosaavn:") -> available.firstOrNull { it.config.kind == DesktopSourceKind.JIOSAAVN }
             // KO: a Tidal/Qobuz row (a song saved from their catalogue).
             else -> available.firstOrNull { it is LosslessAdapter && it.owns(song) }
         }
@@ -248,7 +232,7 @@ internal object DesktopSourceRegistry {
         // than refused the way a disabled source's row is.
         val heldBack = addonReference != null && owned == null &&
             configs().any { it.id == addonReference.sourceId && it.enabled && it.isComplete }
-        if (!heldBack && (addonReference != null || moduleReference != null || losslessRow || song.videoId.startsWith("jiosaavn:"))) {
+        if (!heldBack && (addonReference != null || moduleReference != null || losslessRow)) {
             if (owned == null) error("The source for this track is disabled or no longer configured")
             // This path has nothing to race.
             DesktopTrackLog.log(
@@ -289,7 +273,7 @@ internal object DesktopSourceRegistry {
         }
 
         // A normal YouTube row is offered to every higher-priority source first so a configured
-        // FLAC/module or JioSaavn copy is used when available.
+        // FLAC/module copy is used when available.
         for (source in available.filter {
             it.config.kind != DesktopSourceKind.YOUTUBE &&
                 it.config.id != excludedSourceId &&
@@ -330,8 +314,7 @@ internal object DesktopSourceRegistry {
     ): Result<DesktopLiveResolution> = runCatching {
         val available = playbackAdapters(quality)
         val owned = available.any { it.owns(song) } ||
-            DesktopModuleSource.parseTrack(song.videoId) != null ||
-            song.videoId.startsWith("jiosaavn:")
+            DesktopModuleSource.parseTrack(song.videoId) != null
         if (owned) {
             return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
@@ -568,7 +551,6 @@ internal object DesktopSourceRegistry {
     fun hasYouTubeOriginal(song: Song): Boolean =
         DesktopAddonSource.parseTrack(song.videoId) == null &&
             DesktopModuleSource.parseTrack(song.videoId) == null &&
-            !song.videoId.startsWith("jiosaavn:") &&
             song.videoId.isNotBlank()
 
     /** The configured source a stream came from, for a log line. */
@@ -602,4 +584,42 @@ internal object DesktopSourceRegistry {
         } ?: DesktopPersistence().audioQuality()
 
     private fun youtubeCeiling(qualityOverride: String?): Int = ceiling(qualityOverride).maxKbps
+}
+
+/** Compatibility facade delegating desktop music source calls to [DesktopSourceRegistry]. */
+internal object DesktopMusicSources {
+    suspend fun search(query: String, filter: SearchFilter): Result<List<SearchResult>> =
+        DesktopSourceRegistry.search(query, filter)
+
+    suspend fun resolve(
+        song: Song,
+        qualityOverride: String? = null,
+        excludedSourceId: String? = null,
+        forDownload: Boolean = false,
+    ): Result<DesktopStream> = DesktopSourceRegistry.resolve(song, qualityOverride, excludedSourceId, forDownload)
+
+    /** As [resolve], but for playback: races the sources and reports what is still running. */
+    suspend fun resolveLive(
+        song: Song,
+        qualityOverride: String? = null,
+        excludedSourceId: String? = null,
+    ): Result<DesktopLiveResolution> =
+        DesktopSourceRegistry.resolveLive(song, qualityOverride, excludedSourceId)
+
+    /** A second look, asked from scratch once the first one settled for nothing better. */
+    suspend fun upgradeFor(song: Song, playing: DesktopStream?): DesktopStream? =
+        DesktopSourceRegistry.upgradeFor(song, playing)
+
+    /** The quality rung in force. */
+    fun ceiling(qualityOverride: String? = null): DesktopAudioQuality =
+        DesktopSourceRegistry.ceiling(qualityOverride)
+
+    fun worthSwapping(candidate: DesktopStreamFormat, playing: DesktopStreamFormat?): Boolean =
+        DesktopSourceRegistry.worthSwapping(candidate, playing)
+
+    fun sourceNameFor(stream: DesktopStream): String = DesktopSourceRegistry.sourceNameFor(stream)
+
+    fun hasYouTubeOriginal(song: Song): Boolean = DesktopSourceRegistry.hasYouTubeOriginal(song)
+
+    fun mayServeFromAddon(song: Song): Boolean = DesktopSourceRegistry.mayServeFromAddon(song)
 }

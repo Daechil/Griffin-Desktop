@@ -3,6 +3,8 @@ package com.music.bitchord.desktop
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopQualityTest {
@@ -17,11 +19,11 @@ class DesktopQualityTest {
         // list.
         assertFalse(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.ADDON))
         assertFalse(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.CUSTOM_MODULE))
-        assertTrue(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.JIOSAAVN))
+        assertTrue(DesktopAudioQuality.HIGH.permits(DesktopSourceKind.YOUTUBE))
         // The lower rungs are YouTube's own ladder and nothing else.
         listOf(DesktopAudioQuality.MEDIUM, DesktopAudioQuality.LOW).forEach { rung ->
             assertFalse(rung.permits(DesktopSourceKind.ADDON), rung.name)
-            assertFalse(rung.permits(DesktopSourceKind.JIOSAAVN), rung.name)
+            assertFalse(rung.permits(DesktopSourceKind.TIDAL), rung.name)
         }
     }
 
@@ -59,5 +61,23 @@ class DesktopQualityTest {
         assertEquals(DesktopAudioQuality.LOSSLESS, DesktopAudioQuality.stored("nonsense", hasFourRungs = true))
         // The download rungs' spelling, in case one was ever written here.
         assertEquals(DesktopAudioQuality.MEDIUM, DesktopAudioQuality.stored("STANDARD", hasFourRungs = true))
+    }
+
+    @Test
+    fun legacyStoredSourcesDropRemovedKindsWithoutDiscardingOtherEntries() {
+        val raw = """
+            [
+              {"id":"tidal","kind":"TIDAL","enabled":true},
+              {"id":"removed-source","kind":"REMOVED_SOURCE","enabled":true},
+              {"id":"youtube","kind":"YOUTUBE","enabled":true}
+            ]
+        """.trimIndent()
+        val decoded = DesktopPersistence().decodeStoredSources(raw)
+        assertNotNull(decoded)
+        assertEquals(
+            listOf(DesktopSourceKind.TIDAL, DesktopSourceKind.YOUTUBE),
+            decoded.map { it.kind },
+        )
+        assertNull(DesktopPersistence().decodeStoredSources("not-json"))
     }
 }

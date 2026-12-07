@@ -32,7 +32,7 @@
 | 발음 | 무료 한글 발음, Claude 발음, 로마자 중에서 골라요. 일본어 곡은 ふ 버튼으로 후리가나(히라가나·한글)를 달아요. |
 | 무손실 | Tidal·Qobuz FLAC. 인증은 기본 브라우저에서 Cloudflare 확인을 직접 마치면 돼요. |
 | 같이 듣기 | 휴대폰 Griffin과 같은 방(griffin-music.party)에서 같이 들어요. |
-| 소스 | YouTube Music 로그인, JioSaavn, 애드온 서버 |
+| 소스 | YouTube Music 로그인, Tidal · Qobuz (무손실), 애드온 서버 |
 
 ## 설치 (시험 빌드)
 

@@ -316,8 +316,8 @@
     <string name="d_src_detail_youtube">손실 압축 · 전체 카탈로그 · 라디오</string>
     <string name="d_quality_low_detail">~64kbps · 가장 작은 다운로드</string>
     <string name="d_quality_medium_detail">쓸 수 있는 최고 음질 · ~171kbps Opus</string>
-    <string name="d_quality_high_detail">JioSaavn 최대 320kbps, 안 되면 YouTube</string>
-    <string name="d_quality_lossless_detail">내 애드온 + JioSaavn, 가능하면 원본 그대로</string>
+    <string name="d_quality_high_detail">최고 손실 음질 · YouTube 최대 256kbps</string>
+    <string name="d_quality_lossless_detail">Tidal · Qobuz · 내 애드온, 가능하면 원본 그대로</string>
     <string name="d_cannot_open_links">이 데스크톱 환경에서는 링크를 열 수 없어요</string>
     <string name="d_spotify_playlist_has_no_tracks">이 Spotify 재생목록에는 곡이 없어요.</string>
     <string name="d_track_already_local">이미 이 컴퓨터에 있는 곡이에요</string>

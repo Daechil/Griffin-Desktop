@@ -164,7 +164,7 @@ internal suspend fun exportLyricsVideo(
         listOfNotNull(it.portraitUrl.takeIf { portrait }, it.url, it.fallbackUrl).distinct()
     }
 
-    // Looked up once: for an addon or JioSaavn row it is a YouTube search.
+    // Looked up once: for an addon row it is a YouTube search.
     val opus = timeline?.let { shareOpusFor(request.song) }?.let { (factory, uri) ->
         ShareAudio(factory, uri, timeline)
     }
@@ -292,8 +292,8 @@ private class ShareAudio(val factory: DataSource.Factory, val uri: Uri, val time
  *
  * A share is cut from the same rendition every time — the Opus YouTube serves
  * and the player fetches first — rather than from whichever stream playback
- * settled on: Direct Source Stream's addon file, JioSaavn, a lossless upgrade.
- * A YouTube track reads its own; an addon or JioSaavn row (and a file on the
+ * settled on: Direct Source Stream's addon file or a lossless upgrade.
+ * A YouTube track reads its own; an addon or lossless row (and a file on the
  * device) is matched to its YouTube recording first, the way Automix's analysis
  * is, and has no audio when nothing matches. See [AudioCache.opusShareSource].
  */
@@ -325,7 +325,7 @@ private suspend fun youTubeIdOf(song: Song): String? {
     }
 }
 
-/** Addon and JioSaavn rows already matched to YouTube, so a second export doesn't search again. */
+/** Addon rows already matched to YouTube, so a second export doesn't search again. */
 private val youTubeMatches = ConcurrentHashMap<String, String>()
 
 /** The clip's length, read off a muted player that is released straight after. */

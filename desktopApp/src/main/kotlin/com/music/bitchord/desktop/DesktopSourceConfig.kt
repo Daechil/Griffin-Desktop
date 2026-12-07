@@ -63,21 +63,13 @@ internal enum class DesktopSourceKind(
         supportsLossless = true,
         rank = 1,
     ),
-    JIOSAAVN(
-        label = "JioSaavn",
-        detail = DesktopStrings["high_quality", "High Quality"] + " · 320kbps",
-        labels = listOf("High Quality", "320kbps"),
-        needsServer = false,
-        supportsLossless = false,
-        rank = 2,
-    ),
     YOUTUBE(
         label = "YouTube Music",
         detail = DesktopStrings["d_src_detail_youtube", "Lossy · Full catalogue · Radio"],
         labels = listOf("Lossy", "Full catalogue", "Radio"),
         needsServer = false,
         supportsLossless = false,
-        rank = 3,
+        rank = 2,
     ),
 }
 
@@ -90,11 +82,11 @@ internal enum class DesktopAudioQuality(
 ) {
     LOW(64, DesktopStrings["low", "Low"], DesktopStrings["d_quality_low_detail", "~64 kbps · smallest download"]),
     MEDIUM(Int.MAX_VALUE, DesktopStrings["medium", "Medium"], DesktopStrings["d_quality_medium_detail", "Best available · ~171 kbps Opus"]),
-    HIGH(Int.MAX_VALUE, DesktopStrings["high", "High"], DesktopStrings["d_quality_high_detail", "JioSaavn up to 320kbps, YouTube fallback"]),
+    HIGH(Int.MAX_VALUE, DesktopStrings["high", "High"], DesktopStrings["d_quality_high_detail", "Best lossy audio · YouTube up to 256kbps"]),
     LOSSLESS(
         Int.MAX_VALUE,
         DesktopStrings["lossless", "Lossless"],
-        DesktopStrings["d_quality_lossless_detail", "Your addons + JioSaavn, bit-exact where available"],
+        DesktopStrings["d_quality_lossless_detail", "Tidal, Qobuz & your addons, bit-exact where available"],
     ),
     ;
 
