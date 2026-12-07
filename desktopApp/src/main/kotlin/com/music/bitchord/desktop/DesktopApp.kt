@@ -473,18 +473,20 @@ internal fun desktopColorScheme() = darkColorScheme(
 
 /**
  * Bundled Pretendard (SIL OFL 1.1) static TrueType family across all desktop platforms.
- * Covers Latin, 11,172 modern Hangul syllables, and Kana with 5 distinct weights so Windows,
- * macOS, and Linux render uniform, crisp strokes without proprietary fonts or mismatched fallbacks.
+ * Covers Latin, 11,172 modern Hangul syllables, and Kana, shifted one cut lighter across W500..W900
+ * to mirror Android's Apple Music weight ladder (W500->Regular, W600->Medium, W700->SemiBold,
+ * W800->Bold, W900->ExtraBold) so headlines and lyrics stay crisp and airy on PC displays.
  */
 @Composable
 internal fun desktopTypography(): Typography {
     val defaults = Typography()
     val pretendard = FontFamily(
         composeFont(Res.font.pretendard_regular, FontWeight.W400),
-        composeFont(Res.font.pretendard_medium, FontWeight.W500),
-        composeFont(Res.font.pretendard_semibold, FontWeight.W600),
-        composeFont(Res.font.pretendard_bold, FontWeight.W700),
-        composeFont(Res.font.pretendard_extrabold, FontWeight.W800),
+        composeFont(Res.font.pretendard_regular, FontWeight.W500),
+        composeFont(Res.font.pretendard_medium, FontWeight.W600),
+        composeFont(Res.font.pretendard_semibold, FontWeight.W700),
+        composeFont(Res.font.pretendard_bold, FontWeight.W800),
+        composeFont(Res.font.pretendard_extrabold, FontWeight.W900),
     )
     return defaults.copy(
         displayLarge = defaults.displayLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W800, fontSize = 32.sp, letterSpacing = 0.sp),
