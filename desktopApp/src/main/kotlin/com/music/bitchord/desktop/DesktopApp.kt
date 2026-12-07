@@ -785,7 +785,7 @@ fun BitChordDesktopApp() {
         mutableStateOf(persistence.boolean(DesktopLyricsClient.KEY_SYNCED_LYRICS, true))
     }
     var lyricsBlur by remember {
-        mutableStateOf(persistence.boolean(DesktopLyricsClient.KEY_LYRICS_BLUR, true))
+        mutableStateOf(persistence.boolean(DesktopLyricsClient.KEY_LYRICS_BLUR, false))
     }
     var prioritizeSyllables by remember {
         mutableStateOf(persistence.boolean(DesktopLyricsClient.KEY_PRIORITIZE_SYLLABLES, false))

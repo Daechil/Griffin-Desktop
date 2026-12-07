@@ -307,7 +307,7 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
             .getOrDefault(LastPlayerScreen.MAIN),
     )
     override val playerTheme = MutableStateFlow(PlayerTheme.DEFAULT)
-    override val lyricsBlur = MutableStateFlow(true)
+    override val lyricsBlur = MutableStateFlow(false)
     override val lyricsOffsetMs = MutableStateFlow(
         persistence.int(KEY_LYRICS_OFFSET, 0).coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS),
     )

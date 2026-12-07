@@ -457,6 +457,8 @@ private fun NerdStatsLines(song: Song) {
     // stretch of an animated cover — sky, snow, a pale sleeve — washes it out
     // entirely. The shadow costs nothing on a dark background and is what
     // keeps it legible on a bright one.
+    val statsText = nerdStats?.describe()
+    if (statsText == null && !smartFadeOn) return
     val nerdStyle = MaterialTheme.typography.labelSmall.copy(
         shadow = Shadow(
             color = Color.Black.copy(alpha = 0.55f),
@@ -464,12 +466,19 @@ private fun NerdStatsLines(song: Song) {
             blurRadius = 4f,
         ),
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        nerdStats?.describe()?.let { stats ->
+    val pillShape = if (smartFadeOn) RoundedCornerShape(12.dp) else RoundedCornerShape(999.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(pillShape)
+            .background(Color.Black.copy(alpha = 0.48f))
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        statsText?.let { stats ->
             Text(
                 text = stats,
                 style = nerdStyle,
-                color = Color.White.copy(alpha = 0.65f),
+                color = Color.White.copy(alpha = 0.92f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -505,7 +514,7 @@ private fun NerdStatsLines(song: Song) {
                 // Dimmer than the measured line above it: that one describes
                 // the audio, this one describes the app, and the ranking
                 // should show.
-                color = Color.White.copy(alpha = 0.5f),
+                color = Color.White.copy(alpha = 0.78f),
                 // KO: one line now that the detail has gone to the log; the
                 // analysis wording in a long language still gets a second.
                 maxLines = 2,
