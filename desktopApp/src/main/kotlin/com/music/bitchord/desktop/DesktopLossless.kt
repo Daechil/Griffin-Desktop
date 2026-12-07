@@ -188,6 +188,7 @@ internal object DesktopLossless {
         openBrowser: (String) -> Result<Unit> = DesktopExternalLinks::open,
         onRelayReady: (String) -> Unit = {},
         onStage: (DesktopLosslessStage) -> Unit = {},
+        preferredPort: Int = PREFERRED_LOOPBACK_PORT,
         verifyTimeoutMs: Long = VERIFY_TIMEOUT_MS,
         firstLoadTimeoutMs: Long = FIRST_LOAD_TIMEOUT_MS,
         tabCloseGraceMs: Long = TAB_CLOSE_GRACE_MS,
@@ -197,7 +198,7 @@ internal object DesktopLossless {
         val grant = CompletableDeferred<String>()
         // Only the page this call served knows it; any other request to the port is ignored.
         val token = java.util.UUID.randomUUID().toString().replace("-", "")
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        val server = createLoopbackServer(preferredPort)
         val origin = "http://127.0.0.1:${server.address.port}"
         val relayUrl = "$origin/?t=$token"
         val callbackUrl = "$origin/session-grant/$token"
@@ -430,9 +431,24 @@ window.addEventListener('message',function(e){
 </script></body></html>"""
     }
 
+    internal fun createLoopbackServer(preferredPort: Int = PREFERRED_LOOPBACK_PORT): HttpServer {
+        val loopback = InetAddress.getLoopbackAddress()
+        if (preferredPort > 0) {
+            repeat(2) { attempt ->
+                try {
+                    return HttpServer.create(InetSocketAddress(loopback, preferredPort), 0)
+                } catch (_: java.net.BindException) {
+                    if (attempt == 0) Thread.sleep(100L)
+                }
+            }
+        }
+        return HttpServer.create(InetSocketAddress(loopback, 0), 0)
+    }
+
     private fun escape(text: String): String =
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
+    internal const val PREFERRED_LOOPBACK_PORT = 47291
     private const val MONITOR_POLL_MS = 500L
     private const val FIRST_LOAD_TIMEOUT_MS = 15_000L
     private const val TAB_CLOSE_GRACE_MS = 3_000L

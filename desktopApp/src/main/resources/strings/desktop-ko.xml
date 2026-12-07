@@ -179,7 +179,7 @@
     <string name="d_lossless_page_title">%1$s 인증</string>
     <string name="d_lossless_page_intro">작은 창에 Cloudflare 확인이 열려요. 거기서 확인을 마치면 Griffin이 알아서 끝내요.</string>
     <string name="d_lossless_page_open">확인 창 열기</string>
-    <string name="d_lossless_page_blocked">브라우저가 창을 막았어요. 버튼을 눌러 열어 주세요.</string>
+    <string name="d_lossless_page_blocked">브라우저가 창을 막았어요. 주소창에서 이 주소의 팝업을 \'항상 허용\'하면 다음부터 자동으로 열려요. 지금은 아래 버튼을 눌러 주세요.</string>
     <string name="d_lossless_page_done">%1$s 인증을 마쳤어요. 이 탭을 닫고 Griffin으로 돌아가도 돼요.</string>
     <string name="d_lossless_browser_hint">브라우저에서 Cloudflare 확인을 마쳐 주세요. 끝나면 Griffin이 알아서 이어 가요.</string>
     <string name="d_update_body">Griffin %1$s 버전이 나왔어요. 지금은 %2$s 버전이에요.</string>
@@ -379,7 +379,7 @@
     <string name="d_lossless_page_popup_closed">인증 창이 닫혔어요. 아래 버튼을 눌러 다시 열어 주세요.</string>
     <string name="d_lossless_preparing">인증 서버에 연결하는 중…</string>
     <string name="d_lossless_exchanging">확인을 마쳤어요. 세션을 저장하는 중…</string>
-    <string name="d_lossless_popup_blocked_hint">브라우저에서 팝업이 차단됐어요. 열린 브라우저 탭에서 \'확인 창 열기\'를 눌러 주세요.</string>
+    <string name="d_lossless_popup_blocked_hint">브라우저에서 팝업이 차단됐어요. 주소창에서 팝업을 \'항상 허용\'한 뒤 \'확인 창 열기\'를 누르면 다음부터 자동으로 열려요.</string>
     <string name="d_lossless_popup_closed_hint">브라우저 인증 창이 닫혔어요. \'브라우저 다시 열기\'를 눌러 이어서 진행해 주세요.</string>
     <string name="d_lossless_tab_closed_hint">인증 브라우저 탭이 닫혀 중단됐어요. \'브라우저 다시 열기\'로 다시 열 수 있어요.</string>
     <string name="d_lossless_disconnected_hint">브라우저와 연결이 끊겼어요. \'브라우저 다시 열기\' 또는 \'링크 복사\'로 다른 브라우저에서 진행해 주세요.</string>

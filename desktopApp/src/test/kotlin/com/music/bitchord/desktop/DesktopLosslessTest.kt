@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -239,5 +240,49 @@ class DesktopLosslessTest {
         } finally {
             DesktopLosslessVerifier.resetForTest()
         }
+    }
+
+    @Test
+    fun `createLoopbackServer uses preferred port when free and falls back when busy`() {
+        val freePort = ServerSocket(0).use { it.localPort }
+        val first = DesktopLossless.createLoopbackServer(freePort)
+        var second: com.sun.net.httpserver.HttpServer? = null
+        try {
+            assertEquals(freePort, first.address.port)
+            second = DesktopLossless.createLoopbackServer(freePort)
+            assertTrue(second.address.port > 0)
+            assertTrue(second.address.port != freePort, "busy preferred port must fall back to another port")
+        } finally {
+            second?.stop(0)
+            first.stop(0)
+        }
+    }
+
+    @Test
+    fun `runLoopbackVerification binds preferred loopback port consistently`() = runBlocking {
+        val chosenPort = ServerSocket(0).use { it.localPort }
+        val origins = mutableListOf<String>()
+        repeat(2) {
+            withTimeout(10_000L) {
+                val relayReady = CompletableDeferred<String>()
+                val job = async(Dispatchers.Default) {
+                    DesktopLossless.runLoopbackVerification(
+                        label = "Tidal",
+                        fetchChallenge = { "https://api.zarz.moe/v2/challenge?id=port" },
+                        completeGrant = {},
+                        openBrowser = { Result.success(Unit) },
+                        onRelayReady = { relayReady.complete(it) },
+                        preferredPort = chosenPort,
+                    )
+                }
+                val relayUrl = relayReady.await()
+                val origin = relayUrl.substringBefore("/?")
+                val token = relayUrl.substringAfter("t=")
+                origins.add(origin)
+                assertEquals(200, getStatus("$origin/grant?t=$token&grant=gr_port"))
+                job.await()
+            }
+        }
+        assertEquals(listOf("http://127.0.0.1:$chosenPort", "http://127.0.0.1:$chosenPort"), origins)
     }
 }
