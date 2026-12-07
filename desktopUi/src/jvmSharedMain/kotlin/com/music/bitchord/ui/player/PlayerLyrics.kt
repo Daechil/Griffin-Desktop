@@ -315,11 +315,11 @@ private const val BACKING_FADE_LEAD = 1.6f
  * lead's glow inset so the two read as one line rather than two rows.
  */
 private val SUB_LYRIC_FONT_SIZE = 20.sp
-private val SUB_LYRIC_LINE_HEIGHT = 25.sp
+private val SUB_LYRIC_LINE_HEIGHT = 27.sp
 private val SUB_BACKING_FONT_SIZE = 16.sp
 private val SUB_BACKING_LINE_HEIGHT = 21.sp
 private const val SUB_LYRIC_ALPHA = 0.85f
-private val SUB_LYRIC_TUCK = 6.dp
+private val SUB_LYRIC_TUCK = 3.dp
 private const val SUB_LYRIC_OPEN_MS = 460
 private const val SUB_LYRIC_CLOSE_MS = 260
 
@@ -2402,14 +2402,14 @@ internal fun LyricsPanel(
                 val style = if (isSynced) {
                     MaterialTheme.typography.headlineLarge.copy(
                         fontSize = 34.sp,
-                        lineHeight = 41.sp,
+                        lineHeight = 44.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
                     )
                 } else {
                     MaterialTheme.typography.headlineMedium.copy(
                         fontSize = 30.sp,
-                        lineHeight = 38.sp,
+                        lineHeight = 40.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
                     )
@@ -2551,7 +2551,7 @@ internal fun LyricsPanel(
                 val subStyle = style.copy(
                     fontSize = SUB_LYRIC_FONT_SIZE * subScale,
                     lineHeight = SUB_LYRIC_LINE_HEIGHT * subScale,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 // The answering voice is only on screen while it is being sung,
                 // the way Apple Music keeps it: it opens on its own clock, just

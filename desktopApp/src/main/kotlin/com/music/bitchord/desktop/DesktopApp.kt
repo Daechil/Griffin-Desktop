@@ -269,7 +269,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.platform.Font as platformFont
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -288,11 +287,11 @@ import androidx.compose.ui.unit.sp
 import bitchord.desktopapp.generated.resources.Res
 import bitchord.desktopapp.generated.resources.logo
 import bitchord.desktopapp.generated.resources.logo_mark
-import bitchord.desktopapp.generated.resources.sf_pro_display_bold
-import bitchord.desktopapp.generated.resources.sf_pro_display_heavy
-import bitchord.desktopapp.generated.resources.sf_pro_display_medium
-import bitchord.desktopapp.generated.resources.sf_pro_display_regular
-import bitchord.desktopapp.generated.resources.sf_pro_display_semibold
+import bitchord.desktopapp.generated.resources.pretendard_bold
+import bitchord.desktopapp.generated.resources.pretendard_extrabold
+import bitchord.desktopapp.generated.resources.pretendard_medium
+import bitchord.desktopapp.generated.resources.pretendard_regular
+import bitchord.desktopapp.generated.resources.pretendard_semibold
 import com.music.bitchord.data.model.ArtistPage
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
@@ -473,85 +472,36 @@ internal fun desktopColorScheme() = darkColorScheme(
 )
 
 /**
- * Windows native TrueType UI font family.
- *
- * Bundled `sf_pro_display_*.otf` is a macOS Display CFF font with no Korean glyphs: on Windows
- * screens it renders thinly and forces mismatched fallback glyphs for Hangul. Loading Windows'
- * hinted `malgun.ttf` / `malgunbd.ttf` (with `segoeui` fallback) gives crisp, uniform strokes
- * for both Korean and Latin text across 100%/125%/150% DPI displays.
+ * Bundled Pretendard (SIL OFL 1.1) static TrueType family across all desktop platforms.
+ * Covers Latin, 11,172 modern Hangul syllables, and Kana with 5 distinct weights so Windows,
+ * macOS, and Linux render uniform, crisp strokes without proprietary fonts or mismatched fallbacks.
  */
-private val windowsUiFontFamily: FontFamily by lazy {
-    val fontsDir = java.io.File(System.getenv("WINDIR") ?: "C:\\Windows", "Fonts")
-    val malgun = java.io.File(fontsDir, "malgun.ttf")
-    val malgunBold = java.io.File(fontsDir, "malgunbd.ttf")
-    val segoe = java.io.File(fontsDir, "segoeui.ttf")
-    val segoeSemibold = java.io.File(fontsDir, "seguisb.ttf")
-    val segoeBold = java.io.File(fontsDir, "segoeuib.ttf")
-    when {
-        malgun.isFile && malgunBold.isFile -> FontFamily(
-            platformFont(malgun, FontWeight.W400),
-            platformFont(malgun, FontWeight.W500),
-            platformFont(malgunBold, FontWeight.W600),
-            platformFont(malgunBold, FontWeight.W700),
-            platformFont(malgunBold, FontWeight.W800),
-        )
-        segoe.isFile && segoeBold.isFile -> FontFamily(
-            platformFont(segoe, FontWeight.W400),
-            platformFont(if (segoeSemibold.isFile) segoeSemibold else segoe, FontWeight.W500),
-            platformFont(if (segoeSemibold.isFile) segoeSemibold else segoeBold, FontWeight.W600),
-            platformFont(segoeBold, FontWeight.W700),
-            platformFont(segoeBold, FontWeight.W800),
-        )
-        else -> FontFamily.SansSerif
-    }
-}
-
 @Composable
 internal fun desktopTypography(): Typography {
     val defaults = Typography()
-    if (DesktopPlatform.isWindows) {
-        val uiFont = windowsUiFontFamily
-        return defaults.copy(
-            displayLarge = defaults.displayLarge.copy(fontFamily = uiFont, fontWeight = FontWeight.W700, fontSize = 32.sp, letterSpacing = (-0.2).sp),
-            displayMedium = defaults.displayMedium.copy(fontFamily = uiFont, letterSpacing = 0.sp),
-            displaySmall = defaults.displaySmall.copy(fontFamily = uiFont, letterSpacing = 0.sp),
-            headlineLarge = defaults.headlineLarge.copy(fontFamily = uiFont, fontWeight = FontWeight.W700, fontSize = 28.sp, letterSpacing = (-0.2).sp),
-            headlineMedium = defaults.headlineMedium.copy(fontFamily = uiFont, fontWeight = FontWeight.W700, fontSize = 22.sp, letterSpacing = (-0.1).sp),
-            headlineSmall = defaults.headlineSmall.copy(fontFamily = uiFont, fontWeight = FontWeight.W600, letterSpacing = 0.sp),
-            titleLarge = defaults.titleLarge.copy(fontFamily = uiFont, fontWeight = FontWeight.W700, fontSize = 20.sp, letterSpacing = 0.sp),
-            titleMedium = defaults.titleMedium.copy(fontFamily = uiFont, fontWeight = FontWeight.W600, fontSize = 16.sp, letterSpacing = 0.sp),
-            titleSmall = defaults.titleSmall.copy(fontFamily = uiFont, fontWeight = FontWeight.W600, fontSize = 14.sp, letterSpacing = 0.sp),
-            bodyLarge = defaults.bodyLarge.copy(fontFamily = uiFont, fontWeight = FontWeight.W400, fontSize = 15.sp, letterSpacing = 0.sp),
-            bodyMedium = defaults.bodyMedium.copy(fontFamily = uiFont, fontWeight = FontWeight.W400, fontSize = 14.sp, letterSpacing = 0.sp),
-            bodySmall = defaults.bodySmall.copy(fontFamily = uiFont, fontWeight = FontWeight.W400, fontSize = 12.5.sp, letterSpacing = 0.sp),
-            labelLarge = defaults.labelLarge.copy(fontFamily = uiFont, fontWeight = FontWeight.W600, fontSize = 14.sp, letterSpacing = 0.sp),
-            labelMedium = defaults.labelMedium.copy(fontFamily = uiFont, fontWeight = FontWeight.W600, fontSize = 12.sp, letterSpacing = 0.sp),
-            labelSmall = defaults.labelSmall.copy(fontFamily = uiFont, fontWeight = FontWeight.W600, fontSize = 11.5.sp, letterSpacing = 0.sp),
-        )
-    }
-    val sfProDisplay = FontFamily(
-        composeFont(Res.font.sf_pro_display_regular, FontWeight.W400),
-        composeFont(Res.font.sf_pro_display_medium, FontWeight.W500),
-        composeFont(Res.font.sf_pro_display_semibold, FontWeight.W600),
-        composeFont(Res.font.sf_pro_display_bold, FontWeight.W700),
-        composeFont(Res.font.sf_pro_display_heavy, FontWeight.W800),
+    val pretendard = FontFamily(
+        composeFont(Res.font.pretendard_regular, FontWeight.W400),
+        composeFont(Res.font.pretendard_medium, FontWeight.W500),
+        composeFont(Res.font.pretendard_semibold, FontWeight.W600),
+        composeFont(Res.font.pretendard_bold, FontWeight.W700),
+        composeFont(Res.font.pretendard_extrabold, FontWeight.W800),
     )
     return defaults.copy(
-        displayLarge = defaults.displayLarge.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W800, fontSize = 34.sp, letterSpacing = (-0.8).sp),
-        displayMedium = defaults.displayMedium.copy(fontFamily = sfProDisplay),
-        displaySmall = defaults.displaySmall.copy(fontFamily = sfProDisplay),
-        headlineLarge = defaults.headlineLarge.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W800, fontSize = 30.sp, letterSpacing = (-0.7).sp),
-        headlineMedium = defaults.headlineMedium.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W700, fontSize = 22.sp, letterSpacing = (-0.4).sp),
-        headlineSmall = defaults.headlineSmall.copy(fontFamily = sfProDisplay),
-        titleLarge = defaults.titleLarge.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W700, fontSize = 20.sp, letterSpacing = (-0.3).sp),
-        titleMedium = defaults.titleMedium.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W600, fontSize = 16.sp, letterSpacing = (-0.2).sp),
-        titleSmall = defaults.titleSmall.copy(fontFamily = sfProDisplay),
-        bodyLarge = defaults.bodyLarge.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W400, fontSize = 16.sp),
-        bodyMedium = defaults.bodyMedium.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W400, fontSize = 14.sp),
-        bodySmall = defaults.bodySmall.copy(fontFamily = sfProDisplay),
-        labelLarge = defaults.labelLarge.copy(fontFamily = sfProDisplay),
-        labelMedium = defaults.labelMedium.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W600, fontSize = 12.sp),
-        labelSmall = defaults.labelSmall.copy(fontFamily = sfProDisplay, fontWeight = FontWeight.W600, fontSize = 11.sp),
+        displayLarge = defaults.displayLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W800, fontSize = 32.sp, letterSpacing = 0.sp),
+        displayMedium = defaults.displayMedium.copy(fontFamily = pretendard, fontWeight = FontWeight.W700, letterSpacing = 0.sp),
+        displaySmall = defaults.displaySmall.copy(fontFamily = pretendard, fontWeight = FontWeight.W700, letterSpacing = 0.sp),
+        headlineLarge = defaults.headlineLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W700, fontSize = 28.sp, letterSpacing = 0.sp),
+        headlineMedium = defaults.headlineMedium.copy(fontFamily = pretendard, fontWeight = FontWeight.W700, fontSize = 22.sp, letterSpacing = 0.sp),
+        headlineSmall = defaults.headlineSmall.copy(fontFamily = pretendard, fontWeight = FontWeight.W600, letterSpacing = 0.sp),
+        titleLarge = defaults.titleLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W700, fontSize = 20.sp, letterSpacing = 0.sp),
+        titleMedium = defaults.titleMedium.copy(fontFamily = pretendard, fontWeight = FontWeight.W600, fontSize = 16.sp, letterSpacing = 0.sp),
+        titleSmall = defaults.titleSmall.copy(fontFamily = pretendard, fontWeight = FontWeight.W600, fontSize = 14.sp, letterSpacing = 0.sp),
+        bodyLarge = defaults.bodyLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W400, fontSize = 15.sp, letterSpacing = 0.sp),
+        bodyMedium = defaults.bodyMedium.copy(fontFamily = pretendard, fontWeight = FontWeight.W400, fontSize = 14.sp, letterSpacing = 0.sp),
+        bodySmall = defaults.bodySmall.copy(fontFamily = pretendard, fontWeight = FontWeight.W400, fontSize = 12.5.sp, letterSpacing = 0.sp),
+        labelLarge = defaults.labelLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W600, fontSize = 14.sp, letterSpacing = 0.sp),
+        labelMedium = defaults.labelMedium.copy(fontFamily = pretendard, fontWeight = FontWeight.W600, fontSize = 12.sp, letterSpacing = 0.sp),
+        labelSmall = defaults.labelSmall.copy(fontFamily = pretendard, fontWeight = FontWeight.W600, fontSize = 11.5.sp, letterSpacing = 0.sp),
     )
 }
 
