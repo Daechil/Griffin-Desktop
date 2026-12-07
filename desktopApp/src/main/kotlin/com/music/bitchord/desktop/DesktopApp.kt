@@ -3480,12 +3480,20 @@ fun BitChordDesktopApp() {
                     }
                 },
                 overlay = {
+                    val isFullScreen by DesktopWindowMode.fullScreen.collectAsState()
+                    val upcomingCount = (liveQueue.songs.size - liveQueue.index - 1).coerceAtLeast(0)
                     DesktopPlayerSheet(
                         visible = overlays.nowPlaying && selectedSong != null,
                         onDismiss = {
                             DesktopWindowMode.exit()
                             overlays.nowPlaying = false
                         },
+                        queueShowing = playerQueueShowing.value,
+                        upcomingCount = upcomingCount,
+                        onSelectLyrics = { if (playerQueueShowing.value) playerQueueToggle.value = true },
+                        onSelectQueue = { if (!playerQueueShowing.value) playerQueueToggle.value = true },
+                        fullScreen = isFullScreen,
+                        onToggleFullScreen = DesktopWindowMode::toggle,
                     ) { windowWidth, windowHeight ->
                         val current = selectedSong ?: return@DesktopPlayerSheet
                         val playerSong = trackLinks?.takeIf { it.videoId == current.videoId }

@@ -124,8 +124,8 @@ internal val LANDSCAPE_ART_CORNER = 10.dp
 /** The landscape sleeve's shape at rest, for a caller with no docking to do. */
 private val LandscapeArtShape = RoundedCornerShape(LANDSCAPE_ART_CORNER)
 
-/** Room above the landscape columns for the sheet's drag handle. */
-private val LANDSCAPE_HANDLE_STRIP = 24.dp
+/** Room above the landscape columns for the desktop player's top bar. */
+private val LANDSCAPE_HANDLE_STRIP = 52.dp
 
 /**
  * How much of the desktop left column the transport and the toggle row take.
@@ -309,20 +309,6 @@ internal fun LandscapePlayerLayout(
                     }
                 }
             }
-
-            // The sheet closes from a downward drag anywhere nothing else
-            // claims, as it does in portrait; this is only the promise.
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = 8.dp)
-                    .width(38.dp)
-                    .height(5.dp)
-                    .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
-                    .clip(RoundedCornerShape(3.dp))
-                    .additiveChrome(LocalPlayerChrome.current)
-                    .background(chromeWhite(0.70f)),
-            )
         }
     }
 }
