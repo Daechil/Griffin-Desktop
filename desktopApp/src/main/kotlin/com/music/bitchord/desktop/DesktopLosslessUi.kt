@@ -1,6 +1,9 @@
 package com.music.bitchord.desktop
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
@@ -12,8 +15,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.data.sources.lossless.LosslessProvider
@@ -35,12 +41,25 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 /**
- * KO: the one Tidal/Qobuz check in progress, whoever asked for it — the Sources switch, or
- * [DesktopLosslessHost] verifying again by itself — so two never run at once.
+ * KO: manages the Tidal/Qobuz verification queue with stage updates, relay-link recovery, and
+ * per-session auto-verify suppression after a user cancellation.
  */
 internal object DesktopLosslessVerifier {
 
-    data class Pending(val kind: DesktopSourceKind, val error: String? = null)
+    data class Pending(
+        val kind: DesktopSourceKind,
+        val stage: DesktopLosslessStage = DesktopLosslessStage.PREPARING,
+        val relayUrl: String? = null,
+        val error: String? = null,
+        val queueIndex: Int = 1,
+        val queueTotal: Int = 1,
+    )
+
+    private val lock = Any()
+    private val queue = ArrayDeque<DesktopSourceKind>()
+    private val suppressedInSession = mutableSetOf<DesktopSourceKind>()
+    private var batchCompleted = 0
+    private var currentKind: DesktopSourceKind? = null
 
     private val _pending = MutableStateFlow<Pending?>(null)
     val pending: StateFlow<Pending?> get() = _pending
@@ -48,35 +67,198 @@ internal object DesktopLosslessVerifier {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
 
-    /** Opens [kind]'s check in the browser, unless it is verified or already being checked. */
-    fun request(kind: DesktopSourceKind) {
-        if (DesktopLossless.verified(kind)) return
-        if (_pending.value?.kind == kind && job?.isActive == true) return
-        job?.cancel()
-        _pending.value = Pending(kind)
-        job = scope.launch {
-            runCatching { DesktopLossless.verify(kind) }
-                .onSuccess {
-                    if (_pending.value?.kind == kind) _pending.value = null
-                    DesktopPlayerHost.showMessage(
-                        DesktopStrings.format("lossless_verified_toast", kind.label, fallback = "%1\$s verified"),
-                    )
+    fun isSuppressed(kind: DesktopSourceKind): Boolean = synchronized(lock) { kind in suppressedInSession }
+
+    fun clearSuppression(kind: DesktopSourceKind) {
+        synchronized(lock) { suppressedInSession.remove(kind) }
+    }
+
+    /** Enqueues [kind]'s verification unless it is verified, active, or suppressed for auto-verify. */
+    fun request(kind: DesktopSourceKind, userInitiated: Boolean = true) {
+        if (!DesktopLossless.isLossless(kind) || DesktopLossless.verified(kind)) return
+        val toStart: Triple<DesktopSourceKind, Int, Int>? = synchronized(lock) {
+            if (userInitiated) {
+                suppressedInSession.remove(kind)
+            } else if (kind in suppressedInSession) {
+                return@synchronized null
+            }
+
+            val active = job?.isActive == true
+            val existing = _pending.value
+            if (active && currentKind == kind && existing?.error == null) {
+                return@synchronized null
+            }
+            if (active && currentKind != kind) {
+                if (kind !in queue) {
+                    queue.addLast(kind)
+                    if (existing != null) {
+                        _pending.value = existing.copy(queueTotal = batchCompleted + 1 + queue.size)
+                    }
                 }
-                .onFailure {
-                    if (it is CancellationException && it !is TimeoutCancellationException) return@onFailure
-                    _pending.value = Pending(kind, failureMessage(it))
+                return@synchronized null
+            }
+            if (existing?.kind == kind && existing.error != null) {
+                job?.cancel()
+            }
+            currentKind = kind
+            val index = batchCompleted + 1
+            val total = batchCompleted + 1 + queue.size
+            Triple(kind, index, total)
+        }
+        if (toStart == null) return
+
+        startVerification(toStart.first, toStart.second, toStart.third)
+    }
+
+    /** Queues all unverified lossless sources in [kinds] sequentially. */
+    fun requestAll(kinds: List<DesktopSourceKind>) {
+        kinds.filter { DesktopLossless.isLossless(it) && !DesktopLossless.verified(it) }
+            .forEach { request(it, userInitiated = true) }
+    }
+
+    fun retryCurrent() {
+        val kind = _pending.value?.kind ?: return
+        request(kind, userInitiated = true)
+    }
+
+    fun reopenBrowser(): Boolean {
+        val url = _pending.value?.relayUrl ?: return false
+        return DesktopExternalLinks.open(url).isSuccess
+    }
+
+    fun copyRelayUrl(): Boolean {
+        val url = _pending.value?.relayUrl ?: return false
+        return DesktopExternalLinks.copy(url).isSuccess
+    }
+
+    /**
+     * Cancels any active or queued verification, clears state, and optionally suppresses auto-verify
+     * for those sources until the listener manually initiates verification again.
+     *
+     * @return all affected [DesktopSourceKind] entries so callers can roll back switches if desired.
+     */
+    fun dismiss(suppressAutoVerify: Boolean = true): List<DesktopSourceKind> {
+        val affected: List<DesktopSourceKind>
+        synchronized(lock) {
+            affected = buildList {
+                (currentKind ?: _pending.value?.kind)?.let(::add)
+                addAll(queue)
+            }.distinct()
+            if (suppressAutoVerify) suppressedInSession.addAll(affected)
+            job?.cancel()
+            job = null
+            queue.clear()
+            currentKind = null
+            batchCompleted = 0
+            _pending.value = null
+        }
+        return affected
+    }
+
+    /** Cancels verification only for [kind], advancing to the next queued source if any. */
+    fun cancelKind(kind: DesktopSourceKind) {
+        val nextToStart: Triple<DesktopSourceKind, Int, Int>? = synchronized(lock) {
+            queue.remove(kind)
+            if (currentKind == kind) {
+                job?.cancel()
+                job = null
+                currentKind = null
+                val next = queue.removeFirstOrNull()
+                if (next != null) {
+                    currentKind = next
+                    val index = batchCompleted + 1
+                    val total = batchCompleted + 1 + queue.size
+                    Triple(next, index, total)
+                } else {
+                    batchCompleted = 0
+                    _pending.value = null
+                    null
                 }
+            } else {
+                _pending.value?.let { existing ->
+                    _pending.value = existing.copy(queueTotal = batchCompleted + 1 + queue.size)
+                }
+                null
+            }
+        }
+        if (nextToStart != null) {
+            startVerification(nextToStart.first, nextToStart.second, nextToStart.third)
         }
     }
 
-    /** Stops waiting for the check; whether that leaves the source on is the caller's call. */
-    fun dismiss() {
-        job?.cancel()
-        job = null
-        _pending.value = null
+    internal fun resetForTest() {
+        dismiss(suppressAutoVerify = false)
+        synchronized(lock) { suppressedInSession.clear() }
+    }
+
+    private fun startVerification(kind: DesktopSourceKind, queueIndex: Int, queueTotal: Int) {
+        var hadBrowser = false
+        _pending.value = Pending(
+            kind = kind,
+            stage = DesktopLosslessStage.PREPARING,
+            queueIndex = queueIndex,
+            queueTotal = queueTotal,
+        )
+        job = scope.launch {
+            runCatching {
+                DesktopLossless.verify(
+                    kind = kind,
+                    onRelayReady = { url ->
+                        hadBrowser = true
+                        _pending.value?.takeIf { it.kind == kind }?.let {
+                            _pending.value = it.copy(relayUrl = url)
+                        }
+                    },
+                    onStage = { stage ->
+                        _pending.value?.takeIf { it.kind == kind }?.let {
+                            _pending.value = it.copy(stage = stage)
+                        }
+                    },
+                )
+            }.onSuccess {
+                if (hadBrowser) {
+                    DesktopWindowVisibility.show()
+                }
+                DesktopPlayerHost.showMessage(
+                    DesktopStrings.format("lossless_verified_toast", kind.label, fallback = "%1\$s verified"),
+                )
+                advanceQueueAfterSuccess(kind)
+            }.onFailure { error ->
+                if (error is CancellationException && error !is TimeoutCancellationException) return@onFailure
+                _pending.value?.takeIf { it.kind == kind }?.let {
+                    _pending.value = it.copy(error = failureMessage(error))
+                }
+            }
+        }
+    }
+
+    private fun advanceQueueAfterSuccess(completedKind: DesktopSourceKind) {
+        val nextToStart: Triple<DesktopSourceKind, Int, Int>? = synchronized(lock) {
+            if (currentKind != completedKind) return@synchronized null
+            val next = queue.removeFirstOrNull()
+            if (next != null) {
+                batchCompleted++
+                currentKind = next
+                val index = batchCompleted + 1
+                val total = batchCompleted + 1 + queue.size
+                Triple(next, index, total)
+            } else {
+                currentKind = null
+                batchCompleted = 0
+                _pending.value = null
+                null
+            }
+        }
+        if (nextToStart != null) {
+            startVerification(nextToStart.first, nextToStart.second, nextToStart.third)
+        }
     }
 
     private fun failureMessage(error: Throwable): String = when (error) {
+        is TimeoutCancellationException -> DesktopStrings[
+            "d_lossless_verify_timeout",
+            "Verification timed out. Please try again.",
+        ]
         is ZarzException -> DesktopStrings["lossless_verify_failed", "Verification failed"]
         is java.io.IOException -> DesktopStrings["lossless_verify_unreachable", "Verification service unreachable"]
         else -> DesktopStrings["lossless_verify_failed", "Verification failed"]
@@ -119,10 +301,11 @@ internal fun formatSessionEnd(ms: Long): String {
  * KO: the phone's lossless upkeep, on the desktop, while the window is open:
  * - the check dialog for whichever source is being verified;
  * - "Verify again automatically": an enabled source that isn't verified opens its check when the
- *   window comes to the front (each time it does — dismissing it waits for the next);
+ *   window comes to the front unless suppressed in this session;
  * - sessions are renewed in their last hour (no captcha), every [CHECK_EVERY_MS];
  * - with auto verify off, a session that ends turns its source off and says so, as on the phone.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DesktopLosslessHost(
     sourceConfigs: List<DesktopSourceConfig>,
@@ -137,17 +320,18 @@ internal fun DesktopLosslessHost(
         it.enabled && DesktopLossless.isLossless(it.kind) && !DesktopLossless.verified(it.kind)
     }.map { it.kind }
 
-    // Only on the way to the front (and at start): a dismissed check is not asked again until the
-    // window has been away and come back.
+    // Only on the way to the front (and at start): a dismissed check is not asked again during this session.
     LaunchedEffect(auto, focused) {
         if (auto && focused && DesktopLosslessVerifier.pending.value == null) {
-            waiting.firstOrNull()?.let(DesktopLosslessVerifier::request)
+            waiting.firstOrNull { !DesktopLosslessVerifier.isSuppressed(it) }
+                ?.let { DesktopLosslessVerifier.request(it, userInitiated = false) }
         }
     }
     // A second source still waiting once the first is done.
     LaunchedEffect(auto, tidalVerified, qobuzVerified) {
         if (auto && focused && DesktopLosslessVerifier.pending.value == null) {
-            waiting.firstOrNull()?.let(DesktopLosslessVerifier::request)
+            waiting.firstOrNull { !DesktopLosslessVerifier.isSuppressed(it) }
+                ?.let { DesktopLosslessVerifier.request(it, userInitiated = false) }
         }
     }
 
@@ -162,7 +346,8 @@ internal fun DesktopLosslessHost(
                     onSwitchOff(config)
                     DesktopPlayerHost.showMessage(
                         DesktopStrings.format(
-                            "lossless_verify_expired_notice", provider.label,
+                            "lossless_verify_expired_notice",
+                            provider.label,
                             fallback = "%1\$s verification expired. Turn it on again in Sources to keep lossless.",
                         ),
                     )
@@ -175,41 +360,102 @@ internal fun DesktopLosslessHost(
         }
     }
 
-    pending?.let { (kind, error) ->
+    pending?.let { state ->
+        // Delay showing PREPARING slightly so silent broker grants finish without flashing a dialog.
+        var showPreparing by remember(state.kind) { mutableStateOf(state.stage != DesktopLosslessStage.PREPARING) }
+        LaunchedEffect(state.kind, state.stage, state.error) {
+            if (state.stage != DesktopLosslessStage.PREPARING || state.error != null) {
+                showPreparing = true
+            } else {
+                delay(PREPARING_DEBOUNCE_MS)
+                showPreparing = true
+            }
+        }
+        if (!showPreparing) return@let
+
+        val queuePrefix = if (state.queueTotal > 1) "(${state.queueIndex}/${state.queueTotal}) " else ""
+        val interrupted = state.error == null && (
+            state.stage == DesktopLosslessStage.POPUP_BLOCKED ||
+                state.stage == DesktopLosslessStage.POPUP_CLOSED ||
+                state.stage == DesktopLosslessStage.TAB_CLOSED ||
+                state.stage == DesktopLosslessStage.BROWSER_DISCONNECTED ||
+                state.stage == DesktopLosslessStage.BROWSER_UNREACHABLE
+            )
+        val hintText = when (state.stage) {
+            DesktopLosslessStage.PREPARING ->
+                DesktopStrings["d_lossless_preparing", "Connecting to the verification service…"]
+            DesktopLosslessStage.WAITING_BROWSER ->
+                DesktopStrings["d_lossless_browser_hint", "Complete the Cloudflare check in your browser. Griffin finishes by itself."]
+            DesktopLosslessStage.POPUP_BLOCKED ->
+                DesktopStrings["d_lossless_popup_blocked_hint", "Your browser blocked the popup. Press 'Open the check' in the browser tab."]
+            DesktopLosslessStage.POPUP_CLOSED ->
+                DesktopStrings["d_lossless_popup_closed_hint", "The verification popup was closed. Click 'Reopen browser' below to continue."]
+            DesktopLosslessStage.TAB_CLOSED ->
+                DesktopStrings["d_lossless_tab_closed_hint", "The verification tab was closed. Click 'Reopen browser' to open it again."]
+            DesktopLosslessStage.BROWSER_DISCONNECTED ->
+                DesktopStrings["d_lossless_disconnected_hint", "Lost connection to the browser tab. Reopen the browser or copy the link into another browser."]
+            DesktopLosslessStage.BROWSER_UNREACHABLE ->
+                DesktopStrings["d_lossless_unreachable_hint", "Browser didn't open? Reopen it below or copy the link into another browser."]
+            DesktopLosslessStage.EXCHANGING ->
+                DesktopStrings["d_lossless_exchanging", "Verified! Saving your session…"]
+        }
+
         AlertDialog(
             onDismissRequest = {},
-            title = { Text(DesktopStrings.format("lossless_verify_title", kind.label, fallback = "Verify %1\$s")) },
+            title = {
+                Text(queuePrefix + DesktopStrings.format("lossless_verify_title", state.kind.label, fallback = "Verify %1\$s"))
+            },
             text = {
                 Column {
                     Text(
-                        DesktopStrings[
-                            "d_lossless_browser_hint",
-                            "Complete the Cloudflare check in your browser. Griffin finishes by itself.",
-                        ],
+                        text = hintText,
+                        color = if (interrupted) WARNING_TEXT_COLOR else Color.Unspecified,
                     )
                     Spacer(Modifier.height(12.dp))
-                    if (error == null) {
+                    if (state.error == null && !interrupted) {
                         CircularProgressIndicator(color = DesktopAccent)
-                    } else {
-                        Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    } else if (state.error != null) {
+                        Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
             confirmButton = {
-                if (error != null) {
-                    TextButton(onClick = { DesktopLosslessVerifier.request(kind) }) {
-                        Text(DesktopStrings["try_again", "Try again"])
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.error != null) {
+                        TextButton(onClick = DesktopLosslessVerifier::retryCurrent) {
+                            Text(DesktopStrings["try_again", "Try again"])
+                        }
+                    } else if (state.relayUrl != null && state.stage != DesktopLosslessStage.EXCHANGING) {
+                        TextButton(
+                            onClick = {
+                                if (DesktopLosslessVerifier.copyRelayUrl()) {
+                                    DesktopPlayerHost.showMessage(
+                                        DesktopStrings["d_lossless_link_copied", "Verification link copied"],
+                                    )
+                                }
+                            },
+                        ) {
+                            Text(DesktopStrings["d_lossless_copy_link", "Copy link"])
+                        }
+                        TextButton(onClick = { DesktopLosslessVerifier.reopenBrowser() }) {
+                            Text(DesktopStrings["d_lossless_reopen_browser", "Reopen browser"])
+                        }
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    DesktopLosslessVerifier.dismiss()
-                    // As on the phone: without auto verify, a source that was not verified goes off.
-                    if (!DesktopLossless.autoVerify.value && !DesktopLossless.verified(kind)) {
-                        latestConfigs.value.firstOrNull { it.kind == kind && it.enabled }?.let(onSwitchOff)
-                    }
-                }) { Text(DesktopStrings["cancel", "Cancel"]) }
+                TextButton(
+                    onClick = {
+                        val cancelled = DesktopLosslessVerifier.dismiss(suppressAutoVerify = true)
+                        if (!DesktopLossless.autoVerify.value) {
+                            cancelled.filter { !DesktopLossless.verified(it) }.forEach { k ->
+                                latestConfigs.value.firstOrNull { it.kind == k && it.enabled }?.let(onSwitchOff)
+                            }
+                        }
+                    },
+                ) {
+                    Text(DesktopStrings["cancel", "Cancel"])
+                }
             },
         )
     }
@@ -222,4 +468,6 @@ private fun rememberUpdatedConfigs(configs: List<DesktopSourceConfig>): MutableS
     return holder
 }
 
+private val WARNING_TEXT_COLOR = Color(0xFFFCA5A5)
+private const val PREPARING_DEBOUNCE_MS = 350L
 private const val CHECK_EVERY_MS = 5 * 60_000L

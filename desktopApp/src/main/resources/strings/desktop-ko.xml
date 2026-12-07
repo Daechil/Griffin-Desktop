@@ -376,4 +376,22 @@
     <string name="d_settings_cat_storage">로컬 · 저장소</string>
     <string name="d_settings_cat_general">일반 · 고급</string>
     <string name="d_settings_search_results">검색 결과</string>
+    <string name="d_lossless_page_popup_closed">인증 창이 닫혔어요. 아래 버튼을 눌러 다시 열어 주세요.</string>
+    <string name="d_lossless_preparing">인증 서버에 연결하는 중…</string>
+    <string name="d_lossless_exchanging">확인을 마쳤어요. 세션을 저장하는 중…</string>
+    <string name="d_lossless_popup_blocked_hint">브라우저에서 팝업이 차단됐어요. 열린 브라우저 탭에서 \'확인 창 열기\'를 눌러 주세요.</string>
+    <string name="d_lossless_popup_closed_hint">브라우저 인증 창이 닫혔어요. \'브라우저 다시 열기\'를 눌러 이어서 진행해 주세요.</string>
+    <string name="d_lossless_tab_closed_hint">인증 브라우저 탭이 닫혀 중단됐어요. \'브라우저 다시 열기\'로 다시 열 수 있어요.</string>
+    <string name="d_lossless_disconnected_hint">브라우저와 연결이 끊겼어요. \'브라우저 다시 열기\' 또는 \'링크 복사\'로 다른 브라우저에서 진행해 주세요.</string>
+    <string name="d_lossless_unreachable_hint">브라우저가 열리지 않았나요? 다시 열거나 링크를 복사해 다른 브라우저에 붙여넣어 주세요.</string>
+    <string name="d_lossless_reopen_browser">브라우저 다시 열기</string>
+    <string name="d_lossless_copy_link">링크 복사</string>
+    <string name="d_lossless_link_copied">인증 링크를 복사했어요</string>
+    <string name="d_lossless_verify_timeout">인증 시간이 초과됐어요. 다시 시도해 주세요.</string>
+    <string name="d_lossless_verify_now">인증</string>
+    <string name="d_lossless_renew">연장</string>
+    <string name="d_lossless_renewed_toast">%1$s 세션을 연장했어요</string>
+    <string name="d_lossless_renew_failed_toast">%1$s 세션 연장에 실패했어요. 다시 인증해 주세요.</string>
+    <string name="d_lossless_verify_all">Tidal · Qobuz 한 번에 인증</string>
+    <string name="d_lossless_verify_all_sub">두 무손실 소스를 켜고 순서대로 인증해요</string>
 </resources>

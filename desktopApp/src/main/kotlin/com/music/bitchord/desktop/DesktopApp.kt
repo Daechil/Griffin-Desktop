@@ -323,6 +323,7 @@ import com.music.bitchord.data.model.playingRowMatcher
 import com.music.bitchord.data.model.isUnresolvedSpotify
 import com.music.bitchord.data.spotify.SPOTIFY_PAGE_PREFIX
 import com.music.bitchord.data.spotify.SpotifyLibrary
+import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.sharedui.resources.Res as SharedRes
 import com.music.bitchord.sharedui.resources.spotify_logo
 import com.music.bitchord.data.model.withoutRepeatsOf
@@ -4110,12 +4111,24 @@ fun BitChordDesktopApp() {
                                         // KO: Tidal/Qobuz verify when turned on and forget their session when off.
                                         if (DesktopLossless.isLossless(config.kind)) {
                                             if (enabled) {
-                                                DesktopLosslessVerifier.request(config.kind)
+                                                DesktopLosslessVerifier.request(config.kind, userInitiated = true)
                                             } else {
-                                                if (DesktopLosslessVerifier.pending.value?.kind == config.kind) DesktopLosslessVerifier.dismiss()
+                                                DesktopLosslessVerifier.cancelKind(config.kind)
+                                                DesktopLosslessVerifier.clearSuppression(config.kind)
                                                 DesktopLossless.provider(config.kind).session.forget()
                                             }
                                         }
+                                    },
+                                    onVerifyAllLossless = {
+                                        val next = sourceConfigs.map {
+                                            if (DesktopLossless.isLossless(it.kind)) it.copy(enabled = true) else it
+                                        }
+                                        persistence.saveSourceConfigs(next)
+                                        sourceConfigs = persistence.sourceConfigs()
+                                        DesktopModuleSource.reload()
+                                        DesktopLosslessVerifier.requestAll(
+                                            next.filter { DesktopLossless.isLossless(it.kind) }.map { it.kind },
+                                        )
                                     },
                                     onSaveSource = { saved ->
                                         // Replaced by id, so any number of addons can be configured.
@@ -6451,6 +6464,7 @@ private fun DesktopSettingsScreen(
     sourceConfigs: List<DesktopSourceConfig>,
     sourceStatus: Map<String, String>,
     onSourceEnabledChange: (DesktopSourceConfig, Boolean) -> Unit,
+    onVerifyAllLossless: () -> Unit = {},
     onSaveSource: (DesktopSourceConfig) -> Unit,
     onRemoveSource: (DesktopSourceConfig) -> Unit,
     onMoveSource: (DesktopSourceConfig, Int) -> Unit,
@@ -7104,11 +7118,54 @@ private fun DesktopSettingsScreen(
                         .map(DesktopSourceConfig::id)
                     sourceConfigs.inSourceOrder().forEachIndexed { index, config ->
                         if (!settingsRowVisible(sourcesHeading, config.displayName)) return@forEachIndexed
+                        val isLossless = DesktopLossless.isLossless(config.kind)
+                        val losslessVerified = if (isLossless) {
+                            DesktopLossless.provider(config.kind).session.verified.collectAsState().value
+                        } else {
+                            false
+                        }
+                        val actionLabel = when {
+                            isLossless && losslessVerified -> DesktopStrings["d_lossless_renew", "Renew"]
+                            isLossless && config.enabled -> DesktopStrings["d_lossless_verify_now", "Verify"]
+                            else -> null
+                        }
+                        val onAction: (() -> Unit)? = when {
+                            isLossless && losslessVerified -> {
+                                {
+                                    settingsScope.launch {
+                                        val renewedUntil = DesktopLossless.provider(config.kind).session.renewNow()
+                                        if (renewedUntil != null) {
+                                            DesktopPlayerHost.showMessage(
+                                                DesktopStrings.format(
+                                                    "d_lossless_renewed_toast",
+                                                    config.displayName,
+                                                    fallback = "%1\$s session renewed",
+                                                ),
+                                            )
+                                        } else {
+                                            DesktopPlayerHost.showMessage(
+                                                DesktopStrings.format(
+                                                    "d_lossless_renew_failed_toast",
+                                                    config.displayName,
+                                                    fallback = "Could not renew %1\$s session. Please verify again.",
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            isLossless && config.enabled -> {
+                                { DesktopLosslessVerifier.request(config.kind, userInitiated = true) }
+                            }
+                            else -> null
+                        }
                         DesktopSourceSettingsRow(
                             position = index + 1,
                             config = config,
-                            status = if (DesktopLossless.isLossless(config.kind)) losslessSourceStatus(config) else sourceStatus[config.id],
+                            status = if (isLossless) losslessSourceStatus(config) else sourceStatus[config.id],
                             skippedByQuality = config.enabled && !audioQuality.permits(config.kind),
+                            actionLabel = actionLabel,
+                            onAction = onAction,
                             onEdit = if (config.kind.needsServer) {
                                 { editingSource = config }
                             } else {
@@ -7129,6 +7186,19 @@ private fun DesktopSettingsScreen(
                     }
                     // KO: as the phone's Sources screen, once Tidal or Qobuz is listed.
                     if (sourceConfigs.any { DesktopLossless.isLossless(it.kind) }) {
+                        val tidalVerified by LosslessProvider.Tidal.session.verified.collectAsState()
+                        val qobuzVerified by LosslessProvider.Qobuz.session.verified.collectAsState()
+                        val needsLosslessBatch =
+                            (!tidalVerified && sourceConfigs.any { it.kind == DesktopSourceKind.TIDAL }) ||
+                                (!qobuzVerified && sourceConfigs.any { it.kind == DesktopSourceKind.QOBUZ })
+                        if (needsLosslessBatch) {
+                            SettingsRow(
+                                Icons.Rounded.GraphicEq,
+                                DesktopStrings["d_lossless_verify_all", "Verify Tidal & Qobuz together"],
+                                DesktopStrings["d_lossless_verify_all_sub", "Turn on both lossless sources and verify them in order"],
+                                onClick = onVerifyAllLossless,
+                            )
+                        }
                         val autoVerify by DesktopLossless.autoVerify.collectAsState()
                         SettingsToggle(
                             DesktopStrings["lossless_auto_verify", "Verify again automatically"],
@@ -7410,6 +7480,8 @@ private fun DesktopSourceSettingsRow(
     config: DesktopSourceConfig,
     status: String?,
     skippedByQuality: Boolean = false,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
     onEdit: (() -> Unit)?,
     onToggle: ((Boolean) -> Unit)?,
     onMoveUp: (() -> Unit)? = null,
@@ -7463,6 +7535,14 @@ private fun DesktopSourceSettingsRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        if (actionLabel != null && onAction != null) {
+            TextButton(
+                onClick = onAction,
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+            }
+        }
         if (onMoveUp != null) {
             IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.KeyboardArrowUp, DesktopStrings["d_move_source_earlier", "Move source earlier"])

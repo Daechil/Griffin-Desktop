@@ -6,13 +6,32 @@ import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.sun.net.httpserver.HttpServer
 import io.ktor.http.Url
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/** Fine-grained progress of the browser-backed Tidal/Qobuz verification flow. */
+internal enum class DesktopLosslessStage {
+    PREPARING,
+    WAITING_BROWSER,
+    BROWSER_UNREACHABLE,
+    POPUP_BLOCKED,
+    POPUP_CLOSED,
+    TAB_CLOSED,
+    BROWSER_DISCONNECTED,
+    EXCHANGING,
+}
 
 /**
  * KO: the desktop side of the built-in Tidal/Qobuz sources the phone has — where their broker
@@ -144,49 +163,209 @@ internal object DesktopLossless {
 
     /**
      * Runs the captcha in the listener's own browser, where they complete it themselves: the check
-     * does not pass in JavaFX's WebKit. The zarz page only redirects to app schemes, but a page it
-     * was opened from gets the grant by `postMessage` (`zarz_grant`). So Griffin serves a one-shot
-     * page on loopback that opens the check as a popup, receives that message and hands the grant
-     * back here. Throws on timeout.
+     * does not pass in JavaFX's WebKit. Tracks popup close, tab close, popup block, and browser
+     * heartbeat so Griffin never waits silently on a closed window. Throws on timeout.
      */
-    suspend fun verify(kind: DesktopSourceKind) {
+    suspend fun verify(
+        kind: DesktopSourceKind,
+        onRelayReady: (String) -> Unit = {},
+        onStage: (DesktopLosslessStage) -> Unit = {},
+    ) {
         val provider = provider(kind)
+        runLoopbackVerification(
+            label = provider.label,
+            fetchChallenge = { callbackUrl -> provider.session.verificationUrl(callbackUrl) },
+            completeGrant = { grant -> provider.session.completeGrant(grant) },
+            onRelayReady = onRelayReady,
+            onStage = onStage,
+        )
+    }
+
+    internal suspend fun runLoopbackVerification(
+        label: String,
+        fetchChallenge: suspend (callbackUrl: String) -> String,
+        completeGrant: suspend (String) -> Unit,
+        openBrowser: (String) -> Result<Unit> = DesktopExternalLinks::open,
+        onRelayReady: (String) -> Unit = {},
+        onStage: (DesktopLosslessStage) -> Unit = {},
+        verifyTimeoutMs: Long = VERIFY_TIMEOUT_MS,
+        firstLoadTimeoutMs: Long = FIRST_LOAD_TIMEOUT_MS,
+        tabCloseGraceMs: Long = TAB_CLOSE_GRACE_MS,
+        heartbeatTimeoutMs: Long = HEARTBEAT_TIMEOUT_MS,
+    ) {
+        onStage(DesktopLosslessStage.PREPARING)
         val grant = CompletableDeferred<String>()
         // Only the page this call served knows it; any other request to the port is ignored.
         val token = java.util.UUID.randomUUID().toString().replace("-", "")
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         val origin = "http://127.0.0.1:${server.address.port}"
-        // Written here, read on the server's own thread when the browser asks for the page.
-        val challenge = java.util.concurrent.atomic.AtomicReference("")
-        server.createContext("/") { exchange ->
-            val params = Url("$origin${exchange.requestURI.rawPath}?${exchange.requestURI.rawQuery.orEmpty()}").parameters
-            val (status, html) = when {
-                params["t"] != token -> 404 to "Not found"
-                exchange.requestURI.path == "/grant" -> {
-                    params["grant"]?.takeIf { it.startsWith("gr_") }?.let(grant::complete)
-                    200 to "ok"
+        val relayUrl = "$origin/?t=$token"
+        val callbackUrl = "$origin/session-grant/$token"
+        val challenge = AtomicReference("")
+        val pageLoaded = AtomicBoolean(false)
+        val lastHeartbeatMs = AtomicLong(0L)
+        val tabClosedAtMs = AtomicLong(0L)
+        val currentStage = AtomicReference(DesktopLosslessStage.PREPARING)
+
+        fun reportStage(stage: DesktopLosslessStage) {
+            while (true) {
+                val prev = currentStage.get()
+                if (prev == stage) return
+                if (currentStage.compareAndSet(prev, stage)) {
+                    onStage(stage)
+                    return
                 }
-                else -> 200 to verifyPage(provider.label, challenge.get(), token)
             }
-            val bytes = html.toByteArray()
-            exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+        }
+
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.rawPath ?: exchange.requestURI.path
+            val params = Url("$origin$path?${exchange.requestURI.rawQuery.orEmpty()}").parameters
+            var status = 200
+            var contentType = "text/plain; charset=utf-8"
+            var pendingGrant: String? = null
+            val bodyText: String
+            when {
+                path == "/session-grant/$token" -> {
+                    contentType = "text/html; charset=utf-8"
+                    val receivedGrant = params["grant"]?.takeIf { it.startsWith("gr_") }
+                    if (receivedGrant != null) {
+                        pendingGrant = receivedGrant
+                        bodyText = completePage(label, ok = true)
+                    } else {
+                        status = 400
+                        bodyText = completePage(label, ok = false)
+                    }
+                }
+                params["t"] != token -> {
+                    status = 404
+                    bodyText = "Not found"
+                }
+                path == "/grant" -> {
+                    pendingGrant = params["grant"]?.takeIf { it.startsWith("gr_") }
+                    bodyText = "ok"
+                }
+                path == "/ping" -> {
+                    pageLoaded.set(true)
+                    lastHeartbeatMs.set(System.currentTimeMillis())
+                    tabClosedAtMs.set(0L)
+                    val prev = currentStage.get()
+                    if (prev == DesktopLosslessStage.BROWSER_UNREACHABLE ||
+                        prev == DesktopLosslessStage.TAB_CLOSED ||
+                        prev == DesktopLosslessStage.BROWSER_DISCONNECTED
+                    ) {
+                        reportStage(DesktopLosslessStage.WAITING_BROWSER)
+                    }
+                    bodyText = "ok"
+                }
+                path == "/status" -> {
+                    pageLoaded.set(true)
+                    lastHeartbeatMs.set(System.currentTimeMillis())
+                    when (params["event"]) {
+                        "popup_opened" -> {
+                            tabClosedAtMs.set(0L)
+                            reportStage(DesktopLosslessStage.WAITING_BROWSER)
+                        }
+                        "popup_blocked" -> {
+                            tabClosedAtMs.set(0L)
+                            reportStage(DesktopLosslessStage.POPUP_BLOCKED)
+                        }
+                        "popup_closed" -> {
+                            tabClosedAtMs.set(0L)
+                            reportStage(DesktopLosslessStage.POPUP_CLOSED)
+                        }
+                        "tab_closed" -> {
+                            tabClosedAtMs.set(System.currentTimeMillis())
+                        }
+                    }
+                    bodyText = "ok"
+                }
+                else -> {
+                    contentType = "text/html; charset=utf-8"
+                    pageLoaded.set(true)
+                    lastHeartbeatMs.set(System.currentTimeMillis())
+                    tabClosedAtMs.set(0L)
+                    reportStage(DesktopLosslessStage.WAITING_BROWSER)
+                    bodyText = verifyPage(label, challenge.get(), token)
+                }
+            }
+            val bytes = bodyText.toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", contentType)
             exchange.responseHeaders.add("Cache-Control", "no-store")
             exchange.sendResponseHeaders(status, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
+            exchange.close()
+            // Notify waiter only after the HTTP response has been completely flushed so
+            // server.stop() in `finally` never truncates the browser's response socket.
+            pendingGrant?.let(grant::complete)
         }
+
         server.start()
         try {
-            // A callback the gateway won't accept leaves the page on its postMessage path.
-            challenge.set(provider.session.verificationUrl("$origin/session-grant"))
-            if (challenge.get().isEmpty()) return
-            DesktopExternalLinks.open("$origin/?t=$token").getOrThrow()
-            DesktopTrackLog.log("${provider.label}: verification opened in the browser; waiting for it to finish")
-            val received = withTimeout(VERIFY_TIMEOUT_MS) { grant.await() }
-            provider.session.completeGrant(received)
-            DesktopTrackLog.log("${provider.label}: verified")
+            // Broker may grant a session outright ("") with no captcha page needed.
+            val challengeUrl = fetchChallenge(callbackUrl)
+            if (challengeUrl.isEmpty()) return
+            challenge.set(challengeUrl)
+            onRelayReady(relayUrl)
+            reportStage(DesktopLosslessStage.WAITING_BROWSER)
+            val openedAt = System.currentTimeMillis()
+            openBrowser(relayUrl).onFailure {
+                DesktopTrackLog.log("$label: browser open failed (${it.message})")
+                reportStage(DesktopLosslessStage.BROWSER_UNREACHABLE)
+            }
+            DesktopTrackLog.log("$label: verification opened in the browser; waiting for it to finish")
+
+            val received = coroutineScope {
+                val monitor = launch {
+                    while (isActive && !grant.isCompleted) {
+                        delay(MONITOR_POLL_MS)
+                        val now = System.currentTimeMillis()
+                        if (!pageLoaded.get() && now - openedAt >= firstLoadTimeoutMs) {
+                            reportStage(DesktopLosslessStage.BROWSER_UNREACHABLE)
+                        }
+                        val closedAt = tabClosedAtMs.get()
+                        if (closedAt > 0L && now - closedAt >= tabCloseGraceMs) {
+                            reportStage(DesktopLosslessStage.TAB_CLOSED)
+                        }
+                        val pingAt = lastHeartbeatMs.get()
+                        if (pageLoaded.get() && closedAt == 0L && pingAt > 0L && now - pingAt >= heartbeatTimeoutMs) {
+                            reportStage(DesktopLosslessStage.BROWSER_DISCONNECTED)
+                        }
+                    }
+                }
+                try {
+                    withTimeout(verifyTimeoutMs) { grant.await() }
+                } finally {
+                    monitor.cancel()
+                }
+            }
+
+            reportStage(DesktopLosslessStage.EXCHANGING)
+            completeGrant(received)
+            DesktopTrackLog.log("$label: verified")
         } finally {
-            server.stop(1)
+            server.stop(0)
         }
+    }
+
+    private fun completePage(label: String, ok: Boolean): String {
+        val title = DesktopStrings.format("d_lossless_page_title", label, fallback = "Verify %1\$s")
+        val text = if (ok) {
+            DesktopStrings.format(
+                "d_lossless_page_done",
+                label,
+                fallback = "%1\$s is verified. You can close this tab and return to Griffin.",
+            )
+        } else {
+            DesktopStrings["lossless_verify_failed", "Verification failed"]
+        }
+        val lang = if (DesktopStrings.resolvedTag() == "ko") "ko" else "en"
+        val autoClose = if (ok) "<script>setTimeout(function(){try{window.close();}catch(_){}},400);</script>" else ""
+        return """<!doctype html><html lang="$lang"><head><meta charset="utf-8"><title>${escape(title)} · Griffin</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;color:#f4f4f5;font:15px/1.55 "Malgun Gothic",system-ui,sans-serif}
+main{text-align:center;max-width:440px;padding:32px;background:#18181b;border:1px solid rgba(255,255,255,.1);border-radius:16px}
+h1{margin:0 0 12px;font-size:20px}p{margin:0;color:#a1a1aa}</style></head><body><main><h1>${escape(title)}</h1>
+<p>${escape(text)}</p>$autoClose</main></body></html>"""
     }
 
     private fun verifyPage(label: String, challenge: String, token: String): String {
@@ -199,25 +378,53 @@ internal object DesktopLossless {
         ]
         val open = DesktopStrings["d_lossless_page_open", "Open the check"]
         val blocked = DesktopStrings["d_lossless_page_blocked", "Your browser blocked the window. Press the button to open it."]
+        val popupClosedText = DesktopStrings[
+            "d_lossless_page_popup_closed",
+            "The check window was closed. Press the button below to open it again.",
+        ]
         val doneText = DesktopStrings.format(
-            "d_lossless_page_done", label,
+            "d_lossless_page_done",
+            label,
             fallback = "%1\$s is verified. You can close this tab and return to Griffin.",
         )
         val lang = if (DesktopStrings.resolvedTag() == "ko") "ko" else "en"
         return """<!doctype html><html lang="$lang"><head><meta charset="utf-8"><title>${escape(title)} · Griffin</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111;color:#eee;font:16px system-ui,sans-serif}
-main{text-align:center;max-width:420px;padding:24px}button{font:inherit;padding:12px 22px;border:0;border-radius:999px;background:#fa233b;color:#fff;cursor:pointer}
-p{color:#aaa}</style></head><body><main><h1>${escape(title)}</h1>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;color:#f4f4f5;font:15px/1.55 "Malgun Gothic",system-ui,sans-serif}
+main{text-align:center;max-width:440px;padding:32px;background:#18181b;border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
+h1{margin:0 0 12px;font-size:20px;font-weight:700}p{margin:0 0 22px;color:#a1a1aa}p.warn{color:#fca5a5}
+button{font:inherit;font-weight:600;padding:12px 24px;border:0;border-radius:999px;background:#fff;color:#09090b;cursor:pointer}
+button:hover{background:#e4e4e7}</style></head><body><main><h1>${escape(title)}</h1>
 <p id="s">${escape(intro)}</p>
 <button id="b">${escape(open)}</button></main><script>
-var s=document.getElementById('s'),b=document.getElementById('b'),done=false;
-function openCheck(){ if(!window.open($target,'zarz','width=520,height=760')){ s.textContent=${js(blocked)}; } }
+var s=document.getElementById('s'),b=document.getElementById('b'),w=null,done=false,ticks=0;
+function setStatus(txt,warn){ s.textContent=txt; s.className=warn?'warn':''; }
+function report(ev){ try{ fetch('/status?t=$token&event='+ev,{keepalive:true}).catch(function(){}); }catch(_){} }
+function openCheck(){
+  w=window.open($target,'zarz','width=520,height=760');
+  if(!w){ setStatus(${js(blocked)},true); report('popup_blocked'); }
+  else { setStatus(${js(intro)},false); report('popup_opened'); }
+}
 b.onclick=openCheck; openCheck();
+setInterval(function(){
+  if(done) return;
+  ticks++;
+  if(ticks%6===0){ fetch('/ping?t=$token').catch(function(){}); }
+  if(w&&w.closed){
+    w=null;
+    setStatus(${js(popupClosedText)},true);
+    report('popup_closed');
+  }
+},500);
+window.addEventListener('pagehide',function(){
+  if(!done&&navigator.sendBeacon){ navigator.sendBeacon('/status?t=$token&event=tab_closed'); }
+});
 window.addEventListener('message',function(e){
   if(done||e.origin!=='https://api.zarz.moe'||!e.data||e.data.type!=='zarz_grant')return;
   done=true; b.hidden=true;
+  try{ if(w&&!w.closed) w.close(); }catch(_){}
   fetch('/grant?t=$token&grant='+encodeURIComponent(e.data.grant)).then(function(){
-    s.textContent=${js(doneText)};
+    setStatus(${js(doneText)},false);
+    setTimeout(function(){ try{ window.close(); }catch(_){} },400);
   });
 });
 </script></body></html>"""
@@ -226,5 +433,9 @@ window.addEventListener('message',function(e){
     private fun escape(text: String): String =
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-    private const val VERIFY_TIMEOUT_MS = 10 * 60_000L
+    private const val MONITOR_POLL_MS = 500L
+    private const val FIRST_LOAD_TIMEOUT_MS = 15_000L
+    private const val TAB_CLOSE_GRACE_MS = 3_000L
+    private const val HEARTBEAT_TIMEOUT_MS = 12_000L
+    private const val VERIFY_TIMEOUT_MS = 3 * 60_000L
 }
