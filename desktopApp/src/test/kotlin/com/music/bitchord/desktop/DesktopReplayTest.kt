@@ -232,4 +232,21 @@ class DesktopReplayTest {
         assertEquals("Arijit Singh", DesktopListeningStats.primaryArtist("Arijit Singh, Shreya Ghoshal"))
         assertEquals("Badshah", DesktopListeningStats.primaryArtist("Badshah feat. Aastha Gill"))
     }
+
+    @Test
+    fun `this month label follows the selected app language`() {
+        val before = DesktopStrings.language.value
+        val sampleDate = LocalDate.of(2026, 9, 20)
+        try {
+            DesktopStrings.setLanguage("en")
+            val enSummary = DesktopListeningStats.summarise(emptyList(), DesktopReplayPeriod.THIS_MONTH, sampleDate)
+            assertEquals("September", enSummary.label)
+
+            DesktopStrings.setLanguage("ko")
+            val koSummary = DesktopListeningStats.summarise(emptyList(), DesktopReplayPeriod.THIS_MONTH, sampleDate)
+            assertEquals("9월", koSummary.label)
+        } finally {
+            DesktopStrings.setLanguage(before)
+        }
+    }
 }

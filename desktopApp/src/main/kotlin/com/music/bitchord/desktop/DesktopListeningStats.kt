@@ -6,6 +6,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.TextStyle
 import java.util.Base64
 import java.util.Locale
 import java.util.prefs.Preferences
@@ -194,8 +195,11 @@ object DesktopListeningStats {
         .sortedByDescending(DesktopRankedEntry::ms)
 
     private fun labelFor(period: DesktopReplayPeriod, today: LocalDate): String = when (period) {
-        DesktopReplayPeriod.THIS_MONTH ->
-            today.month.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)
+        DesktopReplayPeriod.THIS_MONTH -> {
+            val locale = Locale.forLanguageTag(DesktopStrings.resolvedTag())
+            today.month.getDisplayName(TextStyle.FULL_STANDALONE, locale)
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
+        }
         DesktopReplayPeriod.THIS_YEAR -> today.year.toString()
         DesktopReplayPeriod.ALL_TIME -> DesktopStrings["all_time", "All time"]
     }
