@@ -9,11 +9,14 @@ import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.innertube.potoken.PoTokenGenerator
 import com.music.bitchord.data.lyrics.LyricsTranslation
 import com.music.bitchord.data.spotify.SpotifyLibrary
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -149,6 +152,14 @@ private fun desktopMain() = application {
             } else if (DesktopPlatform.isMac && DesktopMacFrame.install(composeWindow)) {
                 DesktopWindowBackdrop.apply()
             }
+            if (DesktopPlatform.isWindows) {
+                DesktopWindowsCorners.apply(composeWindow, rounded = !maximized)
+            }
+        }
+        LaunchedEffect(composeWindow, maximized) {
+            if (DesktopPlatform.isWindows) {
+                DesktopWindowsCorners.apply(composeWindow, rounded = !maximized)
+            }
         }
         val actions = remember {
             DesktopWindowActions(
@@ -184,7 +195,10 @@ private fun desktopMain() = application {
             LocalDesktopWindowActions provides actions,
             LocalDesktopWindowScope provides this,
         ) {
-            BitChordDesktopApp()
+            Box(Modifier.fillMaxSize()) {
+                BitChordDesktopApp()
+                DesktopWindowResizeHandles()
+            }
         }
     }
 }

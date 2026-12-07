@@ -22,15 +22,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,10 +68,12 @@ internal fun DesktopAccountButton(
     avatar: String?,
     onClick: () -> Unit,
 ) {
+    DesktopTooltip(DesktopStrings["accounts", "Accounts"]) {
     Box(
         // Rests at the toolbar buttons' hover wash and brightens a step when pointed at.
         Modifier.size(36.dp).clip(CircleShape)
             .desktopHoverWash(restAlpha = 0.12f, hoverAlpha = 0.2f)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -95,6 +104,7 @@ internal fun DesktopAccountButton(
                 )
             }
         }
+    }
     }
 }
 
@@ -215,6 +225,8 @@ private fun DesktopProfileRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .desktopHoverFill()
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = if (managing) onRemove else onClick)
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -262,6 +274,8 @@ private fun DesktopSelectorAction(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
+            .desktopHoverFill()
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -275,10 +289,16 @@ private fun DesktopSelectorAction(
 /** What [DesktopSignInDialog]'s `busy` holds while the in-app sign-in window is open. */
 internal const val WEB_SIGN_IN = "Google"
 
-/** Signing in: Google's own page in a BitChord window, a browser to take the session from, or the cookie by hand. */
+/** What [DesktopSignInDialog]'s `busy` holds while the system browser sign-in window is open. */
+internal const val SYSTEM_BROWSER_SIGN_IN = "SystemBrowser"
+
+/** Signing in: the user's installed Chrome/Edge, their already-logged-in browser, or a Firefox profile. */
 @Composable
 internal fun DesktopSignInDialog(
-    /** Whether the in-app sign-in window can be shown; see [DesktopWebSignIn]. */
+    /** The installed Chromium browser (e.g. Chrome, Edge) available for automatic sign-in, if any. */
+    systemBrowserName: String?,
+    onSystemBrowserSignIn: () -> Unit,
+    /** Whether the fallback JavaFX in-app sign-in window can be shown; see [DesktopWebSignIn]. */
     webSignIn: Boolean,
     onWebSignIn: () -> Unit,
     onImport: (DesktopBrowserCookies.Profile) -> Unit,
@@ -290,6 +310,7 @@ internal fun DesktopSignInDialog(
     var profiles by remember { mutableStateOf<List<DesktopBrowserCookies.Profile>?>(null) }
     var pasting by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         profiles = withContext(Dispatchers.IO) {
             DesktopBrowserCookies.profiles().filterNot {
@@ -314,11 +335,11 @@ internal fun DesktopSignInDialog(
         val shape = RoundedCornerShape(20.dp)
         Column(
             Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 540.dp)
                 .fillMaxWidth()
                 .clip(shape)
                 .desktopBarGlass(shape)
-                .padding(bottom = 8.dp),
+                .padding(bottom = 12.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 10.dp),
@@ -336,13 +357,17 @@ internal fun DesktopSignInDialog(
                 }
             }
             Text(
-                if (webSignIn) {
-                    DesktopStrings[
+                when {
+                    systemBrowserName != null -> DesktopStrings.format(
+                        "d_sign_in_dialog_intro_browser",
+                        systemBrowserName,
+                        fallback = "Sign in using your installed %1\$s window, or import directly from your already signed-in browser.",
+                    )
+                    webSignIn -> DesktopStrings[
                         "d_sign_in_with_google_in_a_window",
                         "Sign in with Google in a BitChord window, then choose \"Use this profile\".",
                     ]
-                } else {
-                    DesktopStrings[
+                    else -> DesktopStrings[
                         "d_google_signs_in_inside_a_browser",
                         "Google signs in inside a browser and hands back a session. Pick a browser " +
                             "here that is already signed in and BitChord will use its session.",
@@ -352,7 +377,7 @@ internal fun DesktopSignInDialog(
                 color = DesktopSecondary,
                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 10.dp),
             )
-            error?.let {
+            (localError ?: error)?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
@@ -362,36 +387,134 @@ internal fun DesktopSignInDialog(
             }
             when {
                 pasting -> {
-                    Text(
-                        DesktopStrings["d_paste_the_cookie_header_for_music_youtube_com", "Paste the Cookie header for music.youtube.com."],
-                        style = MaterialTheme.typography.bodySmall,
-                        color = DesktopSecondary,
-                        modifier = Modifier.padding(horizontal = 22.dp),
-                    )
-                    BasicTextField(
-                        value = pasted,
-                        onValueChange = { pasted = it },
-                        singleLine = false,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
-                        cursorBrush = SolidColor(DesktopAccent),
-                        modifier = Modifier
-                            .padding(horizontal = 22.dp, vertical = 10.dp)
+                    Column(
+                        Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 84.dp, max = 160.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .padding(12.dp),
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.End,
+                            .padding(horizontal = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        TextButton(onClick = { pasting = false }) { Text(DesktopStrings["back", "Back"], color = DesktopSecondary) }
-                        TextButton(
-                            onClick = { onPaste(pasted.trim()) },
-                            enabled = pasted.isNotBlank() && busy == null,
+                        OutlinedButton(
+                            onClick = {
+                                localError = null
+                                DesktopExternalLinks.open("https://music.youtube.com/").onFailure {
+                                    localError = it.message
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand),
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         ) {
-                            Text(DesktopStrings["sign_in", "Sign in"], color = DesktopAccent)
+                            Icon(
+                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                DesktopStrings[
+                                    "d_open_ytm_in_browser",
+                                    "1. Open YouTube Music in my browser",
+                                ],
+                            )
+                        }
+                        Text(
+                            DesktopStrings[
+                                "d_browser_import_guide",
+                                "In your browser, press F12 → Network → right-click any request → Copy as cURL (or fetch / PowerShell / Cookie), then click the button below.",
+                            ],
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DesktopSecondary,
+                        )
+                        Button(
+                            onClick = {
+                                localError = null
+                                val clip = DesktopExternalLinks.paste()?.trim().orEmpty()
+                                if (clip.isBlank()) {
+                                    localError = DesktopStrings[
+                                        "d_clipboard_empty",
+                                        "Your clipboard is empty. Copy cURL or Cookie from your browser first.",
+                                    ]
+                                } else {
+                                    pasted = clip
+                                    onPaste(clip)
+                                }
+                            },
+                            enabled = busy == null,
+                            modifier = Modifier.fillMaxWidth().pointerHoverIcon(PointerIcon.Hand),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DesktopAccent,
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentPaste,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                DesktopStrings[
+                                    "d_sign_in_from_clipboard",
+                                    "2. Sign in from clipboard",
+                                ],
+                            )
+                        }
+                        BasicTextField(
+                            value = pasted,
+                            onValueChange = {
+                                localError = null
+                                pasted = it
+                            },
+                            singleLine = false,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
+                            cursorBrush = SolidColor(DesktopAccent),
+                            decorationBox = { inner ->
+                                Box(Modifier.fillMaxWidth()) {
+                                    if (pasted.isBlank()) {
+                                        Text(
+                                            DesktopStrings[
+                                                "d_paste_any_format_hint",
+                                                "Or paste here directly (supports cURL, fetch, PowerShell, or Cookie)",
+                                            ],
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = DesktopSecondary.copy(alpha = 0.7f),
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 72.dp, max = 140.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .padding(12.dp),
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    localError = null
+                                    pasting = false
+                                },
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text(DesktopStrings["back", "Back"], color = DesktopSecondary)
+                            }
+                            TextButton(
+                                onClick = {
+                                    localError = null
+                                    onPaste(pasted.trim())
+                                },
+                                enabled = pasted.isNotBlank() && busy == null,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Text(DesktopStrings["sign_in", "Sign in"], color = DesktopAccent)
+                            }
                         }
                     }
                 }
@@ -403,15 +526,76 @@ internal fun DesktopSignInDialog(
                     Spacer(Modifier.width(12.dp))
                     Text(DesktopStrings["d_looking_for_browsers", "Looking for browsers…"], color = DesktopSecondary)
                 }
-                else -> LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     val found = profiles.orEmpty()
-                    if (webSignIn) {
+                    if (systemBrowserName != null) {
+                        item(key = "system-browser-sign-in") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 66.dp)
+                                    .desktopHoverFill()
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(enabled = busy == null) {
+                                        localError = null
+                                        onSystemBrowserSignIn()
+                                    }
+                                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Language,
+                                    null,
+                                    tint = DesktopAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        DesktopStrings.format(
+                                            "d_sign_in_with_browser",
+                                            systemBrowserName,
+                                            fallback = "Sign in with %1\$s",
+                                        ),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        if (busy == SYSTEM_BROWSER_SIGN_IN) {
+                                            DesktopStrings.format(
+                                                "d_sign_in_with_browser_waiting",
+                                                systemBrowserName,
+                                                fallback = "Finish signing in inside the %1\$s window…",
+                                            )
+                                        } else {
+                                            DesktopStrings.format(
+                                                "d_sign_in_with_browser_subtitle",
+                                                systemBrowserName,
+                                                fallback = "Uses your installed %1\$s instead of the built-in window, and closes automatically.",
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DesktopSecondary,
+                                    )
+                                }
+                                if (busy == SYSTEM_BROWSER_SIGN_IN) {
+                                    Spacer(Modifier.width(8.dp))
+                                    CircularProgressIndicator(color = DesktopAccent, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    } else if (webSignIn) {
                         item(key = "web-sign-in") {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 62.dp)
-                                    .clickable(enabled = busy == null) { onWebSignIn() }
+                                    .desktopHoverFill()
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(enabled = busy == null) {
+                                        localError = null
+                                        onWebSignIn()
+                                    }
                                     .padding(horizontal = 22.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -433,14 +617,41 @@ internal fun DesktopSignInDialog(
                             }
                         }
                     }
-                    if (found.isEmpty() && !webSignIn) {
-                        item {
-                            Text(
-                                DesktopStrings["d_no_browser_profile_was_found_on_this_machine", "No browser profile was found on this machine."],
-                                style = MaterialTheme.typography.bodySmall,
-                                color = DesktopSecondary,
-                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
+                    item(key = "my-browser-import") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp)
+                                .desktopHoverFill()
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(enabled = busy == null) {
+                                    localError = null
+                                    pasting = true
+                                }
+                                .padding(horizontal = 22.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                null,
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp),
                             )
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    DesktopStrings["d_import_from_my_browser", "Import from my signed-in browser"],
+                                    color = Color.White,
+                                )
+                                Text(
+                                    DesktopStrings[
+                                        "d_import_from_my_browser_subtitle",
+                                        "Open YouTube Music in your everyday browser and sign in from a copied cURL or Cookie.",
+                                    ],
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DesktopSecondary,
+                                )
+                            }
                         }
                     }
                     items(found.size, key = { found[it].database.toString() }) { index ->
@@ -449,7 +660,12 @@ internal fun DesktopSignInDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .clickable(enabled = busy == null) { onImport(profile) }
+                                .desktopHoverFill()
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(enabled = busy == null) {
+                                    localError = null
+                                    onImport(profile)
+                                }
                                 .padding(horizontal = 22.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -457,25 +673,6 @@ internal fun DesktopSignInDialog(
                             if (busy == profile.label) {
                                 CircularProgressIndicator(color = DesktopAccent, modifier = Modifier.size(14.dp))
                             }
-                        }
-                    }
-                    item {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .clickable { pasting = true }
-                                .padding(horizontal = 22.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.ContentPaste,
-                                null,
-                                tint = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Text(DesktopStrings["d_paste_a_cookie_instead", "Paste a cookie instead"], color = Color.White)
                         }
                     }
                 }

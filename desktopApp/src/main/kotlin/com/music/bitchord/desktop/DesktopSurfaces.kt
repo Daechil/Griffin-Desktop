@@ -1,8 +1,13 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -118,16 +123,24 @@ internal fun ColumnScope.desktopPanelBody(
 internal fun panelInset(card: Dp): Dp = if (LocalDesktopPanelIsPage.current) 0.dp else card
 
 /**
- * A row's tap. On a page the row does not light up under the pointer — only its switch, slider or
- * chip does; on a card it keeps the usual wash.
+ * A row's tap with subtle desktop hover wash and pointer cursor so interactive settings rows
+ * clearly communicate clickability.
  */
 @Composable
 internal fun Modifier.desktopRowClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     return if (LocalDesktopPanelIsPage.current) {
-        clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+        this
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (enabled && hovered) Color.White.copy(alpha = 0.05f) else Color.Transparent)
+            .hoverable(interaction, enabled = enabled)
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
     } else {
-        clickable(enabled = enabled, onClick = onClick)
+        this
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .clickable(enabled = enabled, onClick = onClick)
     }
 }
 

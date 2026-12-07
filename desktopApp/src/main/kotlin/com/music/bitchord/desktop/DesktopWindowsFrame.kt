@@ -11,7 +11,7 @@ import kotlinx.coroutines.delay
  */
 internal object DesktopWindowsFrame {
 
-    private val available: Boolean by lazy {
+    internal val available: Boolean by lazy {
         DesktopPlatform.isWindows &&
             runCatching { DesktopAnalysisRuntime.loadNative(LIBRARY) }
                 .onFailure { DesktopTrackLog.log("native Windows frame unavailable: ${it.message}") }
