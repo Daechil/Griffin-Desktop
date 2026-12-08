@@ -90,23 +90,74 @@ internal object DesktopUpdateChecker {
         return null
     }
 
-    private class Parsed(val parts: List<Int>, val preRelease: Boolean)
+    private data class Parsed(
+        val core: List<Long>,
+        val preRelease: List<String>,
+    )
 
-    private fun parse(raw: String): Parsed {
-        val dash = raw.indexOf('-')
-        val base = if (dash >= 0) raw.substring(0, dash) else raw
-        return Parsed(base.split('.').map { it.toIntOrNull() ?: 0 }, dash >= 0)
+    private fun parse(raw: String): Parsed? {
+        val normalized = raw.trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .substringBefore('+')
+        if (normalized.isEmpty()) return null
+        val dash = normalized.indexOf('-')
+        val base = if (dash >= 0) normalized.substring(0, dash) else normalized
+        val coreSegments = base.split('.')
+        if (coreSegments.isEmpty()) return null
+        val core = coreSegments.map { segment ->
+            if (segment.isEmpty() || !segment.all(Char::isDigit)) return null
+            segment.toLongOrNull() ?: return null
+        }
+        val preRelease = if (dash >= 0) {
+            val suffix = normalized.substring(dash + 1)
+            if (suffix.isEmpty()) return null
+            val identifiers = suffix.split('.')
+            if (identifiers.any { it.isEmpty() }) return null
+            identifiers
+        } else {
+            emptyList()
+        }
+        return Parsed(core, preRelease)
     }
 
-    /** Numeric comparison, with a `-betaN` build counted as older than the plain release it leads up to. */
+    private fun comparePreRelease(a: List<String>, b: List<String>): Int {
+        if (a.isEmpty() && b.isEmpty()) return 0
+        // Stable release (no pre-release identifiers) always beats a pre-release of the same core.
+        if (a.isEmpty()) return 1
+        if (b.isEmpty()) return -1
+        for (i in 0 until minOf(a.size, b.size)) {
+            val left = a[i]
+            val right = b[i]
+            if (left == right) continue
+            val leftNum = left.takeIf { it.all(Char::isDigit) }?.toBigIntegerOrNull()
+            val rightNum = right.takeIf { it.all(Char::isDigit) }?.toBigIntegerOrNull()
+            val cmp = when {
+                leftNum != null && rightNum != null -> leftNum.compareTo(rightNum)
+                // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence than non-numeric.
+                leftNum != null -> -1
+                rightNum != null -> 1
+                else -> left.compareTo(right)
+            }
+            if (cmp != 0) return cmp
+        }
+        // SemVer 2.0.0 §11.4.4: a larger set of pre-release fields has higher precedence.
+        return a.size.compareTo(b.size)
+    }
+
+    /**
+     * SemVer comparison: compares numeric core segments first, then optional `-pre.release`
+     * identifiers (numeric segments numerically, non-numeric lexically, stable > pre-release).
+     * Returns `false` if either version string is malformed.
+     */
     internal fun isNewer(latest: String, current: String): Boolean {
-        val l = parse(latest)
-        val c = parse(current)
-        for (i in 0 until maxOf(l.parts.size, c.parts.size)) {
-            val a = l.parts.getOrElse(i) { 0 }
-            val b = c.parts.getOrElse(i) { 0 }
+        val l = parse(latest) ?: return false
+        val c = parse(current) ?: return false
+        for (i in 0 until maxOf(l.core.size, c.core.size)) {
+            val a = l.core.getOrElse(i) { 0L }
+            val b = c.core.getOrElse(i) { 0L }
             if (a != b) return a > b
         }
-        return c.preRelease && !l.preRelease
+        return comparePreRelease(l.preRelease, c.preRelease) > 0
     }
 }

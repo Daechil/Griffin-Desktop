@@ -1,0 +1,200 @@
+name: Windows release (desktop)
+
+# KO: explicit SemVer release workflow for Griffin Desktop on Windows.
+# Triggered ONLY manually via workflow_dispatch (never on push).
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel (beta = prerelease, stable = latest release)'
+        required: true
+        type: choice
+        default: beta
+        options:
+          - beta
+          - stable
+      tag:
+        description: 'Optional tag override (blank = newest ## vX.Y.Z heading from KO_CHANGELOG.md)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Windows · release (${{ inputs.channel }})
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate release tag
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          if [ -z "$TAG" ]; then
+            TAG=$(awk '{ sub(/\r$/, "") } /^## v[0-9]/ { print $2; exit }' KO_CHANGELOG.md)
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not determine release tag from inputs.tag or KO_CHANGELOG.md."
+            exit 1
+          fi
+
+          if [ "$INPUT_CHANNEL" = "beta" ]; then
+            PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$'
+          elif [ "$INPUT_CHANNEL" = "stable" ]; then
+            PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          else
+            echo "::error::Unsupported channel '$INPUT_CHANNEL' (expected beta or stable)."
+            exit 1
+          fi
+
+          if ! printf '%s\n' "$TAG" | grep -Eq "$PATTERN"; then
+            echo "::error::Tag '$TAG' does not match the $INPUT_CHANNEL pattern ($PATTERN)."
+            exit 1
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists on $GITHUB_REPOSITORY."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "Preparing $INPUT_CHANNEL release $TAG (version $VERSION)"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: WiX Toolset 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip"
+          Invoke-WebRequest -Uri $url -OutFile wix.zip
+          Expand-Archive wix.zip -DestinationPath "$env:RUNNER_TEMP\wix"
+          "$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify native toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($tool in @('cmake', 'ninja', 'g++')) {
+            & $tool --version
+            if ($LASTEXITCODE -ne 0) { throw "$tool failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Build msi, exe and the app image
+        env:
+          LISTEN_TOGETHER_SERVER: https://griffin-music.party
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+        run: |
+          .\gradlew.bat :desktopApp:packageMsi :desktopApp:packageExe :desktopApp:createDistributable "-Pbitchord.version=${{ steps.version.outputs.version }}" "-Pbitchord.desktopBuild=${{ github.run_number }}"
+
+      - name: Verify native DLLs and ONNX models in app jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          jars=(desktopApp/build/compose/binaries/main/app/Griffin/app/desktopApp*.jar)
+          if [ "${#jars[@]}" -eq 0 ]; then
+            echo "::error::Could not find desktopApp*.jar in distributable output."
+            exit 1
+          fi
+          jar="${jars[0]}"
+          entries="$RUNNER_TEMP/desktopApp-jar-entries.txt"
+          jar tf "$jar" > "$entries"
+          grep -q 'native/bitchord_analysis.dll' "$entries"
+          grep -q 'native/bitchord_smtc.dll' "$entries"
+          grep -q 'native/bitchord_window.dll' "$entries"
+          grep -q 'models/.*\.onnx' "$entries"
+
+      - name: Run unit tests
+        run: |
+          .\gradlew.bat :shared:jvmTest :desktopUi:jvmTest :desktopApp:test "-Pbitchord.version=${{ steps.version.outputs.version }}"
+
+      - name: Collect release assets
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:VERSION
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msi = @(Get-ChildItem desktopApp/build/compose/binaries/main/msi/*.msi)
+          if ($msi.Count -ne 1) { throw "Expected 1 MSI installer, found $($msi.Count)" }
+          $exe = @(Get-ChildItem desktopApp/build/compose/binaries/main/exe/*.exe)
+          if ($exe.Count -ne 1) { throw "Expected 1 EXE installer, found $($exe.Count)" }
+          Copy-Item $msi[0].FullName "dist/Griffin-$v-windows-x64.msi"
+          Copy-Item $exe[0].FullName "dist/Griffin-$v-windows-x64-setup.exe"
+          # From inside app/, so the zip opens to a Griffin/ root folder rather than the full build path.
+          $zip = Join-Path $PWD "dist/Griffin-$v-windows-x64-portable.zip"
+          Push-Location desktopApp/build/compose/binaries/main/app
+          7z a -tzip -mx=5 $zip Griffin | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed: $LASTEXITCODE" }
+          Pop-Location
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Extract changelog notes and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CHANNEL: ${{ steps.version.outputs.channel }}
+        run: |
+          set -euo pipefail
+          awk -v tag="$TAG" '
+            { sub(/\r$/, "") }
+            /^##[[:space:]]+/ {
+              if (capture) exit
+              if ($2 == tag) {
+                capture = 1
+                next
+              }
+            }
+            capture { print }
+          ' KO_CHANGELOG.md > notes.md
+
+          if [ ! -s notes.md ] || ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::KO_CHANGELOG.md has no entry for $TAG; using fallback release notes."
+            cat <<EOF > notes.md
+          Griffin Desktop $TAG
+
+          - 버전: $VERSION (빌드 $GITHUB_RUN_NUMBER)
+          - 채널: $CHANNEL
+          - 커밋: ${GITHUB_SHA:0:7}
+          EOF
+          fi
+
+          RELEASE_FLAGS=()
+          if [ "$CHANNEL" = "beta" ]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Griffin Desktop $TAG" \
+            --notes-file notes.md \
+            "${RELEASE_FLAGS[@]}"

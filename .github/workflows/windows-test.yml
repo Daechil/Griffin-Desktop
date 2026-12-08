@@ -41,8 +41,11 @@ jobs:
           Expand-Archive wix.zip -DestinationPath "$env:RUNNER_TEMP\wix"
           "$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: CMake version
-        run: cmake --version
+      - name: Native toolchain versions
+        run: |
+          cmake --version
+          ninja --version
+          g++ --version
 
       - name: Work out the version
         id: version
@@ -59,7 +62,7 @@ jobs:
         run: |
           .\gradlew.bat :desktopApp:packageMsi :desktopApp:packageExe :desktopApp:createDistributable "-Pbitchord.version=${{ steps.version.outputs.value }}" "-Pbitchord.desktopBuild=${{ github.run_number }}"
 
-      - name: The analyser, models and media controls are in the jar
+      - name: The analyser, models, media controls and window bridge are in the jar
         shell: bash
         run: |
           jar=$(ls desktopApp/build/compose/binaries/main/app/Griffin/app/desktopApp*.jar)
@@ -67,6 +70,7 @@ jobs:
           jar tf "$jar" | grep -q 'models/.*\.onnx'
           # WinRT, so only MSVC can build it and only this job ever does.
           jar tf "$jar" | grep -q 'native/bitchord_smtc.dll'
+          jar tf "$jar" | grep -q 'native/bitchord_window.dll'
 
       - name: Collect
         shell: pwsh
