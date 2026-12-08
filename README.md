@@ -6,62 +6,68 @@
 
 # Griffin Desktop
 
-### Griffin의 Windows 앱 — Claude AI 가사 번역, Tidal·Qobuz 무손실
+### Griffin의 Windows 데스크톱 앱 — Claude AI 가사 번역 · Tidal·Qobuz 무손실 · 함께 듣기
 
 <br/>
 
-[![Griffin](https://img.shields.io/badge/phone-Griffin-fa233b?style=for-the-badge&labelColor=0d1117)](https://github.com/Daechil/Griffin)
+[![Beta](https://img.shields.io/github/v/release/Daechil/Griffin-Desktop?include_prereleases&filter=*-beta*&style=for-the-badge&labelColor=0d1117&label=beta&color=orange)](https://github.com/Daechil/Griffin-Desktop/releases)
+[![Griffin](https://img.shields.io/badge/Android-Griffin-fa233b?style=for-the-badge&labelColor=0d1117)](https://github.com/Daechil/Griffin)
 [![Based on](https://img.shields.io/badge/based%20on-BitChord%201.10.1-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
 [![License](https://img.shields.io/badge/license-GPLv3-blue?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
 </div>
 
 > [!IMPORTANT]
-> 휴대폰 앱 [**Griffin**](https://github.com/Daechil/Griffin)의 데스크톱판이에요. Griffin은 [BitChord](https://github.com/kushagrasinghx/BitChord) 1.10.1을 바탕으로 만든 **비공식 한국어 포크**예요.
+> 안드로이드 앱 [**Griffin**](https://github.com/Daechil/Griffin)의 Windows 데스크톱판이에요. [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1**을 바탕으로 만든 **비공식 한국어 포크**예요.
 > 원작자와는 관련이 없고, YouTube·Google·Anthropic·Tidal·Qobuz와도 관련이 없어요.
-> **아직 시험 단계라 정식 릴리스는 없어요.**
+> 현재 **2.0 베타 릴리스**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases)에 올라와 있어요.
 
 ---
 
-## 기능
+## 주요 기능
 
 | | |
 |---|---|
-| 플레이어 | 휴대폰 Griffin과 같은 플레이어와 가사 화면을 넓은 창에 맞춰 보여줘요. |
-| 가사 번역 | Claude(내 API 키) 또는 Google 번역으로 번역해요. 번역 버튼을 길게 누르면 다시 번역하고, 곡 해설도 볼 수 있어요. |
-| 발음 | 무료 한글 발음, Claude 발음, 로마자 중에서 골라요. 일본어 곡은 ふ 버튼으로 후리가나(히라가나·한글)를 달아요. |
-| 무손실 | Tidal·Qobuz FLAC. 인증은 기본 브라우저에서 Cloudflare 확인을 직접 마치면 돼요. |
-| 같이 듣기 | 휴대폰 Griffin과 같은 방(griffin-music.party)에서 같이 들어요. |
-| 소스 | YouTube Music 로그인, Tidal · Qobuz (무손실), 애드온 서버 |
+| **플레이어 & Windows 창** | 넓은 창에 맞춘 플레이어·2열 설정·Pretendard 글꼴, Windows 기본 창 프레임(Mica/Acrylic), SMTC 미디어 제어와 WASAPI 오디오 브리지를 지원해요. |
+| **브라우저 로그인** | 내장 창 대신 PC에 설치된 Chrome·Edge·Brave·Vivaldi로 YouTube Music에 로그인하고(패스키/Windows Hello 가능), 클립보드(cURL·fetch·Cookie) 붙여넣기로도 바로 로그인할 수 있어요. |
+| **Claude 가사 번역 & 해석** | Claude(내 API 키) 또는 Google 번역으로 번역해요. 번역 버튼을 길게 누르면 다시 번역하고, 곡 해설도 볼 수 있어요. |
+| **발음 & 후리가나** | 무료 한글 발음, Claude 발음, 로마자 중에서 골라요. 일본어 곡은 `ふ` 버튼으로 후리가나(히라가나·한글)를 달아요. |
+| **무손실 재생** | Tidal·Qobuz FLAC 재생을 지원해요. 기본 브라우저에서 Cloudflare 확인을 마친 뒤 인증 정보는 Windows DPAPI로 안전하게 암호화해 저장해요. |
+| **함께 듣기** | 휴대폰 Griffin과 같은 서울 서버(`griffin-music.party`)에서 실시간으로 같이 들을 수 있어요. |
+| **자동 업데이트** | 새 버전이 나오면 백그라운드에서 `.msi` 설치 파일을 받아 **SHA-256 검증** 후 자동으로 설치·재실행해요. **베타 버전 받기** 채널도 설정에서 바로 켜고 끌 수 있어요. |
 
-## 설치 (시험 빌드)
+---
 
-아직 정식 릴리스가 없어요.
+## 설치 (Windows x64)
 
-1. [Actions › Windows test build](../../actions/workflows/windows-test.yml)에서 가장 최근의 성공한 실행을 열어요.
-2. `griffin-windows-test` 아티팩트를 받아요. GitHub 로그인이 필요하고, 14일 동안 보관돼요.
-3. 압축을 풀고 `…-windows-x64-setup.exe`(설치판)나 `…-portable.zip`(설치 없이 실행)을 써요.
+1. [**GitHub Releases**](https://github.com/Daechil/Griffin-Desktop/releases)에서 최신 버전 파일을 받아요.
+   - `Griffin-<버전>-windows-x64.msi` 또는 `Griffin-<버전>-windows-x64-setup.exe` (**설치판** — 권장: 바탕화면/시작 메뉴 등록 및 자동 업데이트 지원)
+   - `Griffin-<버전>-windows-x64-portable.zip` (**무설치판** — 압축을 풀고 `Griffin.exe` 실행)
+2. 코드 서명이 없어서 Windows SmartScreen이 '알 수 없는 게시자' 경고를 띄울 수 있어요. **추가 정보 › 실행**을 누르면 정상 설치돼요.
+3. `v2.0.0-beta.4` 이상 설치판을 쓰면 **설정 › 일반 › 업데이트**에서 다음 베타/정식 버전을 자동으로 내려받고 적용할 수 있어요.
 
-코드 서명이 없어서 Windows SmartScreen이 '알 수 없는 게시자' 경고를 띄울 수 있어요. **추가 정보 › 실행**을 누르면 돼요.
+---
 
 ## Claude 설정과 요금
 
 - **설정 › 가사 › Claude AI**에 [platform.claude.com](https://platform.claude.com)에서 만든 API 키를 넣어요.
-- 키는 이 PC에만 저장되고(Windows에서는 암호화돼요) Anthropic으로만 전송돼요.
-- 쓴 만큼 그 계정에 요금이 나가요. 데스크톱에는 아직 월 한도가 없어요.
-- 키가 없으면 Google 번역을 써요.
+- 키는 이 PC에만 저장되고(Windows에서는 **DPAPI**로 암호화돼요) Anthropic API로만 전송돼요.
+- 사용한 만큼 본인 계정에 요금이 청구되며, **월 사용 한도와 실시간 사용량 추적**(웹 검색·프롬프트 캐시 포함)을 설정에서 바로 관리할 수 있어요.
+- 키가 없으면 무료 Google 번역을 써요.
+
+---
 
 ## 직접 빌드하기
 
-JDK 21이 필요해요.
+JDK 21이 필요해요 *(Windows 네이티브 DLL(`smtc`/`window`/`analysis`)까지 빌드하려면 `cmake`, `ninja`, MinGW `g++`가 필요해요)*.
 
 ```sh
-./gradlew :desktopApp:run                 # 바로 실행
-./gradlew :desktopApp:packageExe          # Windows 설치 파일 (Windows에서)
-./gradlew :shared:jvmTest :desktopUi:jvmTest :desktopApp:test   # 테스트
+./gradlew :desktopApp:run                                         # 바로 실행
+./gradlew :desktopApp:packageExe                                  # Windows 설치 파일 (Windows에서)
+./gradlew :shared:jvmTest :desktopUi:jvmTest :desktopApp:test     # 단위 테스트
 ```
 
-이 저장소에는 Griffin 전체 코드와 기록이 같이 들어 있어요. 공용 코드(`shared`)를 Griffin에서 그대로 합쳐 오기 위해서예요. 여기서는 데스크톱(`desktopApp`, `desktopUi`)만 빌드해요.
+이 저장소에는 공용 코드(`shared`)와 데스크톱 UI/앱(`desktopUi`, `desktopApp`)이 함께 들어 있어요. Android 앱은 [Daechil/Griffin](https://github.com/Daechil/Griffin)에서 빌드해요.
 
 ## 라이선스
 
