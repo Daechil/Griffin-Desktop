@@ -27,6 +27,9 @@ import java.awt.Dimension
 import java.awt.Rectangle
 import java.awt.Toolkit
 import kotlin.math.roundToInt
+import org.jetbrains.compose.resources.ExperimentalResourceApi
+import org.jetbrains.compose.resources.LocalResourceReader
+import org.jetbrains.compose.resources.ResourceReader
 import org.jetbrains.compose.resources.painterResource
 
 fun main() {
@@ -51,6 +54,8 @@ fun main() {
         DesktopSpotifyToken.accessToken()?.let { SpotifyLibrary.Tokens(it, DesktopSpotifyToken.clientToken()) }
     }
     // Desktop follows its own language picker (zh-Hant / zh-Hans preserved).
+    // Sync JVM default locale before Window composes so Compose Multiplatform resources start in the chosen language.
+    DesktopStrings.applyJvmLocale()
     com.music.bitchord.data.innertube.Innertube.appLanguage = { DesktopStrings.resolvedTag() }
     // YouTube playback is the phone's StreamResolver over InnerTubeX, with BotGuard PoTokens
     // minted in JavaFX's WebView where the phone uses Android's.
@@ -73,6 +78,7 @@ fun main() {
     desktopMain()
 }
 
+@OptIn(ExperimentalResourceApi::class)
 private fun desktopMain() = application {
     // Closing puts the window away rather than ending the process, while there is a tray icon to
     // bring it back from — see [DesktopWindowVisibility].
@@ -191,9 +197,21 @@ private fun desktopMain() = application {
                 close = { if (DesktopWindowVisibility.onCloseRequest()) exitApplication() },
             )
         }
+        // Compose Multiplatform 1.10.3 marks LocalComposeEnvironment, ComposeEnvironment, and
+        // ResourceEnvironment's constructor internal, so they cannot be overridden directly.
+        // DefaultComposeEnvironment reads Locale.current -> Locale.getDefault() (updated by
+        // DesktopStrings.applyJvmLocale()), and providing a fresh delegating LocalResourceReader
+        // keyed on appLanguage triggers subtree recomposition so desktopUi stringResource(...)
+        // calls reload in the new language without recreating BitChordDesktopApp() or audio state.
+        val appLanguage by DesktopStrings.language.collectAsState()
+        val baseResourceReader = LocalResourceReader.current
+        val reactiveResourceReader = remember(appLanguage, baseResourceReader) {
+            object : ResourceReader by baseResourceReader {}
+        }
         CompositionLocalProvider(
             LocalDesktopWindowActions provides actions,
             LocalDesktopWindowScope provides this,
+            LocalResourceReader provides reactiveResourceReader,
         ) {
             Box(Modifier.fillMaxSize()) {
                 BitChordDesktopApp()

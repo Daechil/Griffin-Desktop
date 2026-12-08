@@ -43,6 +43,10 @@ object DesktopStrings {
     // language failed to load and every launch came up in English.
     private val UNICODE_ESCAPE = Regex("""\\u([0-9a-fA-F]{4})""")
 
+    // KO: captured before `init` mutates Locale.getDefault() so switching back to "System default"
+    // ("") restores the real OS locale instead of sticking on the last chosen app language.
+    private val systemDefaultLocale: Locale = Locale.getDefault()
+
     private val english: Map<String, String> by lazy { catalogue("en") }
 
     @Volatile
@@ -54,12 +58,14 @@ object DesktopStrings {
     val language: StateFlow<String> = _language
 
     init {
+        applyJvmLocale()
         current = catalogue(resolvedTag())
     }
 
     /** Which catalogue is actually in use, after the system default is resolved. */
-    fun resolvedTag(): String {
-        val chosen = _language.value
+    fun resolvedTag(): String = resolvedTagFor(_language.value)
+
+    private fun resolvedTagFor(chosen: String): String {
         // Migrate legacy single "zh" (Simplified) to explicit script tag.
         if (chosen.isNotBlank()) {
             if (chosen == "zh") return "zh-Hans"
@@ -67,9 +73,22 @@ object DesktopStrings {
             return com.music.bitchord.data.LocaleTags.normalizeAppTag(chosen)
         }
         val system = com.music.bitchord.data.LocaleTags.normalizeAppTag(
-            Locale.getDefault().toLanguageTag(),
+            systemDefaultLocale.toLanguageTag(),
         )
         return if (available.any { it.tag.equals(system, ignoreCase = true) }) system else "en"
+    }
+
+    /** Maps an app language tag (or blank for system default) to a JVM [Locale]. */
+    internal fun localeForTag(tag: String): Locale = when {
+        tag.isBlank() -> systemDefaultLocale
+        tag.equals("zh-Hans", ignoreCase = true) -> Locale.SIMPLIFIED_CHINESE
+        tag.equals("zh-Hant", ignoreCase = true) -> Locale.TRADITIONAL_CHINESE
+        else -> Locale.forLanguageTag(tag)
+    }
+
+    /** Syncs [Locale.getDefault] to match the chosen app language so Compose resources follow it. */
+    internal fun applyJvmLocale(tag: String = _language.value) {
+        Locale.setDefault(localeForTag(if (tag.isBlank()) "" else resolvedTagFor(tag)))
     }
 
     /**
@@ -94,8 +113,9 @@ object DesktopStrings {
 
     fun setLanguage(tag: String) {
         DesktopPersistence().saveString(KEY_LANGUAGE, tag)
+        applyJvmLocale(tag)
+        current = catalogue(resolvedTagFor(tag))
         _language.value = tag
-        current = catalogue(resolvedTag())
     }
 
     /** The label shown for the stored choice. */

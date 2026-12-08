@@ -1,5 +1,6 @@
 package com.music.bitchord.desktop
 
+import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -187,6 +188,68 @@ class DesktopStringsTest {
         listOf("/strings/ko.xml", "/strings/desktop-ko.xml").forEach { resource ->
             val text = DesktopStrings::class.java.getResourceAsStream(resource)!!.use { it.readBytes().decodeToString() }
             assertFalse(formal.containsMatchIn(text), "$resource has 합니다체: ${formal.find(text)?.value}")
+        }
+    }
+
+    @Test
+    fun `setLanguage updates JVM default locale to Korean`() {
+        val beforeLanguage = DesktopStrings.language.value
+        val beforeLocale = Locale.getDefault()
+        try {
+            DesktopStrings.setLanguage("ko")
+            assertEquals("ko", Locale.getDefault().language)
+        } finally {
+            DesktopStrings.setLanguage(beforeLanguage)
+            Locale.setDefault(beforeLocale)
+        }
+    }
+
+    @Test
+    fun `setLanguage maps zh-Hant and zh-Hans to Traditional and Simplified Chinese locales`() {
+        val beforeLanguage = DesktopStrings.language.value
+        val beforeLocale = Locale.getDefault()
+        try {
+            DesktopStrings.setLanguage("zh-Hant")
+            assertEquals(Locale.TRADITIONAL_CHINESE, Locale.getDefault())
+            assertEquals("zh", Locale.getDefault().language)
+            assertEquals("TW", Locale.getDefault().country)
+            assertEquals(Locale.TRADITIONAL_CHINESE, DesktopStrings.localeForTag("zh-Hant"))
+
+            DesktopStrings.setLanguage("zh-Hans")
+            assertEquals(Locale.SIMPLIFIED_CHINESE, Locale.getDefault())
+            assertEquals("zh", Locale.getDefault().language)
+            assertEquals("CN", Locale.getDefault().country)
+            assertEquals(Locale.SIMPLIFIED_CHINESE, DesktopStrings.localeForTag("zh-Hans"))
+        } finally {
+            DesktopStrings.setLanguage(beforeLanguage)
+            Locale.setDefault(beforeLocale)
+        }
+    }
+
+    @Test
+    fun `setLanguage blank restores system default locale`() {
+        val beforeLanguage = DesktopStrings.language.value
+        val beforeLocale = Locale.getDefault()
+        val expectedSystemLocale = DesktopStrings.localeForTag("")
+        try {
+            DesktopStrings.setLanguage("ko")
+            assertEquals("ko", Locale.getDefault().language)
+            assertEquals("ko", DesktopStrings.resolvedTag())
+
+            DesktopStrings.setLanguage("")
+            assertEquals(expectedSystemLocale, Locale.getDefault())
+            val normalizedSystem = com.music.bitchord.data.LocaleTags.normalizeAppTag(
+                expectedSystemLocale.toLanguageTag(),
+            )
+            val expectedTag = if (DesktopStrings.available.any { it.tag.equals(normalizedSystem, ignoreCase = true) }) {
+                normalizedSystem
+            } else {
+                "en"
+            }
+            assertEquals(expectedTag, DesktopStrings.resolvedTag())
+        } finally {
+            DesktopStrings.setLanguage(beforeLanguage)
+            Locale.setDefault(beforeLocale)
         }
     }
 }
