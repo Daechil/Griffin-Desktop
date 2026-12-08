@@ -41,7 +41,6 @@ keystore.properties
 .debug/
 
 # AI agent configuration
-AGENTS.md
 /output/
 
 # Built packages — release APKs/bundles are handed out, never committed
