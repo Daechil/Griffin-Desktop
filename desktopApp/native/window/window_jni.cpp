@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
@@ -24,14 +25,22 @@
 
 namespace {
 
-HWND g_window = nullptr;
-WNDPROC g_original_proc = nullptr;
+std::atomic<HWND> g_window{nullptr};
+std::atomic<WNDPROC> g_original_proc{nullptr};
+
+// Protects fullscreen state fields shared between Java threads and the Win32 window thread.
+// Never held across Win32 calls (SetWindowPos, SetWindowLongPtrW, etc.) that dispatch to frame_proc.
+std::mutex g_fullscreen_mutex;
+// Serializes concurrent set_fullscreen() calls from Java; never acquired by frame_proc.
+std::mutex g_fullscreen_op_mutex;
+// Serializes install_frame() calls from Java; never acquired by frame_proc.
+std::mutex g_install_mutex;
 
 // The style and rectangle the window had before it went borderless fullscreen, kept so exiting can
 // put the caption window back exactly where it was.
 LONG_PTR g_fullscreen_style = 0;
 RECT g_fullscreen_rect{};
-bool g_fullscreen_active = false;
+std::atomic<bool> g_fullscreen_active{false};
 // The oversized monitor rectangle fullscreen is pinned to; WM_WINDOWPOSCHANGING forces every move
 // and resize back to it so nothing — AWT, the shell, the taskbar raising itself — can uncover it.
 RECT g_fullscreen_target{};
@@ -59,12 +68,26 @@ BOOL CALLBACK find_own_window(HWND window, LPARAM param) {
     return FALSE;
 }
 
+bool copy_jstring(JNIEnv* env, jstring value, std::wstring& out) {
+    if (value == nullptr) return false;
+    const jchar* chars = env->GetStringChars(value, nullptr);
+    if (chars == nullptr) return false;
+    const jsize length = env->GetStringLength(value);
+    struct ReleaseGuard {
+        JNIEnv* env;
+        jstring str;
+        const jchar* chars;
+        ~ReleaseGuard() { env->ReleaseStringChars(str, chars); }
+    } release_guard{env, value, chars};
+    out.assign(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(length));
+    return true;
+}
+
 HWND find_window(JNIEnv* env, jstring title) {
-    if (g_window != nullptr && IsWindow(g_window)) return g_window;
-    const jchar* chars = env->GetStringChars(title, nullptr);
-    const jsize length = env->GetStringLength(title);
-    std::wstring wanted(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(length));
-    env->ReleaseStringChars(title, chars);
+    HWND existing = g_window.load();
+    if (existing != nullptr && IsWindow(existing)) return existing;
+    std::wstring wanted;
+    if (!copy_jstring(env, title, wanted)) return nullptr;
     FindContext context{wanted.c_str(), nullptr};
     EnumWindows(find_own_window, reinterpret_cast<LPARAM>(&context));
     return context.found;
@@ -95,21 +118,30 @@ LRESULT CALLBACK frame_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         return 0;
     }
 
-    if (message == WM_WINDOWPOSCHANGING && g_fullscreen_active && lparam != 0) {
+    if (message == WM_WINDOWPOSCHANGING && lparam != 0 && g_fullscreen_active.load()) {
         // While fullscreen, every attempted move or resize — AWT reasserting its own bounds, the
         // taskbar raising itself, a focus change — is rewritten to the pinned, oversized monitor
         // rectangle at the top of the z-order. This is what keeps the taskbar from peeking back.
-        auto* pos = reinterpret_cast<WINDOWPOS*>(lparam);
-        pos->hwndInsertAfter = HWND_TOPMOST;
-        pos->flags &= ~static_cast<UINT>(SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
-        pos->x = g_fullscreen_target.left;
-        pos->y = g_fullscreen_target.top;
-        pos->cx = g_fullscreen_target.right - g_fullscreen_target.left;
-        pos->cy = g_fullscreen_target.bottom - g_fullscreen_target.top;
-        return 0;
+        RECT target{};
+        bool active = false;
+        {
+            std::lock_guard<std::mutex> guard(g_fullscreen_mutex);
+            active = g_fullscreen_active.load();
+            target = g_fullscreen_target;
+        }
+        if (active) {
+            auto* pos = reinterpret_cast<WINDOWPOS*>(lparam);
+            pos->hwndInsertAfter = HWND_TOPMOST;
+            pos->flags &= ~static_cast<UINT>(SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+            pos->x = target.left;
+            pos->y = target.top;
+            pos->cx = target.right - target.left;
+            pos->cy = target.bottom - target.top;
+            return 0;
+        }
     }
 
-    if (message == WM_NCHITTEST && !IsZoomed(window) && !g_fullscreen_active) {
+    if (message == WM_NCHITTEST && !IsZoomed(window) && !g_fullscreen_active.load()) {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         RECT bounds{};
         GetWindowRect(window, &bounds);
@@ -151,10 +183,15 @@ LRESULT CALLBACK frame_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         return 0;
     }
 
-    WNDPROC original = g_original_proc;
+    WNDPROC original = g_original_proc.load();
     if (message == WM_NCDESTROY) {
-        g_window = nullptr;
-        g_original_proc = nullptr;
+        g_window.store(nullptr);
+        g_original_proc.store(nullptr);
+        std::lock_guard<std::mutex> guard(g_fullscreen_mutex);
+        g_fullscreen_active.store(false);
+        g_fullscreen_style = 0;
+        g_fullscreen_rect = RECT{};
+        g_fullscreen_target = RECT{};
     }
     return original != nullptr
         ? CallWindowProcW(original, window, message, wparam, lparam)
@@ -162,16 +199,31 @@ LRESULT CALLBACK frame_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
 }
 
 bool install_frame(HWND window) {
-    if (window == nullptr) return false;
-    if (window == g_window && g_original_proc != nullptr) return true;
+    if (window == nullptr || !IsWindow(window)) return false;
+    std::lock_guard<std::mutex> install_guard(g_install_mutex);
+    if (window == g_window.load() && g_original_proc.load() != nullptr) return true;
+
+    auto existing = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window, GWLP_WNDPROC));
+    if (existing == frame_proc) {
+        g_window.store(window);
+        return true;
+    }
+
+    // Publish the existing proc before subclassing so frame_proc never observes a null original proc.
+    g_original_proc.store(existing);
+    g_window.store(window);
 
     SetLastError(0);
     auto previous = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(frame_proc)));
-    if (previous == nullptr && GetLastError() != 0) return false;
-
-    g_window = window;
-    g_original_proc = previous;
+    if (previous == nullptr && GetLastError() != 0) {
+        g_original_proc.store(nullptr);
+        g_window.store(nullptr);
+        return false;
+    }
+    if (previous != nullptr && previous != frame_proc) {
+        g_original_proc.store(previous);
+    }
 
     LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
     style &= ~static_cast<LONG_PTR>(WS_POPUP);
@@ -229,7 +281,7 @@ bool set_backdrop(HWND window, int kind) {
 }
 
 bool send_system_command(UINT command) {
-    HWND window = g_window;
+    HWND window = g_window.load();
     return window != nullptr && IsWindow(window) &&
         PostMessageW(window, WM_SYSCOMMAND, command, 0) != 0;
 }
@@ -245,17 +297,19 @@ bool send_system_command(UINT command) {
  */
 bool set_fullscreen(HWND window, bool on) {
     if (window == nullptr || !IsWindow(window)) return false;
+    std::lock_guard<std::mutex> op_guard(g_fullscreen_op_mutex);
 
     if (on) {
-        if (g_fullscreen_active) return true;
+        if (g_fullscreen_active.load()) return true;
         MONITORINFO monitor{sizeof(MONITORINFO)};
         const HMONITOR handle = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
         if (handle == nullptr || GetMonitorInfoW(handle, &monitor) == FALSE) return false;
 
-        g_fullscreen_style = GetWindowLongPtrW(window, GWL_STYLE);
-        if (GetWindowRect(window, &g_fullscreen_rect) == FALSE) return false;
+        const LONG_PTR saved_style = GetWindowLongPtrW(window, GWL_STYLE);
+        RECT saved_rect{};
+        if (GetWindowRect(window, &saved_rect) == FALSE) return false;
         constexpr int OVERSHOOT = 8;
-        g_fullscreen_target = RECT{
+        const RECT target{
             monitor.rcMonitor.left - OVERSHOOT,
             monitor.rcMonitor.top - OVERSHOOT,
             monitor.rcMonitor.right + OVERSHOOT,
@@ -265,7 +319,13 @@ bool set_fullscreen(HWND window, bool on) {
         // Corners squared off and no extended frame: the material and the rounded-corner mask are
         // what left the see-through ring around the edges. The flag goes up first so the enabling
         // SetWindowPos below is itself clamped to the pinned rectangle.
-        g_fullscreen_active = true;
+        {
+            std::lock_guard<std::mutex> guard(g_fullscreen_mutex);
+            g_fullscreen_style = saved_style;
+            g_fullscreen_rect = saved_rect;
+            g_fullscreen_target = target;
+            g_fullscreen_active.store(true);
+        }
         const int square = 1;  // DWMWCP_DONOTROUND
         DwmSetWindowAttribute(
             window, static_cast<DWMWINDOWATTRIBUTE>(DWMWA_WINDOW_CORNER_PREFERENCE),
@@ -273,29 +333,36 @@ bool set_fullscreen(HWND window, bool on) {
         const MARGINS no_frame{0, 0, 0, 0};
         DwmExtendFrameIntoClientArea(window, &no_frame);
 
-        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | (g_fullscreen_style & WS_VISIBLE));
+        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | (saved_style & WS_VISIBLE));
         SetWindowPos(
             window, HWND_TOPMOST,
-            g_fullscreen_target.left, g_fullscreen_target.top,
-            g_fullscreen_target.right - g_fullscreen_target.left,
-            g_fullscreen_target.bottom - g_fullscreen_target.top,
+            target.left, target.top,
+            target.right - target.left,
+            target.bottom - target.top,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         return true;
     }
 
-    if (!g_fullscreen_active) return true;
-    g_fullscreen_active = false;
+    LONG_PTR restore_style = 0;
+    RECT restore_rect{};
+    {
+        std::lock_guard<std::mutex> guard(g_fullscreen_mutex);
+        if (!g_fullscreen_active.load()) return true;
+        restore_style = g_fullscreen_style;
+        restore_rect = g_fullscreen_rect;
+        g_fullscreen_active.store(false);
+    }
     const int rounded = 2;  // DWMWCP_ROUND
     DwmSetWindowAttribute(
         window, static_cast<DWMWINDOWATTRIBUTE>(DWMWA_WINDOW_CORNER_PREFERENCE),
         &rounded, sizeof(rounded));
 
-    SetWindowLongPtrW(window, GWL_STYLE, g_fullscreen_style);
+    SetWindowLongPtrW(window, GWL_STYLE, restore_style);
     SetWindowPos(
         window, HWND_NOTOPMOST,
-        g_fullscreen_rect.left, g_fullscreen_rect.top,
-        g_fullscreen_rect.right - g_fullscreen_rect.left,
-        g_fullscreen_rect.bottom - g_fullscreen_rect.top,
+        restore_rect.left, restore_rect.top,
+        restore_rect.right - restore_rect.left,
+        restore_rect.bottom - restore_rect.top,
         SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     // Hand the frame's own shadow margin and any material back; DesktopWindowBackdrop.apply()
     // re-asserts the chosen material over the top of this on the Kotlin side.
@@ -335,8 +402,13 @@ std::wstring g_audio_error;
 // Set from the notification thread; read by the playback thread on its next write.
 std::atomic<bool> g_audio_reroute{false};
 IMMDeviceEnumerator* g_audio_enumerator = nullptr;
+CO_MTA_USAGE_COOKIE g_mta_cookie = nullptr;
 bool g_audio_watching = false;
-JavaVM* g_vm = nullptr;
+
+std::atomic<JavaVM*> g_vm{nullptr};
+std::mutex g_jni_cache_mutex;
+jclass g_audio_class = nullptr;
+jmethodID g_on_devices_changed_method = nullptr;
 
 class ComScope {
 public:
@@ -359,21 +431,26 @@ void set_audio_error(const wchar_t* operation, HRESULT result) {
 
 /** Tells Kotlin the device list changed. Never enumerates here: the callback thread must not. */
 void notify_devices_changed() {
-    JavaVM* vm = g_vm;
+    JavaVM* vm = g_vm.load();
     if (vm == nullptr) return;
+    jclass audio_class = nullptr;
+    jmethodID method = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(g_jni_cache_mutex);
+        audio_class = g_audio_class;
+        method = g_on_devices_changed_method;
+    }
+    if (audio_class == nullptr || method == nullptr) return;
     JNIEnv* env = nullptr;
     bool attached = false;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
         if (vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), nullptr) != JNI_OK) return;
         attached = true;
     }
-    jclass type = env->FindClass("com/music/bitchord/desktop/DesktopWindowsAudio");
-    if (type != nullptr) {
-        jmethodID method = env->GetStaticMethodID(type, "onDevicesChanged", "()V");
-        if (method != nullptr) env->CallStaticVoidMethod(type, method);
-        env->DeleteLocalRef(type);
+    if (env != nullptr) {
+        env->CallStaticVoidMethod(audio_class, method);
+        if (env->ExceptionCheck()) env->ExceptionClear();
     }
-    if (env->ExceptionCheck()) env->ExceptionClear();
     if (attached) vm->DetachCurrentThread();
 }
 
@@ -420,8 +497,7 @@ EndpointWatcher g_audio_watcher;
  */
 IMMDeviceEnumerator* enumerator_locked() {
     if (g_audio_enumerator != nullptr) return g_audio_enumerator;
-    static CO_MTA_USAGE_COOKIE mta = nullptr;
-    if (mta == nullptr) CoIncrementMTAUsage(&mta);
+    if (g_mta_cookie == nullptr) CoIncrementMTAUsage(&g_mta_cookie);
     const HRESULT status = CoCreateInstance(
         __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
         __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&g_audio_enumerator));
@@ -643,10 +719,21 @@ void reroute_locked() {
     device->Release();
 }
 
+bool is_supported_audio_format(int sample_rate, int channels, int bytes_per_sample, bool floating) {
+    if (sample_rate <= 0 || channels <= 0 || channels > 32) return false;
+    if (floating) return bytes_per_sample == 4;
+    return bytes_per_sample == 2 || bytes_per_sample == 4;
+}
+
 int open_audio(const std::wstring& wanted, int sample_rate, int channels, int bytes_per_sample, bool floating) {
     std::lock_guard<std::mutex> guard(g_audio_mutex);
     release_audio_locked();
     g_audio_error.clear();
+
+    if (!is_supported_audio_format(sample_rate, channels, bytes_per_sample, floating)) {
+        g_audio_error = L"Unsupported audio sample format";
+        return 0;
+    }
 
     ComScope com;
     if (!com.ready()) {
@@ -680,10 +767,17 @@ int write_audio(const float* samples, int sample_count, float gain) {
     std::unique_lock<std::mutex> guard(g_audio_mutex);
     ComScope com;
     if (!com.ready() || g_audio_channels == 0) return 0;
+    if (!is_supported_audio_format(
+            g_audio_rate, static_cast<int>(g_audio_channels),
+            static_cast<int>(g_audio_bytes_per_sample), g_audio_float)) {
+        g_audio_error = L"Unsupported audio sample format";
+        return 0;
+    }
 
     const UINT32 total_frames = static_cast<UINT32>(sample_count) / g_audio_channels;
     UINT32 frame_at = 0;
     while (frame_at < total_frames) {
+        if (g_audio_channels == 0) break;
         if (g_audio_reroute || g_audio_client == nullptr) reroute_locked();
         if (g_audio_client == nullptr) {
             // Nowhere to play. Let the rest of the block pass in real time, counted as played, so
@@ -728,23 +822,27 @@ int write_audio(const float* samples, int sample_count, float gain) {
         }
         const size_t first = static_cast<size_t>(frame_at) * g_audio_channels;
         const size_t values = static_cast<size_t>(frames) * g_audio_channels;
-        if (g_audio_float) {
+        if (g_audio_float && g_audio_bytes_per_sample == 4) {
             auto* output = reinterpret_cast<float*>(target);
             for (size_t index = 0; index < values; ++index) {
                 output[index] = std::clamp(samples[first + index] * gain, -1.0f, 1.0f);
             }
-        } else if (g_audio_bytes_per_sample == 2) {
+        } else if (!g_audio_float && g_audio_bytes_per_sample == 2) {
             auto* output = reinterpret_cast<int16_t*>(target);
             for (size_t index = 0; index < values; ++index) {
                 const float value = std::clamp(samples[first + index] * gain, -1.0f, 1.0f);
                 output[index] = static_cast<int16_t>(value * 32767.0f);
             }
-        } else {
+        } else if (!g_audio_float && g_audio_bytes_per_sample == 4) {
             auto* output = reinterpret_cast<int32_t*>(target);
             for (size_t index = 0; index < values; ++index) {
                 const double value = std::clamp(static_cast<double>(samples[first + index] * gain), -1.0, 1.0);
                 output[index] = static_cast<int32_t>(value * 2147483647.0);
             }
+        } else {
+            g_audio_render->ReleaseBuffer(0, 0);
+            g_audio_error = L"Unsupported audio sample format";
+            break;
         }
         status = g_audio_render->ReleaseBuffer(frames, 0);
         if (FAILED(status)) {
@@ -780,12 +878,30 @@ jobjectArray list_devices(JNIEnv* env) {
         }
     }
     jclass string_type = env->FindClass("java/lang/String");
+    if (string_type == nullptr || env->ExceptionCheck()) {
+        if (string_type != nullptr) env->DeleteLocalRef(string_type);
+        return nullptr;
+    }
     jobjectArray result = env->NewObjectArray(static_cast<jsize>(values.size()), string_type, nullptr);
+    env->DeleteLocalRef(string_type);
+    if (result == nullptr || env->ExceptionCheck()) {
+        if (result != nullptr) env->DeleteLocalRef(result);
+        return nullptr;
+    }
     for (size_t index = 0; index < values.size(); ++index) {
         jstring value = env->NewString(
             reinterpret_cast<const jchar*>(values[index].c_str()), static_cast<jsize>(values[index].size()));
+        if (value == nullptr || env->ExceptionCheck()) {
+            if (value != nullptr) env->DeleteLocalRef(value);
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
         env->SetObjectArrayElement(result, static_cast<jsize>(index), value);
         env->DeleteLocalRef(value);
+        if (env->ExceptionCheck()) {
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
     }
     return result;
 }
@@ -793,6 +909,62 @@ jobjectArray list_devices(JNIEnv* env) {
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    g_vm.store(vm);
+    JNIEnv* env = nullptr;
+    if (vm != nullptr && vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env != nullptr) {
+        jclass local_class = env->FindClass("com/music/bitchord/desktop/DesktopWindowsAudio");
+        if (local_class != nullptr) {
+            jmethodID method = env->GetStaticMethodID(local_class, "onDevicesChanged", "()V");
+            if (method != nullptr) {
+                auto global_class = reinterpret_cast<jclass>(env->NewGlobalRef(local_class));
+                if (global_class != nullptr) {
+                    std::lock_guard<std::mutex> guard(g_jni_cache_mutex);
+                    g_audio_class = global_class;
+                    g_on_devices_changed_method = method;
+                }
+            }
+            env->DeleteLocalRef(local_class);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void*) {
+    {
+        std::lock_guard<std::mutex> guard(g_audio_mutex);
+        ComScope com;
+        if (g_audio_enumerator != nullptr) {
+            if (g_audio_watching) {
+                g_audio_enumerator->UnregisterEndpointNotificationCallback(&g_audio_watcher);
+                g_audio_watching = false;
+            }
+            g_audio_enumerator->Release();
+            g_audio_enumerator = nullptr;
+        }
+        release_audio_locked();
+        if (g_mta_cookie != nullptr) {
+            CoDecrementMTAUsage(g_mta_cookie);
+            g_mta_cookie = nullptr;
+        }
+    }
+    jclass cached_class = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(g_jni_cache_mutex);
+        cached_class = g_audio_class;
+        g_audio_class = nullptr;
+        g_on_devices_changed_method = nullptr;
+    }
+    g_vm.store(nullptr);
+    if (cached_class != nullptr && vm != nullptr) {
+        JNIEnv* env = nullptr;
+        if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env != nullptr) {
+            env->DeleteGlobalRef(cached_class);
+        }
+    }
+}
 
 JNIEXPORT jboolean JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeInstall(
@@ -807,12 +979,12 @@ Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeMinimize(JNIEnv*, jcla
 
 JNIEXPORT jboolean JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeSetBackdrop(JNIEnv*, jclass, jint kind) {
-    return set_backdrop(g_window, static_cast<int>(kind)) ? JNI_TRUE : JNI_FALSE;
+    return set_backdrop(g_window.load(), static_cast<int>(kind)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeStartDrag(JNIEnv*, jclass) {
-    HWND window = g_window;
+    HWND window = g_window.load();
     return window != nullptr && IsWindow(window) &&
         PostMessageW(window, WM_BITCHORD_DRAG, 0, 0) != 0
         ? JNI_TRUE : JNI_FALSE;
@@ -820,7 +992,7 @@ Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeStartDrag(JNIEnv*, jcl
 
 JNIEXPORT jboolean JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeToggleMaximize(JNIEnv*, jclass) {
-    HWND window = g_window;
+    HWND window = g_window.load();
     if (window == nullptr || !IsWindow(window)) return JNI_FALSE;
     return send_system_command(IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE)
         ? JNI_TRUE : JNI_FALSE;
@@ -828,7 +1000,7 @@ Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeToggleMaximize(JNIEnv*
 
 JNIEXPORT jboolean JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsFrame_nativeSetFullscreen(JNIEnv*, jclass, jboolean on) {
-    return set_fullscreen(g_window, on == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+    return set_fullscreen(g_window.load(), on == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
@@ -840,11 +1012,8 @@ Java_com_music_bitchord_desktop_DesktopWindowsAudio_nativeOpen(
     jint channels,
     jint bytes_per_sample,
     jboolean floating) {
-    if (g_vm == nullptr) env->GetJavaVM(&g_vm);
-    const jchar* chars = env->GetStringChars(device, nullptr);
-    const jsize length = env->GetStringLength(device);
-    std::wstring wanted(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(length));
-    env->ReleaseStringChars(device, chars);
+    std::wstring wanted;
+    if (!copy_jstring(env, device, wanted)) return 0;
     return static_cast<jint>(open_audio(
         wanted,
         static_cast<int>(sample_rate),
@@ -855,7 +1024,6 @@ Java_com_music_bitchord_desktop_DesktopWindowsAudio_nativeOpen(
 
 JNIEXPORT jobjectArray JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsAudio_nativeDevices(JNIEnv* env, jclass) {
-    if (g_vm == nullptr) env->GetJavaVM(&g_vm);
     return list_devices(env);
 }
 
@@ -915,14 +1083,18 @@ Java_com_music_bitchord_desktop_DesktopWindowsAudio_nativeFlush(JNIEnv*, jclass)
 
 JNIEXPORT void JNICALL
 Java_com_music_bitchord_desktop_DesktopWindowsAudio_nativeDrain(JNIEnv*, jclass) {
+    ComScope com;
+    if (!com.ready()) return;
+    constexpr auto kMaxDrainDuration = std::chrono::milliseconds(2000);
+    const auto deadline = std::chrono::steady_clock::now() + kMaxDrainDuration;
     while (true) {
         {
             std::lock_guard<std::mutex> guard(g_audio_mutex);
-            ComScope com;
-            if (g_audio_client == nullptr) return;
+            if (g_audio_client == nullptr || !g_audio_started || g_audio_reroute.load()) return;
             UINT32 padding = 0;
             if (FAILED(g_audio_client->GetCurrentPadding(&padding)) || padding == 0) return;
         }
+        if (std::chrono::steady_clock::now() >= deadline) return;
         Sleep(2);
     }
 }

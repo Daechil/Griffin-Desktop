@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal object DesktopWindowsMedia {
 
+    private val lifecycleLock = Any()
+
     private val started = AtomicBoolean(false)
 
     private val shutdownHookAdded = AtomicBoolean(false)
@@ -43,27 +45,43 @@ internal object DesktopWindowsMedia {
     }
 
     fun start(controller: Controller) {
-        // Held whether or not the library is there, so what a button does is
-        // decided in one place and can be checked without Windows.
-        this.controller = controller
-        if (!available || !started.compareAndSet(false, true)) return
-        if (!nativeStart()) {
-            started.set(false)
-            DesktopTrackLog.log("Windows media controls could not be created")
-            return
-        }
-        // Quitting from the tray is exitProcess, which never reaches the window's onDispose. The
-        // library's pump thread was then still running when the DLL unloaded, and destroying a
-        // joinable std::thread aborts the process — every quit ended in a native crash.
-        if (shutdownHookAdded.compareAndSet(false, true)) {
-            Runtime.getRuntime().addShutdownHook(Thread(::stop, "bitchord-smtc-stop"))
+        synchronized(lifecycleLock) {
+            // Held whether or not the library is there, so what a button does is
+            // decided in one place and can be checked without Windows.
+            this.controller = controller
+            if (!available || started.get()) return
+            val ok = runCatching { nativeStart() }.getOrElse {
+                DesktopTrackLog.log("Windows media controls failed to start: ${it.message}")
+                false
+            }
+            if (!ok) {
+                DesktopTrackLog.log("Windows media controls could not be created")
+                return
+            }
+            started.set(true)
+            // Quitting from the tray is exitProcess, which never reaches the window's onDispose. The
+            // library's pump thread was then still running when the DLL unloaded, and destroying a
+            // joinable std::thread aborts the process — every quit ended in a native crash.
+            if (shutdownHookAdded.compareAndSet(false, true)) {
+                runCatching {
+                    Runtime.getRuntime().addShutdownHook(Thread(::stop, "bitchord-smtc-stop"))
+                }.onFailure {
+                    // JVM shutdown is already in progress; tear down immediately so the pump thread stops.
+                    shutdownHookAdded.set(false)
+                    started.set(false)
+                    this.controller = null
+                    runCatching { nativeStop() }
+                }
+            }
         }
     }
 
     fun stop() {
-        if (!started.compareAndSet(true, false)) return
-        controller = null
-        runCatching { nativeStop() }
+        synchronized(lifecycleLock) {
+            controller = null
+            if (!started.compareAndSet(true, false)) return
+            runCatching { nativeStop() }
+        }
     }
 
     /** Publishes the current track. Called on every change the shell would show. */
