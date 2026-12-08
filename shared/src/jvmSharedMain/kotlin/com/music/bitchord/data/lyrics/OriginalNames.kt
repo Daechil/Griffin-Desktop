@@ -1,19 +1,38 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.Http
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.sources.TrackMatcher
 import java.io.File
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
 
 /**
  * A song's name in its own language, for when its Hangul name finds no lyrics.
@@ -30,6 +49,9 @@ import kotlinx.serialization.json.Json
  *
  * Both answers — including "there is no foreign original" — are kept on disk,
  * so a song pays for each of these once, not once per play.
+ *
+ * The lossless sources ask too, through [forCrossCatalogue]: their catalogues
+ * file a Korean song under its English name.
  */
 object OriginalNames {
 
@@ -45,16 +67,18 @@ object OriginalNames {
      */
     suspend fun fromYouTubeMusic(title: String, artist: String, durationMs: Long): Name? {
         val key = key(title, artist)
-        entry(key)?.takeIf { it.youtubeChecked }?.let { return it.youtube() }
-        val found = try {
-            searchYouTubeMusic(title, artist, durationMs)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return null
+        return once("yt\u0000$key") {
+            entry(key)?.takeIf { it.youtubeChecked }?.let { return@once it.youtube() }
+            val found = try {
+                searchYouTubeMusic(title, artist, durationMs)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@once null
+            }
+            update(key) { it.copy(youtubeChecked = true, youtubeTitle = found?.title, youtubeArtist = found?.artist) }
+            found
         }
-        update(key) { it.copy(youtubeChecked = true, youtubeTitle = found?.title, youtubeArtist = found?.artist) }
-        return found
     }
 
     /** Claude's answer for the original's name; null when it has none or isn't set up. */
@@ -64,6 +88,10 @@ object OriginalNames {
 
     suspend fun fromClaude(title: String, artist: String): Name? {
         val key = key(title, artist)
+        return once("ai\u0000$key") { askClaude(key, title, artist) }
+    }
+
+    private suspend fun askClaude(key: String, title: String, artist: String): Name? {
         // An answer kept from before Korean songs' English names were asked for: a found
         // original stands; a "none" is asked once more, under the wider question.
         entry(key)?.takeIf { it.aiChecked && (it.aiTitle != null || it.aiVersion >= AI_VERSION) }?.let { return it.ai() }
@@ -108,18 +136,20 @@ object OriginalNames {
      */
     suspend fun fromYouTubeMusicInEnglish(videoId: String, title: String, artist: String): Name? {
         val key = "v\u0000$videoId"
-        entry(key)?.takeIf { it.youtubeChecked }?.let { return it.youtube() }
-        val song = try {
-            InnertubeParser.parseWatchQueue(Innertube.next(videoId, language = "en"))
-                .firstOrNull { it.videoId == videoId }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return null
+        return once(key) {
+            entry(key)?.takeIf { it.youtubeChecked }?.let { return@once it.youtube() }
+            val song = try {
+                InnertubeParser.parseWatchQueue(Innertube.next(videoId, language = "en"))
+                    .firstOrNull { it.videoId == videoId }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@once null
+            }
+            val found = song?.let { englishName(it.title, it.artist, title, artist) }
+            update(key) { it.copy(youtubeChecked = true, youtubeTitle = found?.title, youtubeArtist = found?.artist) }
+            found
         }
-        val found = song?.let { englishName(it.title, it.artist, title, artist) }
-        update(key) { it.copy(youtubeChecked = true, youtubeTitle = found?.title, youtubeArtist = found?.artist) }
-        return found
     }
 
     /**
@@ -140,6 +170,225 @@ object OriginalNames {
     }
 
     private val ARTIST_JOINS = Regex("""\s*(,|&|\bx\b|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
+
+    // ---- Apple Music (US) ---------------------------------------------------------
+
+    /** How far an Apple Music row's length may stray and still be this recording. */
+    private const val APPLE_DRIFT_SECONDS = 5
+
+    private val appleClient by lazy {
+        Http.transportClient.newBuilder()
+            .callTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .build()
+    }
+
+    internal data class AppleCandidate(val title: String, val artist: String, val durationSec: Int?)
+
+    /**
+     * The song's names in Apple Music's US store, from the free iTunes search.
+     * A miss made without a runtime is asked again once there is one; a request
+     * that failed is not remembered.
+     */
+    suspend fun fromAppleMusicUs(title: String, artist: String, durationSec: Int?): Name? {
+        // Takes are part of the key: a live version's names must not answer for the studio one.
+        val key = "apple\u0000" + key(title, artist) + "\u0000" + takes(title, artist).joinToString(",")
+        val seconds = durationSec?.takeIf { it > 0 }
+        return once(key) {
+            val kept = entry(key)
+            if (kept?.appleTitle != null) return@once kept.apple()
+            if (kept != null && kept.appleChecked && (kept.appleHadDuration || seconds == null)) return@once null
+            val found = try {
+                searchAppleMusic(title, artist, seconds)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@once null
+            }
+            update(key) {
+                it.copy(
+                    appleChecked = true,
+                    appleHadDuration = seconds != null,
+                    appleTitle = found?.title,
+                    appleArtist = found?.artist,
+                )
+            }
+            found
+        }
+    }
+
+    private suspend fun searchAppleMusic(title: String, artist: String, durationSec: Int?): Name? {
+        val queryTitle = TrackMatcher.searchableTitle(title, artist)
+        if (queryTitle.isBlank()) return null
+        val queryArtist = TrackMatcher.primaryArtist(artist)
+            .split('(', ')', '[', ']', ' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val withArtist = appleSearch("$queryTitle $queryArtist".trim())
+        pickAppleMatch(withArtist, title, artist, durationSec, queriedWithArtist = true)?.let { return it }
+        // The title alone needs a runtime and a Latin artist name to check the answer against.
+        if (durationSec == null || !TrackMatcher.hasFilingLatin(TrackMatcher.normalize(artist))) return null
+        return pickAppleMatch(appleSearch(queryTitle), title, artist, durationSec, queriedWithArtist = false)
+    }
+
+    private suspend fun appleSearch(query: String): List<AppleCandidate> {
+        val url = "https://itunes.apple.com/search?term=${URLEncoder.encode(query, "UTF-8")}" +
+            "&country=US&entity=song&limit=5"
+        val body = appleClient.newCall(Request.Builder().url(url).build()).awaitBody()
+        return json.parseToJsonElement(body).jsonObject.getValue("results").jsonArray.map { row ->
+            val fields = row.jsonObject
+            AppleCandidate(
+                title = fields.text("trackName"),
+                artist = fields.text("artistName"),
+                durationSec = (fields["trackTimeMillis"] as? JsonPrimitive)?.longOrNull
+                    ?.let { (it / 1000.0).roundToInt() },
+            )
+        }
+    }
+
+    private fun JsonObject.text(name: String): String = (this[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+    /** Cancellable, so a lookup nobody is waiting for doesn't hold its caller for the timeout. */
+    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val body = response.use {
+                        if (!it.isSuccessful) throw IOException("iTunes HTTP ${it.code}")
+                        it.body.string()
+                    }
+                    if (continuation.isActive) continuation.resume(body)
+                } catch (e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+            }
+        })
+    }
+
+    /**
+     * Which of [candidates] is this recording: the same take, then the nearest
+     * runtime. A title-only search also has to name the artist, and without a
+     * runtime only an artist-qualified search is trusted.
+     */
+    internal fun pickAppleMatch(
+        candidates: List<AppleCandidate>,
+        title: String,
+        artist: String,
+        durationSec: Int?,
+        queriedWithArtist: Boolean,
+    ): Name? {
+        val wanted = takes(title, artist)
+        val wantedHangul = title.filter { hasHangul(it.toString()) }
+        val sameSong = candidates.filter { candidate ->
+            val hangul = candidate.title.filter { hasHangul(it.toString()) }
+            candidate.title.isNotBlank() && candidate.artist.isNotBlank() &&
+                takes(candidate.title, candidate.artist) == wanted &&
+                // A Latin title has nothing to be translated from, so it has to agree.
+                (hasHangul(title) || compact(candidate.title) == compact(title)) &&
+                // A Hangul name the row does print has to be the one asked for.
+                (hangul.isEmpty() || wantedHangul.isEmpty() || hangul in wantedHangul || wantedHangul in hangul)
+        }
+        val picked = if (durationSec != null && durationSec > 0) {
+            sameSong
+                .filter { queriedWithArtist || TrackMatcher.sharesArtist(artist, it.artist) }
+                .mapNotNull { row -> row.durationSec?.let { row to abs(it - durationSec) } }
+                .filter { it.second <= APPLE_DRIFT_SECONDS }
+                .minByOrNull { it.second }
+                ?.first
+        } else if (queriedWithArtist) {
+            val latin = sameSong.filter { row ->
+                englishName(row.title, row.artist, title, artist)?.let { !hasHangul(it.title) } == true
+            }
+            latin.firstOrNull { TrackMatcher.sharesArtist(artist, it.artist) }
+                // A romanised artist shares no letters: only the top row of a Hangul title is taken.
+                ?: candidates.firstOrNull()?.takeIf { hasHangul(title) && it in latin }
+        } else {
+            null
+        }
+        return picked
+            ?.let { englishName(it.title, it.artist, title, artist) }
+            ?.takeUnless { hasHangul(it.title) && hasHangul(it.artist) }
+    }
+
+    // ---- For other catalogues -----------------------------------------------------
+
+    /**
+     * Offers the song's other-language names to [onCandidate], cheapest source
+     * first, each looked up only once the one before it was turned down.
+     * Returns the name [onCandidate] accepted, or null.
+     */
+    suspend fun forCrossCatalogue(
+        videoId: String?,
+        title: String,
+        artist: String,
+        durationSec: Int?,
+        allowClaude: Boolean = true,
+        onCandidate: suspend (Name) -> Boolean,
+    ): Name? {
+        val stages = crossCatalogueStages(videoId, title, artist, durationSec, allowClaude)
+        return firstAccepted(stages, takes(title, artist), onCandidate)
+    }
+
+    /**
+     * The lookups [forCrossCatalogue] would make, in order. Search and Claude name the
+     * *original* release, which for a cover is another recording, so they need a runtime
+     * for the caller to check it against.
+     */
+    internal fun crossCatalogueStages(
+        videoId: String?,
+        title: String,
+        artist: String,
+        durationSec: Int?,
+        allowClaude: Boolean = true,
+    ): List<suspend () -> Name?> {
+        val hangul = worthTrying(title, artist)
+        val englishId = videoId?.takeIf { it.isNotBlank() && englishWorthTrying(it) }
+        val stages = mutableListOf<suspend () -> Name?>()
+        if (englishId != null) stages += suspend { fromYouTubeMusicInEnglish(englishId, title, artist) }
+        if (hangul) {
+            stages += suspend { fromAppleMusicUs(title, artist, durationSec) }
+        }
+        if (hangul && durationSec != null && durationSec > 0) {
+            stages += suspend { fromYouTubeMusic(title, artist, durationSec * 1000L) }
+            if (allowClaude && LyricsTranslation.claudeEnabled && LyricsTranslation.claudeKeyUsable) {
+                stages += suspend { fromClaude(title, artist) }
+            }
+        }
+        return stages
+    }
+
+    /** [forCrossCatalogue]'s walk: no repeats, and no name that turns the recording into another take. */
+    internal suspend fun firstAccepted(
+        stages: List<suspend () -> Name?>,
+        wantedTakes: Set<String>,
+        onCandidate: suspend (Name) -> Boolean,
+    ): Name? {
+        val tried = mutableSetOf<String>()
+        for (stage in stages) {
+            val name = try {
+                stage()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (takes(name.title, name.artist) != wantedTakes) continue
+            if (!tried.add(name.title.lowercase().trim() + "\u0000" + name.artist.lowercase().trim())) continue
+            if (onCandidate(name)) return name
+        }
+        return null
+    }
+
+    /** The title's take markers, Korean spellings read as the English ones. */
+    internal fun takes(title: String, artist: String): Set<String> =
+        TrackMatcher.parseTitle(title, artist).versions.mapTo(mutableSetOf()) { KOREAN_TAKES[it] ?: it }
+
+    private val KOREAN_TAKES = mapOf("커버" to "cover", "라이브" to "live", "리믹스" to "remix")
 
     // ---- YouTube Music ---------------------------------------------------------
 
@@ -191,9 +440,15 @@ object OriginalNames {
         val aiArtist: String? = null,
         /** KO: 2 once Claude was also asked for a Korean song's English name (see [fromClaude]). */
         val aiVersion: Int = 1,
+        val appleChecked: Boolean = false,
+        val appleTitle: String? = null,
+        val appleArtist: String? = null,
+        /** Whether the Apple Music check had a runtime to measure against. */
+        val appleHadDuration: Boolean = false,
     ) {
         fun youtube(): Name? = youtubeTitle?.let { Name(it, youtubeArtist.orEmpty()) }
         fun ai(): Name? = aiTitle?.let { Name(it, aiArtist.orEmpty()) }
+        fun apple(): Name? = appleTitle?.let { Name(it, appleArtist.orEmpty()) }
     }
 
     @Serializable
@@ -219,6 +474,13 @@ object OriginalNames {
         }
         return LinkedHashMap(read.orEmpty()).also { entries = it }
     }
+
+    // shortcut: one small Mutex per song asked about is kept for the process's life; drop them if that ever shows.
+    private val inFlight = ConcurrentHashMap<String, Mutex>()
+
+    /** Runs [block] one caller at a time per [key], so two sources asking together pay once. */
+    private suspend fun <T> once(key: String, block: suspend () -> T): T =
+        inFlight.getOrPut(key) { Mutex() }.withLock { block() }
 
     private suspend fun entry(key: String): Entry? = mutex.withLock { loaded()[key] }
 

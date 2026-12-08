@@ -3,6 +3,7 @@ package com.music.bitchord.data.sources
 import com.music.bitchord.data.model.Song
 import kotlin.test.Test
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TrackMatcherAccentsTest {
@@ -23,6 +24,42 @@ class TrackMatcherAccentsTest {
     @Test
     fun aDifferentTitleStillDoesNotMatch() {
         assertFalse(TrackMatcher.matches(song("Kuzu Kuzu", "Tarkan"), "Şımarık", "Tarkan"))
+    }
+
+    @Test
+    fun aBracketedAliasIsTheSameArtist() {
+        assertTrue(TrackMatcher.sharesArtist("아이유(IU)", "IU"))
+        assertTrue(TrackMatcher.sharesArtist("악뮤(AKMU)", "AKMU"))
+        assertTrue(TrackMatcher.sharesArtist("BTS (방탄소년단)", "BTS"))
+        assertTrue(TrackMatcher.sharesArtist("비(Rain)", "Rain"))
+        assertTrue(TrackMatcher.sharesArtist("비", "비"))
+    }
+
+    @Test
+    fun aBracketedChannelLabelIsNoAlias() {
+        assertFalse(TrackMatcher.sharesArtist("Tarkan (Topic)", "Someone (Topic)"))
+    }
+
+    @Test
+    fun aBracketOpeningANameIsPartOfIt() {
+        assertTrue(TrackMatcher.sharesArtist("(G)I-DLE", "GIDLE"))
+        assertTrue(TrackMatcher.sharesArtist("G-IDLE", "(G)I-DLE"))
+        assertTrue(TrackMatcher.sharesArtist("(여자)아이들((G)I-DLE)", "(G)I-DLE"))
+        assertTrue(TrackMatcher.sharesArtist("Someone, (G)I-DLE", "GIDLE"))
+        assertFalse(TrackMatcher.sharesArtist("(여자)아이들", "여자"))
+    }
+
+    @Test
+    fun anAliasIsNotASecondCredit() {
+        val target = TrackMatcher.Target("밤편지", "아이유", durationSec = 253)
+        val rows = listOf("아이유(IU)", "IU").map { song("밤편지", it).copy(durationText = "4:13") }
+        assertNull(TrackMatcher.uniquelyMostCreditedCloseMatch(rows, target))
+    }
+
+    @Test
+    fun aHangulTitleStillHasSomethingToAsk() {
+        val queries = TrackMatcher.queries(TrackMatcher.Target("밤편지", "아이유(IU)"))
+        assertTrue("밤편지" in queries)
     }
 
     @Test

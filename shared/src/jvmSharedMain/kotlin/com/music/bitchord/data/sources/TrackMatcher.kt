@@ -52,6 +52,8 @@ object TrackMatcher {
         val isExplicit: Boolean? = null,
         /** Music-video timing includes visual intros/outros that catalogue audio omits. */
         val isVideo: Boolean = false,
+        /** The YouTube video behind the request, for asking its names in another language. */
+        val videoId: String? = null,
     )
 
     fun targetOf(song: Song) = Target(
@@ -61,6 +63,7 @@ object TrackMatcher {
         song.albumName,
         song.isExplicit,
         song.isVideo,
+        song.videoId.takeIf { it.isNotBlank() },
     )
 
     // ── Asking ──────────────────────────────────────────────────────────────
@@ -101,11 +104,11 @@ object TrackMatcher {
     }
 
     /** The title with the packaging taken off, version markers kept. */
-    internal fun searchableTitle(title: String, artist: String = ""): String =
+    fun searchableTitle(title: String, artist: String = ""): String =
         parseTitle(title, artist).let { (it.words + it.versions).joinToString(" ") }
 
     /** The first credited artist — who a catalogue is most likely to file the track under. */
-    internal fun primaryArtist(artist: String): String {
+    fun primaryArtist(artist: String): String {
         val primary = normalize(artist).split(ARTIST_SEPARATORS).firstOrNull()?.trim().orEmpty()
         return primary.takeUnless { it in YOUTUBE_TYPE_LABELS }.orEmpty()
     }
@@ -327,7 +330,7 @@ object TrackMatcher {
     fun uniquelyMostCreditedCloseMatch(candidates: List<Song>, target: Target): Song? {
         val close = candidates.filter { withinSeconds(it, target, DURATION_LIMIT_SEC) }
         if (close.size < 2) return null
-        val ranked = close.map { it to artistNames(it.artist).size }
+        val ranked = close.map { it to creditedArtistCount(it.artist) }
         val topCredits = ranked.maxOfOrNull { it.second } ?: return null
         // A single name cannot establish that a row is the canonical recording
         // rather than a compilation's abbreviated credit.
@@ -718,14 +721,42 @@ object TrackMatcher {
      * checked on whole names: "Queen" is inside "Queensrÿche" as text and is
      * not one of its artists, while "Atif Aslam" is genuinely one of
      * "Atif Aslam, Tulsi Kumar". Single letters go — an initialled
-     * "A. R. Rahman" and a plain "AR Rahman" are the same person.
+     * "A. R. Rahman" and a plain "AR Rahman" are the same person. A lone CJK
+     * syllable stays: "비" is a whole name. A bracketed alias after a name is a
+     * name of its own, so "아이유(IU)" meets "IU"; a bracket opening a name is
+     * part of it, as in "(G)I-DLE".
      */
-    internal fun artistNames(value: String): Set<List<String>> = foldLatin(normalize(value))
-        .split(ARTIST_SEPARATORS)
+    internal fun artistNames(value: String): Set<List<String>> {
+        val (credit, asides) = splitAsides(value)
+        return namesIn(listOf(credit) + asides)
+    }
+
+    /** How many artists the credit names; an alias is not another one, a bracketed guest is. */
+    private fun creditedArtistCount(value: String): Int {
+        val (credit, asides) = splitAsides(value)
+        return namesIn(listOf(credit) + asides.filter { FEATURING.matches(it.trim()) }).size
+    }
+
+    /** The credit with its trailing brackets taken out, and what was in them. */
+    private fun splitAsides(value: String): Pair<String, List<String>> {
+        var outside = foldLatin(normalize(value)).replace(OPENING_BRACKET, "$1$2")
+        val aliases = mutableListOf<String>()
+        repeat(BRACKET_PASSES) {
+            outside = BRACKETED.replace(outside) { match ->
+                val inside = match.groupValues[1]
+                if (!inside.split(WORD_SPLIT).all { it.isEmpty() || it in ARTIST_NOISE_WORDS }) aliases += inside
+                " "
+            }
+        }
+        return outside to aliases
+    }
+
+    private fun namesIn(credits: List<String>): Set<List<String>> = credits
+        .flatMap { it.split(ARTIST_SEPARATORS) }
         .map { name ->
             name.split(WORD_SPLIT)
                 .map { it.replace(NON_ALNUM, "") }
-                .filter { it.length > 1 }
+                .filter { it.length > 1 || containsCJKChar(it) }
         }
         .filter { it.isNotEmpty() }
         .toSet()
@@ -938,6 +969,13 @@ object TrackMatcher {
     // name (ジョン・レノン), and splitting there makes two Johns one artist.
     private val ARTIST_SEPARATORS =
         Regex("""\s*(?:[,&/;·|、，×]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*""")
+
+    /** A bracket that starts a name rather than following one. */
+    private val OPENING_BRACKET =
+        Regex("""(^\s*|[(\[]|""" + ARTIST_SEPARATORS.pattern + """)[(\[]([^()\[\]]*)[)\]]""")
+
+    /** Bracketed channel labels that are not another name for the artist. */
+    private val ARTIST_NOISE_WORDS = setOf("topic", "vevo", "official", "audio", "video", "channel")
 
     /**
      * What makes a listing a different recording rather than a different

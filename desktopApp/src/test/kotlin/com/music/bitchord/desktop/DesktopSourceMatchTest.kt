@@ -1,5 +1,6 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
 import com.sun.net.httpserver.HttpServer
@@ -29,6 +30,31 @@ class DesktopSourceMatchTest {
         )
 
     private val target = song("yt1", "Shayar", "Prabhakar Raj", "4:08")
+
+    @Test
+    fun `a Hangul title is asked for, and a bracketed alias is the same artist`() {
+        val korean = song("yt2", "밤편지", "아이유(IU)", "4:13")
+        assertTrue("밤편지" in DesktopTrackMatcher.queries(korean))
+        assertNotNull(DesktopTrackMatcher.best(listOf(song("a", "밤편지", "IU", "4:13")), korean))
+    }
+
+    @Test
+    fun `a lossless miss is retried in English, within three seconds`() = runBlocking {
+        val original = DesktopLossless.otherNames
+        DesktopLossless.otherNames = { _, onCandidate -> onCandidate(OriginalNames.Name("Through the Night", "IU")) }
+        try {
+            val korean = song("yt2", "밤편지", "아이유(IU)", "4:13")
+            val rows = listOf(
+                song("far", "Through the Night", "IU", "4:20"),
+                song("near", "Through the Night", "IU", "4:15"),
+            )
+            val found = DesktopLossless.matchRows("Test", korean, search = { rows })
+            assertEquals(listOf("near"), found.map { it.videoId })
+            assertTrue(DesktopLossless.matchRows("Test", korean, search = { rows.take(1) }).isEmpty())
+        } finally {
+            DesktopLossless.otherNames = original
+        }
+    }
 
     @Test
     fun `every copy of the recording is ranked, not just the best one`() {

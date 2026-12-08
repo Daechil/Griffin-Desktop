@@ -1,7 +1,9 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.runCatchingCancellable
+import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.sun.net.httpserver.HttpServer
@@ -197,17 +199,67 @@ internal object DesktopLossless {
 
     fun verified(kind: DesktopSourceKind): Boolean = provider(kind).session.verified.value
 
-    /** [song]'s copies in [kind]'s catalogue, most confident first; none while unverified. */
+    /**
+     * [song]'s copies in [kind]'s catalogue, most confident first; none while unverified. A catalogue
+     * that answered and had nothing is asked again under the song's other-language names, taking only
+     * rows within [FALLBACK_LENGTH_SEC] of a known runtime.
+     */
     suspend fun matches(kind: DesktopSourceKind, song: Song): List<Song> {
         val provider = provider(kind)
         if (!provider.session.verified.value || song.title.isBlank() || song.isVideo) return emptyList()
-        for (query in DesktopTrackMatcher.queries(song)) {
-            val candidates = runCatchingCancellable { search(kind, query, 10) }
-                .onFailure { DesktopTrackLog.log("${provider.label}: search '$query' failed: ${it.message}") }
-                .getOrDefault(emptyList())
-            DesktopTrackMatcher.ranked(candidates, song).ifEmpty { null }?.let { return it }
+        return matchRows(
+            label = provider.label,
+            song = song,
+            search = { search(kind, it, 10) },
+            stillVerified = { provider.session.verified.value },
+        )
+    }
+
+    /** Where a missed song's other-language names come from; replaced in tests. */
+    @Volatile
+    internal var otherNames: suspend (Song, suspend (OriginalNames.Name) -> Boolean) -> Unit = { song, onCandidate ->
+        OriginalNames.forCrossCatalogue(
+            song.videoId,
+            song.title,
+            song.artist,
+            TrackMatcher.secondsOf(song.durationText),
+            onCandidate = onCandidate,
+        )
+    }
+
+    internal suspend fun matchRows(
+        label: String,
+        song: Song,
+        search: suspend (String) -> List<Song>,
+        stillVerified: () -> Boolean = { true },
+    ): List<Song> {
+        var failed = false
+        suspend fun lookUp(asked: Song, accept: (Song) -> Boolean = { true }): List<Song> {
+            for (query in DesktopTrackMatcher.queries(asked)) {
+                val candidates = runCatchingCancellable { search(query) }
+                    .onFailure {
+                        failed = true
+                        DesktopTrackLog.log("$label: search '$query' failed: ${it.message}")
+                    }
+                    .getOrDefault(emptyList())
+                DesktopTrackMatcher.ranked(candidates, asked).filter(accept).ifEmpty { null }?.let { return it }
+            }
+            return emptyList()
         }
-        return emptyList()
+
+        var found = lookUp(song)
+        if (found.isNotEmpty() || failed || !stillVerified()) return found
+        val timed = TrackMatcher.secondsOf(song.durationText) != null
+        otherNames(song) { alt ->
+            found = lookUp(song.copy(title = alt.title, artist = alt.artist)) {
+                !timed || DesktopTrackMatcher.withinSeconds(it, song, FALLBACK_LENGTH_SEC)
+            }
+            if (found.isNotEmpty()) {
+                DesktopTrackLog.log("$label: '${song.title}' -> '${alt.title}' / '${alt.artist}' matched")
+            }
+            found.isNotEmpty() || failed
+        }
+        return found
     }
 
     /** [kind]'s catalogue rows for [query], as playable songs; none while unverified. Throws on a failed search. */
@@ -559,6 +611,7 @@ window.addEventListener('message',function(e){
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
     internal const val MAX_MANIFEST_FILES = 20
+    private const val FALLBACK_LENGTH_SEC = 3
     internal const val MANIFEST_MAX_AGE_MS = 24L * 60 * 60 * 1000
     internal const val PREFERRED_LOOPBACK_PORT = 47291
     private const val MONITOR_POLL_MS = 500L
