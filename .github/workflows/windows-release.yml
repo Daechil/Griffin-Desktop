@@ -14,7 +14,7 @@ on:
           - beta
           - stable
       tag:
-        description: 'Optional tag override (blank = newest ## vX.Y.Z heading from KO_CHANGELOG.md)'
+        description: 'Optional tag override (blank = newest ## vX.Y.Z heading from CHANGELOG.md)'
         required: false
         type: string
         default: ''
@@ -45,10 +45,10 @@ jobs:
           set -euo pipefail
           TAG=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           if [ -z "$TAG" ]; then
-            TAG=$(awk '{ sub(/\r$/, "") } /^## v[0-9]/ { print $2; exit }' KO_CHANGELOG.md)
+            TAG=$(awk '{ sub(/\r$/, "") } /^## v[0-9]/ { print $2; exit }' CHANGELOG.md)
           fi
           if [ -z "$TAG" ]; then
-            echo "::error::Could not determine release tag from inputs.tag or KO_CHANGELOG.md."
+            echo "::error::Could not determine release tag from inputs.tag or CHANGELOG.md."
             exit 1
           fi
 
@@ -174,10 +174,10 @@ jobs:
               }
             }
             capture { print }
-          ' KO_CHANGELOG.md > notes.md
+          ' CHANGELOG.md > notes.md
 
           if [ ! -s notes.md ] || ! grep -q '[^[:space:]]' notes.md; then
-            echo "::warning::KO_CHANGELOG.md has no entry for $TAG; using fallback release notes."
+            echo "::warning::CHANGELOG.md has no entry for $TAG; using fallback release notes."
             cat <<EOF > notes.md
           Griffin Desktop $TAG
 

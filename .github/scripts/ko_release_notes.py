@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release notes for the Korean builds, taken from KO_CHANGELOG.md.
+"""Release notes for the Korean builds, taken from CHANGELOG.md.
 
   build  writes the notes for the release a build is about to publish
   sync   rewrites the notes of releases that already exist
@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 
-CHANGELOG = "KO_CHANGELOG.md"
+CHANGELOG = "CHANGELOG.md"
 
 
 def sections(path=CHANGELOG):
@@ -114,7 +114,7 @@ def build(args):
             ["git", "log", "-1", "--format=%s"], capture_output=True, text=True
         ).stdout.strip()
         notes = "- %s\n\n이 빌드의 설명은 아직 정리되지 않았어요. 위는 커밋 제목이에요." % (subject or "변경 사항")
-        print("::warning::KO_CHANGELOG.md has no entry for %s" % args.tag)
+        print("::warning::CHANGELOG.md has no entry for %s" % args.tag)
     else:
         notes = with_unreleased(args.tag, notes)
     with open(args.out, "w", encoding="utf-8") as out:
