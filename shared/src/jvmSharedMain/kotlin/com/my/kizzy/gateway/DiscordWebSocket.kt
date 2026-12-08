@@ -1,5 +1,6 @@
 package com.my.kizzy.gateway
 
+import com.music.bitchord.data.runCatchingCancellable
 import com.my.kizzy.gateway.entities.Heartbeat
 import com.my.kizzy.gateway.entities.Identify.Companion.toIdentifyPayload
 import com.my.kizzy.gateway.entities.Payload
@@ -84,11 +85,17 @@ open class DiscordWebSocket(
 ) : CoroutineScope {
     private val logger = Logger.getLogger(DiscordWebSocket::class.java.name)
     private val gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json"
+    @Volatile
     private var websocket: DefaultClientWebSocketSession? = null
+    @Volatile
     private var sequence = 0
+    @Volatile
     private var sessionId: String? = null
+    @Volatile
     private var heartbeatInterval = 0L
+    @Volatile
     private var resumeGatewayUrl: String? = null
+    @Volatile
     private var heartbeatJob: Job? = null
     private var client: HttpClient = HttpClient {
         install(WebSockets)
@@ -118,6 +125,7 @@ open class DiscordWebSocket(
      * one, so every disconnect that wasn't an explicit gateway `RECONNECT` ended
      * the presence for the life of the process.
      */
+    @Volatile
     private var connectionLoop: Job? = null
 
     private val loopLock = Any()
@@ -228,7 +236,7 @@ open class DiscordWebSocket(
                         // Per frame, so one payload this build doesn't
                         // understand — an opcode or event Discord added since —
                         // can't take the connection down with it.
-                        runCatching { onMessage(json.decodeFromString(text)) }
+                        runCatchingCancellable { onMessage(json.decodeFromString(text)) }
                             .onFailure { logger.warning("Gateway: bad payload: ${it.message}") }
                     }
                 }
@@ -325,7 +333,7 @@ open class DiscordWebSocket(
                 resumeGatewayUrl = ready.resumeGatewayUrl + "/?v=9&encoding=json"
                 logger.info(
                     "Gateway READY: resume_gateway_url updated to $resumeGatewayUrl, " +
-                        "session_id updated to $sessionId",
+                        "session_id updated ([REDACTED])",
                 )
                 onSessionReady()
                 return
@@ -354,7 +362,7 @@ open class DiscordWebSocket(
         val presence = lastPresence ?: return
         launch {
             logger.info("Gateway: replaying presence onto the new session")
-            runCatching { sendPresence(presence) }
+            runCatchingCancellable { sendPresence(presence) }
         }
     }
 
@@ -474,8 +482,8 @@ open class DiscordWebSocket(
                 d = json.encodeToJsonElement(d),
             ),
         )
-        if (op == IDENTIFY) {
-            logger.info("Gateway sending payload: [REDACTED IDENTIFY PAYLOAD]")
+        if (op == IDENTIFY || op == RESUME) {
+            logger.info("Gateway sending payload: [REDACTED ${op.name} PAYLOAD]")
         } else {
             logger.info("Gateway sending payload: $payload")
         }
@@ -483,17 +491,44 @@ open class DiscordWebSocket(
         return true
     }
 
-    fun close() {
+    private fun beginClose(): DefaultClientWebSocketSession? {
         closed = true
         sessionReady.value = false
         lastPresence = null
         heartbeatJob?.cancel()
         heartbeatJob = null
-        connectionLoop?.cancel()
-        connectionLoop = null
+        synchronized(loopLock) {
+            connectionLoop?.cancel()
+            connectionLoop = null
+        }
         forgetSession()
         val socket = websocket
         websocket = null
+        return socket
+    }
+
+    private fun finishClose(socket: DefaultClientWebSocketSession?) {
+        socket?.cancel()
+        supervisor.cancel()
+        runCatching { client.close() }
+        logger.info("Gateway: Connection to gateway closed")
+    }
+
+    suspend fun closeAsync() {
+        val socket = beginClose()
+        try {
+            withTimeoutOrNull(CLOSE_TIMEOUT) {
+                runCatchingCancellable {
+                    socket?.close(CloseReason(CloseReason.Codes.NORMAL, "Client closed"))
+                }
+            }
+        } finally {
+            finishClose(socket)
+        }
+    }
+
+    fun close() {
+        val socket = beginClose()
         // Closed rather than cancelled, and waited on: a presence-clear was very
         // likely queued a moment ago by KizzyRPC.close(), and only a graceful
         // close flushes the outgoing frames before the connection goes. Bounded
@@ -503,10 +538,7 @@ open class DiscordWebSocket(
                 runCatching { socket?.close(CloseReason(CloseReason.Codes.NORMAL, "Client closed")) }
             }
         }
-        socket?.cancel()
-        supervisor.cancel()
-        runCatching { client.close() }
-        logger.info("Gateway: Connection to gateway closed")
+        finishClose(socket)
     }
 
     /**

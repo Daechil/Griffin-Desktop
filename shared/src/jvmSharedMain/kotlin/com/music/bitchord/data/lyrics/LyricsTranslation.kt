@@ -2,8 +2,6 @@ package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -1419,13 +1417,13 @@ object LyricsTranslation {
     private suspend fun Call.awaitResponse(): Pair<Int, String> = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
-            override fun onFailure(call: Call, error: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(error)
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
             }
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
-                    val body = it.body?.string().orEmpty()
+                    val body = it.body.string()
                     if (continuation.isActive) continuation.resume(it.code to body)
                 }
             }
@@ -1637,13 +1635,13 @@ object LyricsTranslation {
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
-            override fun onFailure(call: Call, error: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(error)
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
             }
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
-                    val body = if (it.isSuccessful) it.body?.string() else null
+                    val body = if (it.isSuccessful) it.body.string() else null
                     if (!continuation.isActive) return
                     if (body != null) continuation.resume(body)
                     else continuation.resumeWithException(IOException("Translation HTTP ${it.code}"))
@@ -1735,8 +1733,10 @@ object LyricsTranslation {
                     ?: cacheDir?.let { File(File(it, CACHE_DIRECTORY), "$key.json.gz") }?.takeIf { it.isFile }
                     ?: return@withLock null
                 runCatching {
-                    val value = GZIPInputStream(FileInputStream(file)).bufferedReader().use {
-                        json.decodeFromString<CachedTranslation>(it.readText())
+                    val value = file.inputStream().use { raw ->
+                        GZIPInputStream(raw).bufferedReader().use {
+                            json.decodeFromString<CachedTranslation>(it.readText())
+                        }
                     }
                     file.setLastModified(System.currentTimeMillis())
                     value.takeIf { it.version == CACHE_VERSION }
@@ -1762,8 +1762,10 @@ object LyricsTranslation {
                 val destination = File(directory, "$key.json.gz")
                 val temporary = File(directory, "$key.tmp")
                 runCatching {
-                    GZIPOutputStream(FileOutputStream(temporary)).bufferedWriter().use {
-                        it.write(json.encodeToString(value))
+                    temporary.outputStream().use { raw ->
+                        GZIPOutputStream(raw).bufferedWriter().use {
+                            it.write(json.encodeToString(value))
+                        }
                     }
                     if (!temporary.renameTo(destination)) {
                         temporary.copyTo(destination, overwrite = true)
@@ -2499,14 +2501,14 @@ object LyricsTranslation {
             val result = row["result"] as? JsonObject
             outcomes += when ((result?.get("type") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull) {
                 "succeeded" -> try {
-                    fileAhead(item, result?.get("message")?.toString().orEmpty())
+                    fileAhead(item, result["message"]?.toString().orEmpty())
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     AheadOutcome(id, ClaudeFailure.BAD_ANSWER, error.toString())
                 }
                 "errored" -> {
-                    val detail = apiErrorMessage(result?.get("error")?.toString().orEmpty())
+                    val detail = apiErrorMessage(result["error"]?.toString().orEmpty())
                     val failure = if (detail.contains("invalid_request")) ClaudeFailure.BAD_REQUEST else ClaudeFailure.SERVER_ERROR
                     AheadOutcome(id, failure, detail)
                 }
@@ -3098,7 +3100,11 @@ object LyricsTranslation {
     }
 
     private fun readTranslationFile(file: File): CachedTranslation? = runCatching {
-        GZIPInputStream(FileInputStream(file)).bufferedReader().use { json.decodeFromString<CachedTranslation>(it.readText()) }
+        file.inputStream().use { raw ->
+            GZIPInputStream(raw).bufferedReader().use {
+                json.decodeFromString<CachedTranslation>(it.readText())
+            }
+        }
     }.getOrNull()
 
     /**
@@ -3116,7 +3122,7 @@ object LyricsTranslation {
                 zip.closeEntry()
                 fun add(folder: String, file: File) {
                     zip.putNextEntry(java.util.zip.ZipEntry("$folder/${file.name}"))
-                    FileInputStream(file).use { it.copyTo(zip) }
+                    file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                     count++
                 }
@@ -3187,6 +3193,10 @@ object LyricsTranslation {
                     val meaning = folder == "meaning" || folder == "background"
                     if (meaning == name.endsWith(".gz")) continue
                     val bytes = readLimited(zip, MAX_BACKUP_ENTRY_BYTES)
+                    if (bytes == null) {
+                        skipped++
+                        continue
+                    }
                     val directory = File(
                         root,
                         when (folder) {
@@ -3197,7 +3207,7 @@ object LyricsTranslation {
                     )
                     val destination = File(directory, name)
                     val inCache = !meaning && cacheDir?.let { File(File(it, CACHE_DIRECTORY), name).isFile } == true
-                    val valid = bytes != null && !destination.isFile && !inCache && runCatching {
+                    val valid = !destination.isFile && !inCache && runCatching {
                         if (meaning) {
                             json.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject.isNotEmpty()
                         } else {
@@ -3205,7 +3215,7 @@ object LyricsTranslation {
                             text != null && json.decodeFromString<CachedTranslation>(String(text, Charsets.UTF_8)).version == CACHE_VERSION
                         }
                     }.getOrDefault(false)
-                    if (!valid || bytes == null) {
+                    if (!valid) {
                         skipped++
                         continue
                     }

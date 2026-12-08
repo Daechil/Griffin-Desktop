@@ -48,6 +48,7 @@ class PoTokenGenerator(
 ) {
     private val TAG = "PoTokenGenerator"
 
+    @Volatile
     private var webViewBadImpl = false // whether the platform's browser turned out to be unusable
 
     private val webPoTokenGenLock = Mutex()
@@ -132,6 +133,8 @@ class PoTokenGenerator(
             }
         val playerPot = try {
             poTokenGenerator.generatePoToken(videoId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (throwable: Throwable) {
             if (hasBeenRecreated) {
                 throw throwable

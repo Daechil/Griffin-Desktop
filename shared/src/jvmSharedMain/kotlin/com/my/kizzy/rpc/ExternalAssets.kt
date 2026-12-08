@@ -1,5 +1,6 @@
 package com.my.kizzy.rpc
 
+import com.music.bitchord.data.runCatchingCancellable
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.header
@@ -8,6 +9,11 @@ import io.ktor.client.request.setBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.putJsonArray
+
+private val externalAssetsJson = Json { ignoreUnknownKeys = true }
 
 @Serializable
 private data class ExternalAssetResponse(
@@ -26,17 +32,19 @@ suspend fun fetchExternalAsset(
 ): String? {
     if (imageUrl.startsWith("mp:")) return imageUrl
     val api = "https://discord.com/api/v9/applications/$applicationId/external-assets"
-    return runCatching {
+    return runCatchingCancellable {
+        val body = buildJsonObject {
+            putJsonArray("urls") { add(imageUrl) }
+        }.toString()
         val response = client.post(api) {
             header("Authorization", token)
             header("User-Agent", userAgent ?: "Discord-Android/314013;RNA")
             if (superPropertiesBase64 != null) header("X-Super-Properties", superPropertiesBase64)
             header("Content-Type", "application/json")
-            setBody("{\"urls\":[\"$imageUrl\"]}")
+            setBody(body)
         }
         val text = response.body<String>()
-        val json = Json { ignoreUnknownKeys = true }
-        val list = json.decodeFromString<List<ExternalAssetResponse>>(text)
+        val list = externalAssetsJson.decodeFromString<List<ExternalAssetResponse>>(text)
         list.firstOrNull()?.externalAssetPath?.let { "mp:$it" }
     }.getOrNull()
 }

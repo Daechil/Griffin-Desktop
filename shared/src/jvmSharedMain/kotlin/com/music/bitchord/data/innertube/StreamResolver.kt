@@ -1,9 +1,10 @@
 package com.music.bitchord.data.innertube
 
-import com.music.bitchord.data.MonotonicClock
-import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.MonotonicClock
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -38,6 +39,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -170,23 +172,24 @@ object StreamResolver {
                 )
                 throw e
             }
-            val took = MonotonicClock.nowMs() - requestStart
-            if (took > SLOW_FETCH_MS) {
-                TrackLog.w(TAG, "extractor fetch ${took}ms ${request.httpMethod()} ${request.url()}")
-            } else {
-                TrackLog.d(TAG, "extractor fetch ${took}ms ${request.httpMethod()} ${request.url()}")
+            response.use { res ->
+                val took = MonotonicClock.nowMs() - requestStart
+                if (took > SLOW_FETCH_MS) {
+                    TrackLog.w(TAG, "extractor fetch ${took}ms ${request.httpMethod()} ${request.url()}")
+                } else {
+                    TrackLog.d(TAG, "extractor fetch ${took}ms ${request.httpMethod()} ${request.url()}")
+                }
+                if (res.code == 429) {
+                    throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                }
+                return Response(
+                    res.code,
+                    res.message,
+                    res.headers.toMultimap(),
+                    res.body.string(),
+                    res.request.url.toString(),
+                )
             }
-            if (response.code == 429) {
-                response.close()
-                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
-            }
-            return Response(
-                response.code,
-                response.message,
-                response.headers.toMultimap(),
-                response.body?.string(),
-                response.request.url.toString(),
-            )
         }
     }
 
@@ -295,8 +298,14 @@ object StreamResolver {
         return stream.url
     }
 
-    /** Per-track loudness, read once and kept for as long as the process runs. */
-    private val loudness = ConcurrentHashMap<String, Double>()
+    private const val MAX_LOUDNESS_ENTRIES = 1024
+
+    /** Per-track loudness, bounded thread-safe LRU kept in memory. */
+    private val loudness: MutableMap<String, Double> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Double>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<String, Double>) = size > MAX_LOUDNESS_ENTRIES
+        },
+    )
 
     /**
      * YouTube's own normalization figure for [videoId], or null when it has
@@ -704,7 +713,7 @@ object StreamResolver {
     }
 
     private suspend fun downloadStream(videoId: String, maxKbps: Int, requireM4a: Boolean): Stream =
-        withContext(TrackLog.about(videoId)) {
+        withContext(Dispatchers.IO + TrackLog.about(videoId)) {
             init
 
             // Whether any client offered AAC at all, as distinct from whether one
@@ -730,7 +739,7 @@ object StreamResolver {
             // destination can accept.
             val format = if (requireM4a) "MP4" else "Opus"
             if (found == null) TrackLog.w(TAG, "InnerTubeX found no usable $format for $videoId; extracting")
-            runCatching {
+            runCatchingCancellable {
                 newPipeStream(videoId) { candidates ->
                     // Capped the same way as the player-response selection, off
                     // the same setting, or the failsafe would quietly hand back
@@ -787,7 +796,9 @@ object StreamResolver {
      */
     private val jsPlayerMutex = Mutex()
 
-    private suspend fun <T> jsPlayerManager(block: () -> T): T = jsPlayerMutex.withLock { block() }
+    private suspend fun <T> jsPlayerManager(block: () -> T): T = jsPlayerMutex.withLock {
+        withContext(Dispatchers.IO) { block() }
+    }
 
     /**
      * YouTube's current player revision, as the number a client quotes to prove
@@ -814,7 +825,7 @@ object StreamResolver {
         // with no downloader, the tracker never got a timestamp, and no play
         // reached the account's history.
         init
-        return runCatching {
+        return runCatchingCancellable {
             jsPlayerManager { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }
         }
             .onFailure { TrackLog.w(TAG, "no signature timestamp: ${it.message}") }
@@ -860,7 +871,7 @@ object StreamResolver {
      * [PlayerClient.forStreamUrl] — so this tests the request that matters
      * rather than a more favourable version of it.
      */
-    private fun probe(url: String): Probe {
+    private suspend fun probe(url: String): Probe = withContext(Dispatchers.IO) {
         val length = url.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
         val start = if (length != null && length > AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES) AUTH_BOUNDARY_BYTES else 0L
         // A host with no range cap of its own reports Long.MAX_VALUE, which
@@ -877,7 +888,7 @@ object StreamResolver {
             .header("Range", range)
         val sentHeaders = mediaHeadersFor(url)
         sentHeaders.forEach { (name, value) -> builder.header(name, value) }
-        return try {
+        try {
             prober.newCall(builder.build()).execute().use { response ->
                 val contentType = response.header("Content-Type")
                 val verdict = when {
@@ -890,7 +901,7 @@ object StreamResolver {
                     // exactly the shaping this whole path exists to sidestep.
                     // Insisting on the bytes is the point: a trickle that
                     // yields its first byte and stalls is a failure too.
-                    response.body?.source()?.request(PROBE_READ_BYTES) != true -> Probe.UNREACHABLE
+                    !response.body.source().request(PROBE_READ_BYTES) -> Probe.UNREACHABLE
                     else -> Probe.OK
                 }
                 if (verdict != Probe.OK) {

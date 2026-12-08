@@ -200,7 +200,7 @@ object SongBackgrounds {
             var found = research(song, target, WIKIS, lyrics)
             if (found?.found == false && widenWhenMissing) {
                 found = research(song, target, null, lyrics)?.let { wide ->
-                    wide.copy(searches = wide.searches + (found?.searches ?: 0))
+                    wide.copy(searches = wide.searches + found.searches)
                 } ?: found
             }
             found?.let { save(song.title, song.artist, it) }

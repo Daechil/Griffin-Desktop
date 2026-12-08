@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -327,7 +328,7 @@ object LyricsRepository {
             // If we already found a line-synced or better result, skip Genius completely
             if ((lineSynced ?: plain) != null && source == LyricsSource.GENIUS) continue
 
-            val found = runCatching { await() }.getOrNull() ?: continue
+            val found = runCatchingCancellable { await() }.getOrNull() ?: continue
             if (found.lines.any { it.isWordSynced }) return found
             if (found.lines.any { it.timeMs > 0 }) {
                 if (!prioritizeSyllableSync) return found
@@ -413,7 +414,7 @@ object LyricsRepository {
     ): BiniLyrics.Hit? {
         if (LyricsSource.BINI_LYRICS !in sequence) return null
         val hit = withTimeoutOrNull(IDENTIFY_TIMEOUT_MS) {
-            runCatching { BiniLyrics.identify(title, artist, durationMs, album) }.getOrNull()
+            runCatchingCancellable { BiniLyrics.identify(title, artist, durationMs, album) }.getOrNull()
         }
         if (hit == null) return null
         remember(videoId, hit.isrc)

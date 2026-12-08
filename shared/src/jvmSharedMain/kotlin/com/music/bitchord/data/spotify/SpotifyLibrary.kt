@@ -2,6 +2,8 @@ package com.music.bitchord.data.spotify
 
 import com.music.bitchord.data.Http
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -71,12 +73,15 @@ object SpotifyLibrary {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val mediaType = "application/json; charset=utf-8".toMediaType()
 
+    private val NO_OP_ON_PAGE: (List<SpotifyTrack>) -> Unit = {}
+
     /** Every playlist in the library, however many pages it takes. */
     suspend fun playlists(): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {
         val headers = authHeaders()
         val collected = mutableListOf<SpotifyPlaylist>()
         var offset = 0
         while (true) {
+            currentCoroutineContext().ensureActive()
             val (items, total, raw) = playlistPage(headers, offset)
             collected += items
             offset += raw
@@ -94,23 +99,39 @@ object SpotifyLibrary {
      */
     suspend fun tracks(
         playlistId: String,
-        onPage: (List<SpotifyTrack>) -> Unit = {},
+        onPage: (List<SpotifyTrack>) -> Unit = NO_OP_ON_PAGE,
     ): List<SpotifyTrack> = withContext(Dispatchers.IO) {
         val headers = authHeaders()
-        val collected = mutableListOf<SpotifyTrack>()
+        val pages = mutableListOf<List<SpotifyTrack>>()
+        var totalCollected = 0
         var offset = 0
         while (true) {
+            currentCoroutineContext().ensureActive()
             val (items, total, raw) = if (playlistId == LIKED_ID) {
                 likedPage(headers, offset)
             } else {
                 trackPage(headers, playlistId, offset)
             }
-            collected += items
+            if (items.isNotEmpty()) {
+                pages += items
+                totalCollected += items.size
+            }
             offset += raw
-            onPage(collected.toList())
+            if (onPage !== NO_OP_ON_PAGE) {
+                val snapshot: List<SpotifyTrack> = when (pages.size) {
+                    0 -> emptyList()
+                    1 -> pages[0]
+                    else -> PagedTrackList(pages.toList(), totalCollected)
+                }
+                onPage(snapshot)
+            }
             if (raw == 0 || offset >= total) break
         }
-        collected
+        when (pages.size) {
+            0 -> emptyList()
+            1 -> pages[0]
+            else -> ArrayList<SpotifyTrack>(totalCollected).apply { pages.forEach(::addAll) }
+        }
     }
 
     private fun playlistPage(headers: Map<String, String>, offset: Int): Triple<List<SpotifyPlaylist>, Int, Int> {
@@ -204,7 +225,7 @@ object SpotifyLibrary {
             .apply { headers.forEach { (name, value) -> header(name, value) } }
             .build()
         val text = Http.client.newCall(request).execute().use { response ->
-            val payload = response.body?.string().orEmpty()
+            val payload = response.body.string()
             if (!response.isSuccessful) {
                 throw IllegalStateException("Spotify $operation failed (${response.code})")
             }
@@ -339,4 +360,44 @@ internal fun spotifyTrackId(uri: String): String = when {
     uri.startsWith("spotify:local:") -> "local:" + uri.removePrefix("spotify:local:")
     uri.startsWith("spotify:episode:") -> "episode:" + uri.removePrefix("spotify:episode:")
     else -> uri.substringAfterLast(":")
+}
+
+/**
+ * Immutable page-backed [List] view so [SpotifyLibrary.tracks] can report
+ * running progress after each page without copying all previously fetched
+ * elements on every page.
+ */
+private class PagedTrackList(
+    private val pages: List<List<SpotifyTrack>>,
+    override val size: Int,
+) : AbstractList<SpotifyTrack>() {
+    override fun get(index: Int): SpotifyTrack {
+        if (index < 0 || index >= size) {
+            throw IndexOutOfBoundsException("Index: $index, Size: $size")
+        }
+        var remaining = index
+        for (page in pages) {
+            if (remaining < page.size) return page[remaining]
+            remaining -= page.size
+        }
+        throw IndexOutOfBoundsException("Index: $index, Size: $size")
+    }
+
+    override fun iterator(): Iterator<SpotifyTrack> = object : Iterator<SpotifyTrack> {
+        private var pageIndex = 0
+        private var itemIndex = 0
+
+        override fun hasNext(): Boolean {
+            while (pageIndex < pages.size && itemIndex >= pages[pageIndex].size) {
+                pageIndex++
+                itemIndex = 0
+            }
+            return pageIndex < pages.size
+        }
+
+        override fun next(): SpotifyTrack {
+            if (!hasNext()) throw NoSuchElementException()
+            return pages[pageIndex][itemIndex++]
+        }
+    }
 }

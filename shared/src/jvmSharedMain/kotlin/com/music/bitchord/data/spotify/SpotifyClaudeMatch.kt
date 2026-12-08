@@ -1,6 +1,7 @@
 package com.music.bitchord.data.spotify
 
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.lyrics.ClaudeDiagnostics
 import com.music.bitchord.data.lyrics.ClaudeFailure
 import com.music.bitchord.data.lyrics.LyricsTranslation
@@ -112,8 +113,8 @@ object SpotifyClaudeMatch {
             album = track.album,
         )
         var refused = 0
-        suspend fun searched(query: String): List<Song> = runCatching { search(query) }
-            .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it; refused++ }
+        suspend fun searched(query: String): List<Song> = runCatchingCancellable { search(query) }
+            .onFailure { refused++ }
             .getOrDefault(emptyList())
         val first = searched(listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" "))
         val ruled = TrackMatcher.best(first, target)
@@ -151,7 +152,7 @@ object SpotifyClaudeMatch {
         if (track.durationMs > 0 && album != null && candidates.none { closeInLength(it, track) }) {
             val performer = track.artist.split(",").first().trim()
             albumTried = true
-            albumClose = runCatching { searchAlbumTracks(album, performer) }.getOrDefault(emptyList())
+            albumClose = runCatchingCancellable { searchAlbumTracks(album, performer) }.getOrDefault(emptyList())
                 .filter { closeInLength(it, track) }
             if (albumClose.isNotEmpty()) candidates = merged(albumClose, candidates)
         }
@@ -161,7 +162,7 @@ object SpotifyClaudeMatch {
         if (track.durationMs > 0 && candidates.none { closeInLength(it, track) }) {
             val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
             videosTried = true
-            val videos = runCatching { searchVideos(query) }.getOrDefault(emptyList())
+            val videos = runCatchingCancellable { searchVideos(query) }.getOrDefault(emptyList())
                 .filter { closeInLength(it, track) }.take(MAX_VIDEOS)
             if (videos.isNotEmpty()) candidates = (videos + candidates).distinctBy { it.videoId }.take(MAX_CANDIDATES)
         }
@@ -200,13 +201,13 @@ object SpotifyClaudeMatch {
         val extra = mutableListOf<Song>()
         if (track.durationMs > 0) {
             if (!albumTried && album != null) {
-                albumClose = runCatching { searchAlbumTracks(album, track.artist.split(",").first().trim()) }
+                albumClose = runCatchingCancellable { searchAlbumTracks(album, track.artist.split(",").first().trim()) }
                     .getOrDefault(emptyList()).filter { closeInLength(it, track) }
                 extra += albumClose
             }
             if (!videosTried) {
                 val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
-                extra += runCatching { searchVideos(query) }.getOrDefault(emptyList())
+                extra += runCatchingCancellable { searchVideos(query) }.getOrDefault(emptyList())
                     .filter { closeInLength(it, track) }.take(MAX_VIDEOS)
             }
         }
@@ -229,14 +230,14 @@ object SpotifyClaudeMatch {
      * artist and from its title alone — for the listener to pick from by hand.
      */
     suspend fun candidates(track: SpotifyTrack): List<Song> {
-        suspend fun safe(query: String) = runCatching { searchSongs(query) }.getOrDefault(emptyList())
+        suspend fun safe(query: String) = runCatchingCancellable { searchSongs(query) }.getOrDefault(emptyList())
         val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
         val first = safe(query)
         // The songs, then a few music videos — some songs are on YouTube Music only as one —
         // with the album's tracks of the right length first, when the album is known.
-        val videos = runCatching { searchVideoRows(query) }.getOrDefault(emptyList()).take(MAX_VIDEOS)
+        val videos = runCatchingCancellable { searchVideoRows(query) }.getOrDefault(emptyList()).take(MAX_VIDEOS)
         val fromAlbum = track.album?.takeIf { it.isNotBlank() && track.durationMs > 0 }?.let { album ->
-            runCatching { albumTracks(album, track.artist.split(",").first().trim()) }.getOrDefault(emptyList())
+            runCatchingCancellable { albumTracks(album, track.artist.split(",").first().trim()) }.getOrDefault(emptyList())
                 .filter { closeInLength(it, track) }
         }.orEmpty()
         val all = (fromAlbum + merged(first, safe(plainTitle(track.title))) + videos).distinctBy { it.videoId }
@@ -348,16 +349,20 @@ object SpotifyClaudeMatch {
     }
 
     /** The title without what Spotify adds to it: " - Remastered 2011", "(feat. …)". */
+    private val LEADING_DASH = Regex("(^|\\s)-+(?=\\S)")
+    private val WHITESPACE = Regex("\\s+")
+    private val FEAT_BRACKET = Regex("""\s*[(\[](feat|ft|with)\.?\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+
     /**
      * [query] as YouTube's search box should get it: a word with a "-" in front means "leave out
      * results with this word" there, so Spotify's "ヒバナ -Reloaded-" searched for everything but
      * the Reloaded version. The dash is dropped; the word stays.
      */
     internal fun searchable(query: String): String =
-        query.replace(Regex("(^|\\s)-+(?=\\S)"), "$1").replace(Regex("\\s+"), " ").trim()
+        query.replace(LEADING_DASH, "$1").replace(WHITESPACE, " ").trim()
 
     internal fun plainTitle(title: String): String =
-        title.substringBefore(" - ").replace(Regex("""\s*[(\[](feat|ft|with)\.?\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE), "").trim()
+        title.substringBefore(" - ").replace(FEAT_BRACKET, "").trim()
             .ifBlank { title }
 
     private fun merged(a: List<Song>, b: List<Song>): List<Song> =
