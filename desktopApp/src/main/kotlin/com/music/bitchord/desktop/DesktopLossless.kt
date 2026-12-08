@@ -293,12 +293,16 @@ internal object DesktopLossless {
             val bytes = bodyText.toByteArray(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", contentType)
             exchange.responseHeaders.add("Cache-Control", "no-store")
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-            exchange.close()
-            // Notify waiter only after the HTTP response has been completely flushed so
-            // server.stop() in `finally` never truncates the browser's response socket.
-            pendingGrant?.let(grant::complete)
+            try {
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            } finally {
+                exchange.close()
+                // Notify waiter only after the HTTP response has been completely flushed so
+                // server.stop() in `finally` never truncates the browser's response socket —
+                // and still notify it when the browser hung up before the reply went out.
+                pendingGrant?.let(grant::complete)
+            }
         }
 
         server.start()

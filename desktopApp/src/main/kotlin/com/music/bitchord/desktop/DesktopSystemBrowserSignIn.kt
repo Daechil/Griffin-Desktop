@@ -85,14 +85,18 @@ internal object DesktopSystemBrowserSignIn {
                 target.executable.toString(),
                 "--user-data-dir=${profileDir.toAbsolutePath()}",
                 "--remote-debugging-port=$port",
-                "--remote-allow-origins=*",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-default-apps",
                 "--window-size=540,780",
                 "--app=$YOUTUBE_SIGN_IN_URL",
             ),
-        ).redirectErrorStream(true).start()
+        )
+            // No --remote-allow-origins: the JDK WebSocket sends no Origin, so only web pages are refused.
+            // Discarded rather than piped: an unread pipe would stall Chromium once it fills.
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
 
         val startedAt = System.currentTimeMillis()
         var cdpSeen = false

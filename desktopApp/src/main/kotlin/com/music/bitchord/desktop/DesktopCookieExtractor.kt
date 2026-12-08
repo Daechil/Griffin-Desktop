@@ -11,7 +11,10 @@ internal object DesktopCookieExtractor {
      * Normalises [raw] into a `name=value; ...` cookie string. If no wrapper format is recognised,
      * returns the trimmed input (with any leading `Cookie:` prefix removed).
      */
-    fun extract(raw: String): String {
+    // A stray line break would make OkHttp refuse the whole Cookie header.
+    fun extract(raw: String): String = extractUnsanitized(raw).replace(Regex("[\\r\\n]+"), "")
+
+    private fun extractUnsanitized(raw: String): String {
         val text = raw.trim()
         if (text.isEmpty()) return ""
 

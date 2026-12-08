@@ -90,4 +90,12 @@ class DesktopCookieExtractorTest {
     fun `handles blank input`() {
         assertEquals("", DesktopCookieExtractor.extract("   \n\t  "))
     }
+
+    @Test
+    fun `strips stray line breaks a wrapped paste leaves inside the cookie`() {
+        val wrapped = "SID=aaa; SAPISID=12345/\r\nAbCdEf; HSID=x\nyz"
+        val cookie = DesktopCookieExtractor.extract(wrapped)
+        assertEquals("SID=aaa; SAPISID=12345/AbCdEf; HSID=xyz", cookie)
+        assertTrue('\r' !in cookie && '\n' !in cookie)
+    }
 }

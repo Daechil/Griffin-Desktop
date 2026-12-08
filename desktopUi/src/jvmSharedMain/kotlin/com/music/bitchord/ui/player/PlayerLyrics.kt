@@ -3456,7 +3456,8 @@ internal fun rememberLyricsTranslation(
                 is LyricsTranslationResult.Translated -> {
                     translationState = result.toUiState()
                     wantTranslation = true
-                    LyricsViewMemory.translation.value = true
+                    // A quiet auto-translation must not overwrite the listener's own toggle for later tracks.
+                    if (!quiet) LyricsViewMemory.translation.value = true
                     translationTransition++
                     if (!quiet) haptics.play(Haptic.ToggleOn)
                 }

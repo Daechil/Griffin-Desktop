@@ -70,6 +70,12 @@ internal object DesktopLicenses {
                     "The backdrop blur behind the floating bars, as on Android.",
                 ),
                 DesktopLicense("SLF4J", "MIT", "https://www.slf4j.org"),
+                DesktopLicense(
+                    "Pretendard",
+                    "OFL-1.1",
+                    "https://github.com/orioncactus/pretendard",
+                    "The bundled interface typeface; licence text in PRETENDARD_OFL_LICENSE.txt.",
+                ),
             ),
         ),
         DesktopLicenseGroup(

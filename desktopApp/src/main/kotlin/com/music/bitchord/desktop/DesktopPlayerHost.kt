@@ -282,7 +282,12 @@ internal object DesktopPlayerHost : PlayerHost {
     }
 
     internal fun clearNotice(id: Long) {
-        if (notices.value?.id == id) notices.value = null
+        // CAS so a notice shown between the check and the clear is never wiped.
+        while (true) {
+            val cur = notices.value ?: break
+            if (cur.id != id) break
+            if (notices.compareAndSet(cur, null)) break
+        }
     }
 
     /** The desktop's signal-chain readout, supplied by the window that has the engine. */

@@ -7,7 +7,9 @@ import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -139,6 +141,15 @@ class DesktopSourceMatchTest {
             val matched = DesktopAddonSource.matches(config, target).single()
             assertNotNull(DesktopAddonSource.stream(config, matched, "LOSSLESS").getOrThrow())
         }
+    }
+
+    @Test
+    fun `a prefixed id no source owns is not taken for a YouTube id`() = runBlocking {
+        val foreign = song("legacy:abc123", "Shayar", "Prabhakar Raj", "4:08")
+        // resolve and resolveLive search YouTube for any row without a YouTube original.
+        assertFalse(DesktopSourceRegistry.hasYouTubeOriginal(foreign))
+        assertNull(DesktopSourceRegistry.youTubeIdentity(foreign))
+        assertTrue(DesktopSourceRegistry.hasYouTubeOriginal(target))
     }
 
     private suspend fun withAddon(

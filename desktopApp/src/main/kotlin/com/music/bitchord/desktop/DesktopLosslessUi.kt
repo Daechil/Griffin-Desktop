@@ -33,6 +33,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -53,6 +54,8 @@ internal object DesktopLosslessVerifier {
         val error: String? = null,
         val queueIndex: Int = 1,
         val queueTotal: Int = 1,
+        /** Which run of [startVerification] this is, so a superseded run's callbacks touch nothing. */
+        val attemptId: Long = 0,
     )
 
     private val lock = Any()
@@ -65,7 +68,9 @@ internal object DesktopLosslessVerifier {
     val pending: StateFlow<Pending?> get() = _pending
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile
     private var job: Job? = null
+    private val attempts = java.util.concurrent.atomic.AtomicLong()
 
     fun isSuppressed(kind: DesktopSourceKind): Boolean = synchronized(lock) { kind in suppressedInSession }
 
@@ -193,29 +198,29 @@ internal object DesktopLosslessVerifier {
 
     private fun startVerification(kind: DesktopSourceKind, queueIndex: Int, queueTotal: Int) {
         var hadBrowser = false
+        val attempt = attempts.incrementAndGet()
         _pending.value = Pending(
             kind = kind,
             stage = DesktopLosslessStage.PREPARING,
             queueIndex = queueIndex,
             queueTotal = queueTotal,
+            attemptId = attempt,
         )
+        fun ownUpdate(change: (Pending) -> Pending) =
+            _pending.update { p -> if (p?.attemptId == attempt) change(p) else p }
         job = scope.launch {
             runCatching {
                 DesktopLossless.verify(
                     kind = kind,
                     onRelayReady = { url ->
                         hadBrowser = true
-                        _pending.value?.takeIf { it.kind == kind }?.let {
-                            _pending.value = it.copy(relayUrl = url)
-                        }
+                        ownUpdate { it.copy(relayUrl = url) }
                     },
-                    onStage = { stage ->
-                        _pending.value?.takeIf { it.kind == kind }?.let {
-                            _pending.value = it.copy(stage = stage)
-                        }
-                    },
+                    onStage = { stage -> ownUpdate { it.copy(stage = stage) } },
                 )
             }.onSuccess {
+                // Superseded (dismissed, cancelled or retried) while finishing: the newer run owns the UI.
+                if (_pending.value?.attemptId != attempt) return@onSuccess
                 if (hadBrowser) {
                     DesktopWindowVisibility.show()
                 }
@@ -225,9 +230,7 @@ internal object DesktopLosslessVerifier {
                 advanceQueueAfterSuccess(kind)
             }.onFailure { error ->
                 if (error is CancellationException && error !is TimeoutCancellationException) return@onFailure
-                _pending.value?.takeIf { it.kind == kind }?.let {
-                    _pending.value = it.copy(error = failureMessage(error))
-                }
+                ownUpdate { it.copy(error = failureMessage(error)) }
             }
         }
     }

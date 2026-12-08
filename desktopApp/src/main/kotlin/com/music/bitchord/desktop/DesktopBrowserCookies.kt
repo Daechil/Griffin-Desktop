@@ -131,7 +131,7 @@ internal object DesktopBrowserCookies {
                 }
             }
         }
-        Result.Session(cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+        Result.Session(jarOf(cookies))
     }
 
     private fun readChromium(database: Path, profile: Profile): Result {
@@ -168,7 +168,7 @@ internal object DesktopBrowserCookies {
                     }
                 }
             }
-            val jar = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            val jar = jarOf(cookies)
             when {
                 !hasSigningSecret(jar) && appBoundSigningCookie -> Result.Unavailable(
                     DesktopStrings[
@@ -297,6 +297,11 @@ internal object DesktopBrowserCookies {
     private val APP_BOUND_PREFIX = "v20".toByteArray(Charsets.US_ASCII)
     private val DPAPI_PREFIX = "DPAPI".toByteArray(Charsets.US_ASCII)
     private val HIDDEN_CHROMIUM_PROFILES = setOf("Guest Profile", "System Profile")
+
+    /** The Cookie header value; a garbled entry with a line break would make OkHttp refuse it whole. */
+    private fun jarOf(cookies: Map<String, String>): String = cookies.entries
+        .filterNot { (name, value) -> '\r' in name || '\n' in name || '\r' in value || '\n' in value }
+        .joinToString("; ") { "${it.key}=${it.value}" }
 
     private fun ByteArray.hasPrefix(prefix: ByteArray): Boolean =
         size >= prefix.size && indices.take(prefix.size).all { this[it] == prefix[it] }

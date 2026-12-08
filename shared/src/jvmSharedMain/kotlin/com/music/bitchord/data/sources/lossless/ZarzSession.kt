@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources.lossless
 
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -315,7 +316,11 @@ class ZarzSession(val appVersion: String, private val userAgent: () -> String) {
                 TrackLog.w(TAG, "$appVersion: session refresh returned HTTP ${response.code}")
                 false
             }
-        }.onFailure { TrackLog.w(TAG, "$appVersion: session refresh failed: ${it.message}") }.getOrDefault(false)
+        }.onFailure {
+            // A cancelled caller is not a failed renewal: no warning, no false result to act on.
+            if (it is CancellationException) throw it
+            TrackLog.w(TAG, "$appVersion: session refresh failed: ${it.message}")
+        }.getOrDefault(false)
     }
 
     private suspend fun send(method: String, url: String, body: String?, headers: Map<String, String>): Reply =

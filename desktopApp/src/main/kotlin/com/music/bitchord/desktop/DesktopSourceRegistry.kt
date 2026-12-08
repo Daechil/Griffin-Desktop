@@ -136,6 +136,8 @@ internal object DesktopSourceRegistry {
         // A row picked from the Addons search is that addon's or nothing — no YouTube search and
         // Opus fetch behind it just to measure it. Left unmeasured, as in a party.
         DesktopAddonSource.parseTrack(song.videoId) != null -> null
+        // A prefixed id no registered source claims (e.g. a removed provider's row) is not a YouTube id.
+        DesktopModuleSource.parseTrack(song.videoId) == null && song.videoId.contains(':') -> null
         else -> youTubeMatches(song).firstOrNull()
     }
 
@@ -295,8 +297,8 @@ internal object DesktopSourceRegistry {
                     "No enabled music source is configured"
                 },
             )
-        // A held-back addon row carries that addon's id, which means nothing to YouTube.
-        val target = if (heldBack) youtube.match(song) ?: error("No other source has a copy of this track") else song
+        // A held-back addon row, or a prefixed id no source owns, means nothing to YouTube as an id.
+        val target = if (!hasYouTubeOriginal(song)) youtube.match(song) ?: error("No other source has a copy of this track") else song
         youtube.resolve(target, quality).fold(
             onSuccess = { it ?: error("${youtube.descriptor.name} did not return an audio stream") },
             onFailure = { throw it },
@@ -314,7 +316,9 @@ internal object DesktopSourceRegistry {
     ): Result<DesktopLiveResolution> = runCatching {
         val available = playbackAdapters(quality)
         val owned = available.any { it.owns(song) } ||
-            DesktopModuleSource.parseTrack(song.videoId) != null
+            DesktopModuleSource.parseTrack(song.videoId) != null ||
+            // Not a YouTube id, so there is no YouTube leg to race: [resolve] searches for it instead.
+            !hasYouTubeOriginal(song)
         if (owned) {
             return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
@@ -551,7 +555,9 @@ internal object DesktopSourceRegistry {
     fun hasYouTubeOriginal(song: Song): Boolean =
         DesktopAddonSource.parseTrack(song.videoId) == null &&
             DesktopModuleSource.parseTrack(song.videoId) == null &&
-            song.videoId.isNotBlank()
+            song.videoId.isNotBlank() &&
+            // YouTube ids never carry a colon; any other prefixed id is some other catalogue's.
+            !song.videoId.contains(':')
 
     /** The configured source a stream came from, for a log line. */
     internal fun sourceNameFor(stream: DesktopStream): String =
