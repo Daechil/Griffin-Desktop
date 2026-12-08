@@ -33,16 +33,20 @@ enum class DesktopCanvasSource { SPOTIFY, OTHER }
  */
 internal fun String.normalizeForCanvasMatch(): String =
     Normalizer.normalize(this, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(COMBINING_MARKS, "")
         .lowercase(Locale.ROOT)
-        .replace(Regex("[^a-z0-9 ]"), " ")
-        .replace(Regex("\\s+"), " ")
+        .replace(NON_ALNUM_SPACE, " ")
+        .replace(MULTI_WHITESPACE, " ")
         .trim()
 
 internal fun splitCanvasArtists(raw: String): List<String> =
     raw.split(ARTIST_SEPARATORS)
         .map { it.normalizeForCanvasMatch() }
         .filter { it.isNotBlank() }
+
+private val COMBINING_MARKS = Regex("\\p{M}+")
+private val NON_ALNUM_SPACE = Regex("[^a-z0-9 ]")
+private val MULTI_WHITESPACE = Regex("\\s+")
 
 private val ARTIST_SEPARATORS = Regex(
     "(?:\\s*,\\s*|\\s*&\\s*|\\s+×\\s+|\\s+x\\s+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)",
@@ -353,13 +357,13 @@ internal object DesktopAppleMusicCanvas {
 
         val html = canvasGet(WEB_PLAYER)
         val scripts = html?.let {
-            Regex("""/assets/index(?:-legacy)?[~-][A-Za-z0-9_-]+\.js""")
+            INDEX_SCRIPT_REGEX
                 .findAll(it).map(MatchResult::value).distinct().toList()
         }.orEmpty()
 
         for (path in scripts) {
             val script = canvasGet("https://music.apple.com$path") ?: continue
-            val candidates = Regex("""ey[A-Za-z0-9_-]+\.ey[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
+            val candidates = JWT_REGEX
                 .findAll(script)
                 .map(MatchResult::value)
                 .distinct()
@@ -393,6 +397,8 @@ internal object DesktopAppleMusicCanvas {
             payload(jwt)?.get("root_https_origin")?.toString()?.contains("music.apple.com") == true
 
     private const val TOKEN_RETRY_MS = 30L * 60 * 1000
+    private val INDEX_SCRIPT_REGEX = Regex("""/assets/index(?:-legacy)?[~-][A-Za-z0-9_-]+\.js""")
+    private val JWT_REGEX = Regex("""ey[A-Za-z0-9_-]+\.ey[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
 }
 
 // ── Tidal ───────────────────────────────────────────────────────────────────

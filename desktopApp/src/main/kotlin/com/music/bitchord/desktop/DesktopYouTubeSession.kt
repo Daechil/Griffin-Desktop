@@ -1,7 +1,6 @@
 package com.music.bitchord.desktop
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import com.music.bitchord.data.runCatchingCancellable
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -26,7 +25,6 @@ internal object DesktopYouTubeSession {
 
     private val visitorData = AtomicReference<String?>(null)
     private val visitorPattern = Regex("""Cg[A-Za-z0-9_%-]{40,}""")
-    private val client = HttpClient(CIO)
 
     /**
      * Whether the visitor id in hand came from the signed-in shell rather than being minted
@@ -38,8 +36,8 @@ internal object DesktopYouTubeSession {
     /** Returns the current visitor id, minting one once for this process. */
     suspend fun ensureVisitorData(refresh: Boolean = false): String? {
         if (!refresh) visitorData.get()?.let { return it }
-        val minted = runCatching {
-            val body = client.get("https://www.youtube.com/sw.js_data") {
+        val minted = runCatchingCancellable {
+            val body = DesktopHttp.client.get("https://www.youtube.com/sw.js_data") {
                 header("User-Agent", WEB_USER_AGENT)
             }.bodyAsText()
             findVisitorData(Json.parseToJsonElement(body.substringAfter("\n", body.drop(5))))
@@ -56,8 +54,8 @@ internal object DesktopYouTubeSession {
      * and adopts its visitor id.
      */
     suspend fun adoptSessionScope(cookie: String): DesktopYouTubeAuth.Session? {
-        val html = runCatching {
-            client.get("https://music.youtube.com/") {
+        val html = runCatchingCancellable {
+            DesktopHttp.client.get("https://music.youtube.com/") {
                 header("User-Agent", WEB_USER_AGENT)
                 header("Accept-Language", "en-US,en;q=0.9")
                 header("Cookie", cookie)

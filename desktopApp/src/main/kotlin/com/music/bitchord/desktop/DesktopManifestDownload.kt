@@ -112,39 +112,38 @@ internal object DesktopManifestDownload {
      * and FLAC last, so "the first template in the file" is the 97 kbps one.
      */
     internal fun parseDash(manifest: String): Plan {
-        if (Regex("<ContentProtection", RegexOption.IGNORE_CASE).containsMatchIn(manifest)) {
+        if (CONTENT_PROTECTION_REGEX.containsMatchIn(manifest)) {
             error("Encrypted DASH cannot be saved")
         }
-        if (Regex("<Period[\\s>]").findAll(manifest).count() > 1) error("Multi-period DASH cannot be saved")
-        val scope = bestRendition(manifest)?.takeIf { Regex("<SegmentTemplate", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        if (PERIOD_TAG_REGEX.findAll(manifest).count() > 1) error("Multi-period DASH cannot be saved")
+        val scope = bestRendition(manifest)?.takeIf { SEGMENT_TEMPLATE_TAG_REGEX.containsMatchIn(it) }
             ?: manifest
-        val template = Regex("<SegmentTemplate([^>]*)>", RegexOption.IGNORE_CASE).find(scope)?.groupValues?.get(1)
+        val template = SEGMENT_TEMPLATE_ATTRS_REGEX.find(scope)?.groupValues?.get(1)
             ?: error("DASH manifest has no segment template")
-        fun attr(name: String) =
-            Regex("""\b$name\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE).find(template)?.groupValues?.get(1)
+        fun attr(regex: Regex) = regex.find(template)?.groupValues?.get(1)
 
-        val initialization = attr("initialization")?.let(::unescape) ?: error("DASH manifest has no initialization segment")
-        val mediaTemplate = attr("media")?.let(::unescape) ?: error("DASH manifest has no media template")
+        val initialization = attr(ATTR_INITIALIZATION_REGEX)?.let(::unescape) ?: error("DASH manifest has no initialization segment")
+        val mediaTemplate = attr(ATTR_MEDIA_REGEX)?.let(::unescape) ?: error("DASH manifest has no media template")
         if (!mediaTemplate.contains("\$Number\$")) error("Unsupported DASH media template")
-        val timescale = attr("timescale")?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
-        val startNumber = attr("startNumber")?.toIntOrNull() ?: 1
+        val timescale = attr(ATTR_TIMESCALE_REGEX)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
+        val startNumber = attr(ATTR_START_NUMBER_REGEX)?.toIntOrNull() ?: 1
 
         var count = 0
-        Regex("<SegmentTimeline>(.*?)</SegmentTimeline>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        SEGMENT_TIMELINE_REGEX
             .find(scope)?.groupValues?.get(1)
             ?.let { timeline ->
-                Regex("<S\\b([^>]*)/?>", RegexOption.IGNORE_CASE).findAll(timeline).forEach { entry ->
+                TIMELINE_ENTRY_REGEX.findAll(timeline).forEach { entry ->
                     val body = entry.groupValues[1]
-                    if (Regex("""\bd\s*=\s*"\d+"""").containsMatchIn(body)) {
+                    if (TIMELINE_DURATION_ATTR_REGEX.containsMatchIn(body)) {
                         // `r` is how many times the entry *repeats*: r="56" is 57 segments.
-                        count += (Regex("""\br\s*=\s*"(\d+)"""").find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 0) + 1
+                        count += (TIMELINE_REPEAT_ATTR_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 0) + 1
                     }
                 }
             }
         if (count == 0) {
-            val d = attr("duration")?.toLongOrNull()?.takeIf { it > 0 }
+            val d = attr(ATTR_DURATION_REGEX)?.toLongOrNull()?.takeIf { it > 0 }
                 ?: error("DASH manifest has neither a timeline nor a segment duration")
-            val total = Regex("""mediaPresentationDuration\s*=\s*"([^"]*)"""").find(manifest)
+            val total = MEDIA_PRESENTATION_DURATION_REGEX.find(manifest)
                 ?.groupValues?.get(1)?.let(::isoSeconds)
                 ?: error("DASH manifest states no duration")
             count = max(1, ceil(total / (d / timescale)).toInt())
@@ -153,18 +152,15 @@ internal object DesktopManifestDownload {
     }
 
     /** The body of the rendition to keep, or null when the manifest lists none. */
-    private fun bestRendition(manifest: String): String? = Regex(
-        """<Representation\b([^>]*?)(?:/>|>(.*?)</Representation>)""",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    ).findAll(manifest).maxWithOrNull(
+    private fun bestRendition(manifest: String): String? = REPRESENTATION_REGEX.findAll(manifest).maxWithOrNull(
         compareBy(
             { match ->
-                val codecs = Regex("""\bcodecs\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+                val codecs = CODECS_ATTR_REGEX
                     .find(match.groupValues[1])?.groupValues?.get(1).orEmpty().lowercase(Locale.ROOT)
                 codecs.startsWith("flac") || codecs.startsWith("alac")
             },
             { match ->
-                Regex("""\bbandwidth\s*=\s*"(\d+)"""", RegexOption.IGNORE_CASE)
+                BANDWIDTH_ATTR_REGEX
                     .find(match.groupValues[1])?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             },
         ),
@@ -175,7 +171,7 @@ internal object DesktopManifestDownload {
 
     /** `PT3M50.461S` → `230.461`. */
     private fun isoSeconds(value: String): Double? {
-        val match = Regex("""PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?""").find(value) ?: return null
+        val match = ISO_DURATION_REGEX.find(value) ?: return null
         val (h, m, s) = match.destructured
         return ((h.toDoubleOrNull() ?: 0.0) * 3600 + (m.toDoubleOrNull() ?: 0.0) * 60 + (s.toDoubleOrNull() ?: 0.0))
             .takeIf { it > 0 }
@@ -186,12 +182,38 @@ internal object DesktopManifestDownload {
     internal fun hlsSegments(playlist: String): Pair<String, List<String>> {
         if (!playlist.startsWith("#EXTM3U")) error("Invalid HLS playlist")
         if (playlist.contains("#EXT-X-KEY:") && !playlist.contains("METHOD=NONE")) error("Encrypted HLS cannot be saved")
-        val init = Regex("""#EXT-X-MAP:.*URI="([^"]+)"""").find(playlist)?.groupValues?.get(1)
+        val init = HLS_MAP_URI_REGEX.find(playlist)?.groupValues?.get(1)
             ?: error("HLS playlist has no initialisation segment")
         val media = playlist.lineSequence().map(String::trim).filter { it.isNotEmpty() && !it.startsWith('#') }.toList()
         if (media.isEmpty()) error("HLS playlist has no fragments")
         return init to media
     }
+
+    private val CONTENT_PROTECTION_REGEX = Regex("<ContentProtection", RegexOption.IGNORE_CASE)
+    private val PERIOD_TAG_REGEX = Regex("<Period[\\s>]")
+    private val SEGMENT_TEMPLATE_TAG_REGEX = Regex("<SegmentTemplate", RegexOption.IGNORE_CASE)
+    private val SEGMENT_TEMPLATE_ATTRS_REGEX = Regex("<SegmentTemplate([^>]*)>", RegexOption.IGNORE_CASE)
+    private val ATTR_INITIALIZATION_REGEX = Regex("""\binitialization\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val ATTR_MEDIA_REGEX = Regex("""\bmedia\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val ATTR_TIMESCALE_REGEX = Regex("""\btimescale\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val ATTR_START_NUMBER_REGEX = Regex("""\bstartNumber\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val ATTR_DURATION_REGEX = Regex("""\bduration\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val SEGMENT_TIMELINE_REGEX = Regex(
+        "<SegmentTimeline>(.*?)</SegmentTimeline>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val TIMELINE_ENTRY_REGEX = Regex("<S\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
+    private val TIMELINE_DURATION_ATTR_REGEX = Regex("""\bd\s*=\s*"\d+"""")
+    private val TIMELINE_REPEAT_ATTR_REGEX = Regex("""\br\s*=\s*"(\d+)"""")
+    private val MEDIA_PRESENTATION_DURATION_REGEX = Regex("""mediaPresentationDuration\s*=\s*"([^"]*)"""")
+    private val REPRESENTATION_REGEX = Regex(
+        """<Representation\b([^>]*?)(?:/>|>(.*?)</Representation>)""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val CODECS_ATTR_REGEX = Regex("""\bcodecs\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val BANDWIDTH_ATTR_REGEX = Regex("""\bbandwidth\s*=\s*"(\d+)"""", RegexOption.IGNORE_CASE)
+    private val ISO_DURATION_REGEX = Regex("""PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?""")
+    private val HLS_MAP_URI_REGEX = Regex("""#EXT-X-MAP:.*URI="([^"]+)"""")
 
     // ── FLAC ─────────────────────────────────────────────────────────────
 

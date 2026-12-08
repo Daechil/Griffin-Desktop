@@ -33,6 +33,7 @@ internal object DesktopLinuxAudioWatcher {
 
     private const val CARDS = "/proc/asound/cards"
     private const val POLL_MS = 3_000L
+    private val CARDS_WHITESPACE = Regex("\\s+")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -59,6 +60,6 @@ internal object DesktopLinuxAudioWatcher {
 
     /** The cards file's text, normalised so formatting churn does not count as a change. */
     private fun readCards(): String = runCatching {
-        File(CARDS).readText().trim().replace(Regex("\\s+"), " ")
+        File(CARDS).readText().trim().replace(CARDS_WHITESPACE, " ")
     }.getOrDefault("")
 }

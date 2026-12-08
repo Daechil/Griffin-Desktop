@@ -2,6 +2,7 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.graalvm.polyglot.Context
 import org.graalvm.polyglot.HostAccess
+import org.graalvm.polyglot.io.IOAccess
 import org.graalvm.polyglot.proxy.ProxyExecutable
 import java.net.URI
 import java.net.http.HttpClient
@@ -29,6 +31,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
 internal data class DesktopSpineModule(
@@ -83,17 +86,21 @@ private data class DesktopModuleStreamTrack(
     @SerialName("bitrate") val bitrate: Int? = null,
 )
 
-private data class DesktopHttpResponse(
+internal data class DesktopHttpResponse(
     val status: Int,
     val body: String,
     val headers: Map<String, String>,
 )
 
+internal interface DesktopModuleRuntime : AutoCloseable {
+    fun call(functionName: String, args: List<Any?>): String
+}
+
 /** A JSON object that must enter Graal as a guest value, not a host object. */
 private data class DesktopJsJson(val value: String)
 
 /** Minimal blocking HTTP bridge used only from the restricted module context. */
-private object DesktopModuleHttp {
+internal object DesktopModuleHttp {
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
@@ -142,14 +149,14 @@ private object DesktopModuleHttp {
 }
 
 /** JVM host for the same module shape used by Android's Spine/Ricky sources. */
-private class DesktopModuleEngine(
+internal class DesktopModuleEngine(
     private val jsCode: String,
     private val baseUrl: String,
-) : AutoCloseable {
+) : DesktopModuleRuntime {
     private val context = Context.newBuilder("js")
         .allowHostAccess(HostAccess.NONE)
         .allowHostClassLookup { false }
-        .allowIO(false)
+        .allowIO(IOAccess.NONE)
         .allowNativeAccess(false)
         .allowCreateThread(false)
         .build()
@@ -210,7 +217,7 @@ private class DesktopModuleEngine(
         }
     }
 
-    fun call(functionName: String, args: List<Any?>): String {
+    override fun call(functionName: String, args: List<Any?>): String {
         val function = context.getBindings("js").getMember("__spine_mod")
             ?.getMember(functionName)
         check(function != null && function.canExecute()) {
@@ -274,10 +281,14 @@ private class DesktopModuleEngine(
 
     private companion object {
         const val CALL_TIMEOUT_NS = 45_000_000_000L
+        val EXPORT_TEMPLATE_REGEX = Regex("""^export\s+const\s+\w+\s*=\s*`""")
+        val EXPORT_DEFAULT_REGEX = Regex("""\bexport\s+default\s+(?=function|class|const|let|var|async)""")
+        val EXPORT_DECL_REGEX = Regex("""\bexport\s+(const|let|var|function|class|async)\b""")
+        val EXPORT_BLOCK_REGEX = Regex("""\bexport\s*\{[^}]*\}\s*;?""")
 
         fun preprocessModuleCode(jsCode: String): String {
             val code = jsCode.trim()
-            val template = Regex("""^export\s+const\s+\w+\s*=\s*`""").find(code)
+            val template = EXPORT_TEMPLATE_REGEX.find(code)
             if (template != null) {
                 val start = template.range.last + 1
                 var index = start
@@ -288,9 +299,9 @@ private class DesktopModuleEngine(
                 }
             }
             return code
-                .replace(Regex("""\bexport\s+default\s+(?=function|class|const|let|var|async)"""), "")
-                .replace(Regex("""\bexport\s+(const|let|var|function|class|async)\b"""), "$1")
-                .replace(Regex("""\bexport\s*\{[^}]*\}\s*;?"""), "")
+                .replace(EXPORT_DEFAULT_REGEX, "")
+                .replace(EXPORT_DECL_REGEX, "$1")
+                .replace(EXPORT_BLOCK_REGEX, "")
         }
 
         val POLYFILLS = """
@@ -362,20 +373,45 @@ private class DesktopModuleEngine(
     }
 }
 
-private class DesktopModuleManager {
+internal class DesktopModuleManager(
+    private val fetchText: (String) -> DesktopHttpResponse = DesktopModuleHttp::get,
+    private val engineFactory: (String, String) -> DesktopModuleRuntime = ::DesktopModuleEngine,
+    registerShutdownHook: Boolean = true,
+) {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         explicitNulls = false
     }
-    private val engines = ConcurrentHashMap<String, DesktopModuleEngine>()
+    private val engines = ConcurrentHashMap<String, DesktopModuleRuntime>()
     private val locks = ConcurrentHashMap<String, Mutex>()
+    private val loadLocks = ConcurrentHashMap<String, Mutex>()
+    private val epoch = AtomicLong(0L)
     @Volatile private var cachedIndex: Pair<String, List<DesktopSpineModule>>? = null
 
+    init {
+        if (registerShutdownHook) {
+            try {
+                Runtime.getRuntime().addShutdownHook(
+                    Thread(
+                        { close() },
+                        "bitchord-modules-shutdown",
+                    ),
+                )
+            } catch (_: IllegalStateException) {
+                // JVM is already shutting down.
+            } catch (_: SecurityException) {
+                // Restricted runtime without shutdown hook permission.
+            } catch (_: LinkageError) {
+                // Guard against unexpected class-loading / runtime linkage issues.
+            }
+        }
+    }
+
     suspend fun modules(indexUrl: String): Result<List<DesktopSpineModule>> = withContext(Dispatchers.IO) {
-        runCatching {
-            cachedIndex?.takeIf { it.first == indexUrl }?.second?.let { return@runCatching it }
-            val response = DesktopModuleHttp.get(indexUrl)
+        runCatchingCancellable {
+            cachedIndex?.takeIf { it.first == indexUrl }?.second?.let { return@runCatchingCancellable it }
+            val response = fetchText(indexUrl)
             check(response.status in 200..299) { "Module index returned HTTP ${response.status}" }
             val modules = parseIndex(response.body)
             cachedIndex = indexUrl to modules
@@ -397,18 +433,32 @@ private class DesktopModuleManager {
             .distinctBy(DesktopSpineModule::id)
     }
 
-    suspend fun load(module: DesktopSpineModule, indexUrl: String): Result<DesktopModuleEngine> =
+    suspend fun load(module: DesktopSpineModule, indexUrl: String): Result<DesktopModuleRuntime> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val key = moduleKey(indexUrl, module.id)
-                engines[key]?.let { return@runCatching it }
-                val downloadUrl = URI.create(indexUrl).resolve(module.download).toString()
-                val response = DesktopModuleHttp.get(downloadUrl)
-                check(response.status in 200..299) { "Module ${module.id} returned HTTP ${response.status}" }
-                val engine = DesktopModuleEngine(response.body, URI.create(downloadUrl).resolve(".").toString())
-                engines[key] = engine
-                locks.putIfAbsent(key, Mutex())
-                engine
+                engines[key]?.let { return@runCatchingCancellable it }
+                val loadLock = loadLocks.computeIfAbsent(key) { Mutex() }
+                loadLock.withLock {
+                    engines[key]?.let { return@withLock it }
+                    val loadEpoch = epoch.get()
+                    val downloadUrl = URI.create(indexUrl).resolve(module.download).toString()
+                    val response = fetchText(downloadUrl)
+                    check(response.status in 200..299) { "Module ${module.id} returned HTTP ${response.status}" }
+                    val engine = engineFactory(response.body, URI.create(downloadUrl).resolve(".").toString())
+                    if (epoch.get() != loadEpoch) {
+                        runCatching { engine.close() }
+                        error("Module manager closed while loading ${module.id}")
+                    }
+                    val previous = engines.putIfAbsent(key, engine)
+                    if (previous != null) {
+                        runCatching { engine.close() }
+                        previous
+                    } else {
+                        locks.computeIfAbsent(key) { Mutex() }
+                        engine
+                    }
+                }
             }
         }
 
@@ -419,14 +469,18 @@ private class DesktopModuleManager {
         args: List<Any?>,
     ): Result<String> {
         val engine = load(module, indexUrl).getOrElse { return Result.failure(it) }
-        val lock = locks.getOrPut(moduleKey(indexUrl, module.id)) { Mutex() }
-        return runCatching { lock.withLock { engine.call(functionName, args) } }
+        val lock = locks.computeIfAbsent(moduleKey(indexUrl, module.id)) { Mutex() }
+        return runCatchingCancellable { lock.withLock { engine.call(functionName, args) } }
     }
 
     fun close() {
-        engines.values.forEach { runCatching { it.close() } }
-        engines.clear()
+        epoch.incrementAndGet()
+        val keys = engines.keys.toList()
+        for (key in keys) {
+            engines.remove(key)?.let { engine -> runCatching { engine.close() } }
+        }
         locks.clear()
+        loadLocks.clear()
         cachedIndex = null
     }
 
@@ -475,7 +529,8 @@ internal object DesktopModuleSource {
     suspend fun search(config: DesktopSourceConfig, query: String, limit: Int): Result<List<SearchResult>> {
         if (!configured(config)) return Result.success(emptyList())
         val indexUrl = config.baseUrl.trim()
-        return manager.modules(indexUrl).mapCatching { modules ->
+        val modules = manager.modules(indexUrl).getOrElse { return Result.failure(it) }
+        return runCatchingCancellable {
             val perModule = coroutineScope {
                 modules.map { module ->
                     async { searchModule(module, config.id, indexUrl, query, limit) }
@@ -630,8 +685,8 @@ internal object DesktopModuleSource {
             "ATMOS" in value || "DOLBY" in value || "EAC3" in value || "E-AC-3" in value -> DOLBY
             "LOSSLESS" in value || "FLAC" in value || "ALAC" in value ||
                 "HI-RES" in value || "HIRES" in value || "24-BIT" in value -> LOSSLESS
-            Regex("\\b(320|256|192)\\s*KBPS\\b").containsMatchIn(value) || "HIGH" in value -> HIGH
-            Regex("\\b(64|96|128)\\s*KBPS\\b").containsMatchIn(value) || "LOW" in value -> LOW
+            HIGH_KBPS_REGEX.containsMatchIn(value) || "HIGH" in value -> HIGH
+            LOW_KBPS_REGEX.containsMatchIn(value) || "LOW" in value -> LOW
             else -> null
         }
     }
@@ -653,7 +708,7 @@ internal object DesktopModuleSource {
 
     private fun bitrateOf(quality: String?, url: String): Int? {
         val text = "${quality.orEmpty()} $url"
-        return Regex("\\b(8|16|32|48|64|96|128|160|192|256|320|512|768|1411)\\s*kbps\\b", RegexOption.IGNORE_CASE)
+        return BITRATE_KBPS_REGEX
             .find(text)?.groupValues?.get(1)?.toIntOrNull()
             ?: when (qualityTier(quality.orEmpty())) { HIGH -> 320; LOW -> 128; else -> null }
     }
@@ -667,5 +722,11 @@ internal object DesktopModuleSource {
         return pathStart >= 0 && url.indexOf(origin, pathStart) >= 0
     }
 
+    private val HIGH_KBPS_REGEX = Regex("\\b(320|256|192)\\s*KBPS\\b")
+    private val LOW_KBPS_REGEX = Regex("\\b(64|96|128)\\s*KBPS\\b")
+    private val BITRATE_KBPS_REGEX = Regex(
+        "\\b(8|16|32|48|64|96|128|160|192|256|320|512|768|1411)\\s*kbps\\b",
+        RegexOption.IGNORE_CASE,
+    )
     private val AUDIO_EXTENSIONS = setOf("flac", "alac", "wav", "aiff", "mp3", "aac", "m4a", "webm", "opus")
 }

@@ -1,8 +1,13 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -26,6 +31,7 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Signs into YouTube Music using a real Chromium browser already installed on the user's machine
@@ -57,9 +63,53 @@ internal object DesktopSystemBrowserSignIn {
             .build()
     }
 
+    private const val DETECT_CACHE_TTL_NS = 5L * 60L * 1_000_000_000L
+
+    private data class CachedDetection(
+        val browser: SystemBrowser?,
+        val expiresAtNanos: Long,
+    )
+
+    private val detectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val detectLock = Any()
+    private val refreshing = AtomicBoolean(false)
+
+    @Volatile
+    private var cachedDetection: CachedDetection? = null
+
+    internal var browserDetector: () -> SystemBrowser? = ::detectBrowser
+
+    internal fun resetDetectionCache() {
+        cachedDetection = null
+        refreshing.set(false)
+    }
+
     /** The preferred installed browser on this machine, or null if none is found. */
     val detected: SystemBrowser?
-        get() = detectBrowser()
+        get() {
+            val now = System.nanoTime()
+            val cached = cachedDetection
+            if (cached != null) {
+                if (now >= cached.expiresAtNanos && refreshing.compareAndSet(false, true)) {
+                    detectScope.launch {
+                        try {
+                            val fresh = runCatchingCancellable { browserDetector() }.getOrNull()
+                            cachedDetection = CachedDetection(fresh, System.nanoTime() + DETECT_CACHE_TTL_NS)
+                        } finally {
+                            refreshing.set(false)
+                        }
+                    }
+                }
+                return cached.browser
+            }
+            return synchronized(detectLock) {
+                val again = cachedDetection
+                if (again != null) return@synchronized again.browser
+                val found = runCatching { browserDetector() }.getOrNull()
+                cachedDetection = CachedDetection(found, System.nanoTime() + DETECT_CACHE_TTL_NS)
+                found
+            }
+        }
 
     /** Whether a real installed browser can be launched for sign-in. */
     val available: Boolean
@@ -138,7 +188,9 @@ internal object DesktopSystemBrowserSignIn {
             @Suppress("UNREACHABLE_CODE")
             error("unreachable")
         } finally {
-            closeBrowserQuietly(port, process)
+            withContext(NonCancellable) {
+                closeBrowserQuietly(port, process)
+            }
         }
     }
 
@@ -206,7 +258,7 @@ internal object DesktopSystemBrowserSignIn {
         return buildCookieHeader(cookies).takeIf { it.isNotBlank() }
     }
 
-    private fun closeBrowserQuietly(port: Int, process: Process) {
+    private suspend fun closeBrowserQuietly(port: Int, process: Process) = withContext(NonCancellable + Dispatchers.IO) {
         runCatching {
             val req = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/json/version"))
                 .timeout(Duration.ofSeconds(1))
@@ -221,9 +273,33 @@ internal object DesktopSystemBrowserSignIn {
                 }
             }
         }
+        terminateProcessTree(process)
+    }
+
+    internal fun terminateProcessTree(
+        process: Process,
+        gracefulWaitMs: Long = 2_000L,
+        destroyWaitMs: Long = 1_000L,
+    ) {
         runCatching {
-            if (!process.waitFor(2, TimeUnit.SECONDS)) {
+            if (!process.waitFor(gracefulWaitMs, TimeUnit.MILLISECONDS)) {
+                val descendants = runCatching { process.descendants().toList() }.getOrDefault(emptyList())
                 process.destroy()
+                if (!process.waitFor(destroyWaitMs, TimeUnit.MILLISECONDS)) {
+                    runCatching {
+                        process.descendants().forEach { child ->
+                            runCatching { child.destroyForcibly() }
+                        }
+                    }
+                    descendants.forEach { child ->
+                        runCatching { if (child.isAlive) child.destroyForcibly() }
+                    }
+                    process.destroyForcibly()
+                } else {
+                    descendants.forEach { child ->
+                        runCatching { if (child.isAlive) child.destroyForcibly() }
+                    }
+                }
             }
         }
     }
@@ -233,11 +309,11 @@ internal object DesktopSystemBrowserSignIn {
         payload: String,
         expectedId: Int,
         timeoutSeconds: Long = 5,
-    ): JsonObject? = runCatching {
+    ): JsonObject? = runCatchingCancellable {
         val responseFuture = CompletableFuture<JsonObject?>()
         val buffer = StringBuilder()
 
-        val ws = httpClient.newWebSocketBuilder()
+        val wsFuture = httpClient.newWebSocketBuilder()
             .connectTimeout(Duration.ofSeconds(3))
             .buildAsync(
                 URI(wsUrl),
@@ -258,18 +334,44 @@ internal object DesktopSystemBrowserSignIn {
                         return CompletableFuture.completedFuture(null)
                     }
 
+                    override fun onClose(
+                        webSocket: WebSocket,
+                        statusCode: Int,
+                        reason: String?,
+                    ): CompletionStage<*> {
+                        responseFuture.complete(null)
+                        return CompletableFuture.completedFuture(null)
+                    }
+
                     override fun onError(webSocket: WebSocket, error: Throwable) {
                         responseFuture.complete(null)
                     }
                 },
             )
-            .get(timeoutSeconds, TimeUnit.SECONDS)
 
+        val ws = try {
+            wsFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (e: Throwable) {
+            wsFuture.cancel(true)
+            wsFuture.whenComplete { socket, _ -> runCatching { socket?.abort() } }
+            throw e
+        }
+
+        var closedGracefully = false
         try {
             ws.sendText(payload, true).get(timeoutSeconds, TimeUnit.SECONDS)
-            responseFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+            val result = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+            if (result != null) {
+                closedGracefully = runCatching {
+                    ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(1, TimeUnit.SECONDS)
+                    true
+                }.getOrDefault(false)
+            }
+            result
         } finally {
-            runCatching { ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(1, TimeUnit.SECONDS) }
+            if (!closedGracefully) {
+                runCatching { ws.abort() }
+            }
         }
     }.getOrNull()
 

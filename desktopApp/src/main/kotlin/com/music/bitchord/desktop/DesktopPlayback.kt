@@ -3,6 +3,7 @@ package com.music.bitchord.desktop
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.innertube.StreamResolver
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -182,7 +183,7 @@ data class DesktopStreamFormat(
  * whichever client minted the URL.
  */
 internal object DesktopStreamClient {
-    suspend fun resolve(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatching {
+    suspend fun resolve(song: Song, maxKbps: Int = Int.MAX_VALUE): Result<DesktopStream> = runCatchingCancellable {
         val url = withContext(Dispatchers.IO) {
             ceiling.set(maxKbps)
             try {

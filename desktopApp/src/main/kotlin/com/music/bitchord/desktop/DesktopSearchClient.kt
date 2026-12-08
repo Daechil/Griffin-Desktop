@@ -2,6 +2,7 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.innertube.Innertube
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.model.ArtistPage
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
@@ -138,9 +139,9 @@ object DesktopSearchClient {
 
     suspend fun searchSuggestions(input: String): Result<List<String>> = YtMusicRepository.searchSuggestions(input)
 
-    suspend fun accountMenu(): Result<JsonObject> = runCatching { Innertube.accountMenu() }
+    suspend fun accountMenu(): Result<JsonObject> = runCatchingCancellable { Innertube.accountMenu() }
 
-    suspend fun accountsList(): Result<JsonObject> = runCatching { Innertube.accountsList() }
+    suspend fun accountsList(): Result<JsonObject> = runCatchingCancellable { Innertube.accountsList() }
 
     /** The account's own playlists among a library shelf's items — the ones an edit can target. */
     internal fun userPlaylists(items: List<com.music.bitchord.data.model.ShelfItem>) =

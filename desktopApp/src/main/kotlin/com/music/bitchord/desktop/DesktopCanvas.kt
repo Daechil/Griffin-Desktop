@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
@@ -180,7 +181,7 @@ object DesktopCanvasClient {
         accept: (DesktopCanvasArtwork) -> Boolean,
     ): DesktopCanvasArtwork? {
         for (source in sources) {
-            val found = runCatching { source() }.getOrNull() ?: continue
+            val found = runCatchingCancellable { source() }.getOrNull() ?: continue
             if (!accept(found)) continue
             return found
         }
@@ -194,9 +195,11 @@ object DesktopCanvasClient {
  */
 internal fun String.cleanedForCanvas(): String = replace(CANVAS_NOISE, " ")
     .substringBefore(" | ")
-    .replace(Regex("\\s+"), " ")
+    .replace(CANVAS_WHITESPACE, " ")
     .trim()
     .ifBlank { this }
+
+private val CANVAS_WHITESPACE = Regex("\\s+")
 
 private val CANVAS_NOISE = Regex(
     """\((?:from|official|lyrical|video|audio)[^)]*\)|\[[^]]*]|""" +

@@ -3,9 +3,8 @@ package com.music.bitchord.desktop
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.HttpTimeout
+import com.music.bitchord.data.runCatchingCancellable
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -391,7 +390,7 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
     }
 
     private suspend inline fun <reified T> fetch(url: String): Result<T> =
-        runCatching { json.decodeFromString<T>(body(url)) }
+        runCatchingCancellable { json.decodeFromString<T>(body(url)) }
 
     /** One GET, with the addon's own back-pressure honoured. */
     private suspend fun body(url: String): String = withContext(Dispatchers.IO) {
@@ -399,7 +398,8 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
         while (true) {
             (quietUntilMs - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it) }
 
-            val response = http.get(url) {
+            val response = DesktopHttp.client.get(url) {
+                timeout { requestTimeoutMillis = CALL_TIMEOUT_MS }
                 header("Accept", "application/json")
                 header("User-Agent", USER_AGENT)
             }
@@ -467,11 +467,6 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
             ignoreUnknownKeys = true
             explicitNulls = false
             coerceInputValues = true
-        }
-
-        /** A ceiling on the whole call: the spec asks addons to answer in seconds, not minutes. */
-        private val http = HttpClient(CIO) {
-            install(HttpTimeout) { requestTimeoutMillis = CALL_TIMEOUT_MS }
         }
 
         /** A base URL from whatever the user pasted. */
@@ -600,12 +595,12 @@ internal object DesktopAddonSource {
         config: DesktopSourceConfig,
         query: String,
         limit: Int,
-    ): Result<List<SearchResult>> = runCatching {
-        if (query.isBlank()) return@runCatching emptyList()
+    ): Result<List<SearchResult>> = runCatchingCancellable {
+        if (query.isBlank()) return@runCatchingCancellable emptyList()
         refreshPolicy(config)
         val tracks = client(config)
             .search(query, DesktopAddonClient.TIER_LOSSLESS)
-            .getOrElse { return@runCatching emptyList() }
+            .getOrElse { return@runCatchingCancellable emptyList() }
         tracks.asSequence()
             .filter { it.id.isNotBlank() && it.title.isNotBlank() }
             .take(limit)
@@ -658,9 +653,9 @@ internal object DesktopAddonSource {
         song: Song,
         quality: String?,
         picked: Boolean = false,
-    ): Result<DesktopStream?> = runCatching {
+    ): Result<DesktopStream?> = runCatchingCancellable {
         val reference = parseTrack(song.videoId)
-            ?: return@runCatching null
+            ?: return@runCatchingCancellable null
         refreshPolicy(config)
         val tier = tierFor(quality)
         val stereoOnly = picked && song.sourceQuality != null && song.sourceQuality != DesktopModuleSource.DOLBY
@@ -675,7 +670,7 @@ internal object DesktopAddonSource {
                         "${failure?.javaClass?.simpleName}: ${redact(failure?.message)}",
                 )
             }
-            return@runCatching fromRow(config, reference.trackId, tier)
+            return@runCatchingCancellable fromRow(config, reference.trackId, tier)
         }
         val url = answer.url.ifBlank { null }
         if (url == null) {
@@ -684,7 +679,7 @@ internal object DesktopAddonSource {
                 "${config.displayName}: no stream for ${reference.trackId}" +
                     (answer.error?.ifBlank { null }?.let { " — $it" } ?: ""),
             )
-            return@runCatching fromRow(config, reference.trackId, tier)
+            return@runCatchingCancellable fromRow(config, reference.trackId, tier)
         }
         openable(config, url, answer, reference.trackId, tier)
     }
@@ -779,7 +774,9 @@ internal object DesktopAddonSource {
 
     /** An addon's base URL embeds the account's signed token, so no message may carry one. */
     private fun redact(message: String?): String =
-        message?.replace(Regex("""https?://\S+"""), "the addon") ?: "no reason given"
+        message?.replace(HTTP_URL_REGEX, "the addon") ?: "no reason given"
+
+    private val HTTP_URL_REGEX = Regex("""https?://\S+""")
 
     /** Containers that name their own codec. */
     private val SELF_DESCRIBING_CONTAINERS = setOf("flac", "wav", "mp3", "aiff")
@@ -911,8 +908,9 @@ internal object DesktopSourceFormats {
         resources = listOf("search", "stream"),
     )
 
-    private suspend fun fetch(url: String): Result<String> = runCatching {
-        val response = http.get(url) {
+    private suspend fun fetch(url: String): Result<String> = runCatchingCancellable {
+        val response = DesktopHttp.client.get(url) {
+            timeout { requestTimeoutMillis = DesktopAddonClient.CALL_TIMEOUT_MS }
             header("Accept", "application/json")
             header("User-Agent", DesktopAddonClient.USER_AGENT)
         }
@@ -924,9 +922,5 @@ internal object DesktopSourceFormats {
             code >= 500 -> throw DesktopAddonUnavailable("HTTP $code")
             else -> throw DesktopAddonException("HTTP $code")
         }
-    }
-
-    private val http = HttpClient(CIO) {
-        install(HttpTimeout) { requestTimeoutMillis = DesktopAddonClient.CALL_TIMEOUT_MS }
     }
 }

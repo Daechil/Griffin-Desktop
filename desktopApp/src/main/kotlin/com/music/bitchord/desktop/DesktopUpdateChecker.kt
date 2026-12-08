@@ -1,8 +1,7 @@
 package com.music.bitchord.desktop
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.HttpTimeout
+import com.music.bitchord.data.runCatchingCancellable
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -40,26 +39,23 @@ internal object DesktopUpdateChecker {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val http = HttpClient(CIO) {
-        install(HttpTimeout) {
-            requestTimeoutMillis = 15_000
-            connectTimeoutMillis = 10_000
-        }
-    }
-
-    suspend fun check(): UpdateInfo? = runCatching {
-        val response = http.get(LATEST_RELEASE_URL) {
+    suspend fun check(): UpdateInfo? = runCatchingCancellable {
+        val response = DesktopHttp.client.get(LATEST_RELEASE_URL) {
+            timeout {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 10_000
+            }
             header("Accept", "application/vnd.github+json")
         }
-        if (!response.status.isSuccess()) return@runCatching null
+        if (!response.status.isSuccess()) return@runCatchingCancellable null
         val release = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
-            ?: return@runCatching null
-        val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
-        val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+            ?: return@runCatchingCancellable null
+        val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@runCatchingCancellable null
+        val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@runCatchingCancellable null
         val latest = tag.removePrefix("v")
-        if (!isNewer(latest, currentVersion)) return@runCatching null
+        if (!isNewer(latest, currentVersion)) return@runCatchingCancellable null
         // Offer a release only when it has this platform's installer.
-        val installer = installerUrl(release) ?: return@runCatching null
+        val installer = installerUrl(release) ?: return@runCatchingCancellable null
         UpdateInfo(
             version = latest,
             releaseUrl = url,

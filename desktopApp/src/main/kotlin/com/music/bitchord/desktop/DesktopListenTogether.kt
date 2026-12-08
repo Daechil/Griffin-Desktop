@@ -12,10 +12,8 @@ import com.music.bitchord.data.listentogether.PartyQueue
 import com.music.bitchord.data.listentogether.PartySnapshot
 import com.music.bitchord.data.listentogether.PartyTrack
 import com.music.bitchord.data.listentogether.ServerClock
-import io.ktor.client.HttpClient
+import com.music.bitchord.data.runCatchingCancellable
 import io.ktor.client.call.body
-import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
@@ -127,12 +125,10 @@ internal object DesktopListenTogether {
             .orEmpty()
     }
 
-    private val http = HttpClient(CIO) {
-        install(ContentNegotiation) { json(json) }
-        install(WebSockets)
-        install(HttpTimeout) {
-            requestTimeoutMillis = 20_000
-            connectTimeoutMillis = 15_000
+    private val http by lazy {
+        DesktopHttp.derived {
+            install(ContentNegotiation) { json(json) }
+            install(WebSockets)
         }
     }
 
@@ -174,7 +170,7 @@ internal object DesktopListenTogether {
         persistence.saveString(KEY_ACTIVE_SERVER, "")
         if (staleCode.isNotBlank() && staleToken.isNotBlank()) {
             scope.launch {
-                runCatching {
+                runCatchingCancellable {
                     http.post("$staleServer/api/parties/$staleCode/leave") {
                         header("Authorization", "Bearer $staleToken")
                     }
@@ -222,8 +218,7 @@ internal object DesktopListenTogether {
             throw PartyException("bad_server", "Enter a complete party server hostname.")
         }
         if (':' !in host && host != "localhost") {
-            val validLabel = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-            if (host.split('.').any { it.isEmpty() || it.length > 63 || !validLabel.matches(it) }) {
+            if (host.split('.').any { it.isEmpty() || it.length > 63 || !VALID_HOST_LABEL.matches(it) }) {
                 throw PartyException("bad_server", "Enter a valid party server hostname.")
             }
         }
@@ -320,14 +315,14 @@ internal object DesktopListenTogether {
             )
         }
         val primary = resolveIdleServer()
-        val first = runCatching { request(who, primary) }
+        val first = runCatchingCancellable { request(who, primary) }
         val attempt = if (
             first.isFailure &&
             primary != DEFAULT_SERVER &&
             DEFAULT_SERVER.isNotBlank() &&
             first.exceptionOrNull()?.let(::isEligibleForFallback) == true
         ) {
-            runCatching { request(who, DEFAULT_SERVER) }
+            runCatchingCancellable { request(who, DEFAULT_SERVER) }
                 .onSuccess {
                     effectiveIdleServerBase = DEFAULT_SERVER
                     _serverStatus.value = ServerStatus(Health.ONLINE, isFallback = true)
@@ -376,7 +371,7 @@ internal object DesktopListenTogether {
         _activity.value = emptyList()
         _state.value = State()
         if (code != null && held != null && server.isNotBlank()) {
-            runCatching {
+            runCatchingCancellable {
                 http.post("$server/api/parties/$code/leave") {
                     header("Authorization", "Bearer $held")
                 }
@@ -442,7 +437,7 @@ internal object DesktopListenTogether {
 
     private fun send(frame: JsonObject) {
         val live = session ?: return
-        scope.launch { runCatching { live.send(Frame.Text(frame.toString())) } }
+        scope.launch { runCatchingCancellable { live.send(Frame.Text(frame.toString())) } }
     }
 
     /**
@@ -535,7 +530,7 @@ internal object DesktopListenTogether {
             put("type", "ping")
             put("clientMs", sentAt)
         }
-        runCatching { send(Frame.Text(frame.toString())) }
+        runCatchingCancellable { send(Frame.Text(frame.toString())) }
     }
 
     private suspend fun DefaultClientWebSocketSession.reportLoop() {
@@ -547,7 +542,7 @@ internal object DesktopListenTogether {
                 put("positionMs", position)
                 put("isPlaying", _state.value.playback.isPlaying)
             }
-            runCatching { send(Frame.Text(frame.toString())) }
+            runCatchingCancellable { send(Frame.Text(frame.toString())) }
         }
     }
 
@@ -707,7 +702,7 @@ internal object DesktopListenTogether {
                 PartyException("bad_code", "A party code is six letters or digits."),
             )
         }
-        runCatching {
+        runCatchingCancellable {
             refuseIfRecentlyKicked(cleaned)
             val base = resolveIdleServer()
             if (base.isBlank()) throw PartyException("no_server", "Set the party server address first.")
@@ -717,7 +712,7 @@ internal object DesktopListenTogether {
                 // Older self-hosted servers did not expose previews. The confirmation step still
                 // works there; it simply cannot show members until the join completes.
                 if (problem.statusCode == 404 && problem.code == "http_404") {
-                    return@runCatching PartyPreview(code = cleaned)
+                    return@runCatchingCancellable PartyPreview(code = cleaned)
                 }
                 throw problem
             }
@@ -731,7 +726,7 @@ internal object DesktopListenTogether {
         code.filter(Char::isLetterOrDigit).uppercase().take(CODE_LENGTH)
 
     private suspend fun HttpResponse.toPartyException(): PartyException {
-        val body = runCatching { bodyAsText() }.getOrDefault("")
+        val body = runCatchingCancellable { bodyAsText() }.getOrDefault("")
         val parsed = runCatching { json.decodeFromString(ApiError.serializer(), body) }.getOrNull()
         return PartyException(
             code = parsed?.code.orEmpty().ifBlank { "http_${status.value}" },
@@ -783,7 +778,7 @@ internal object DesktopListenTogether {
 
     private suspend fun probeHealth(server: String, timeoutMs: Long): Pair<Boolean, Long> {
         val started = clock.nowMs()
-        val online = runCatching {
+        val online = runCatchingCancellable {
             val response = http.get("$server/healthz") {
                 timeout { requestTimeoutMillis = timeoutMs }
             }
@@ -889,4 +884,5 @@ internal object DesktopListenTogether {
     const val CODE_LENGTH = 6
 
     private val ABSOLUTE_URL = Regex("""(?:https?|wss?)://[^\s,;)\]}'"]+""", RegexOption.IGNORE_CASE)
+    private val VALID_HOST_LABEL = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 }

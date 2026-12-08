@@ -3,6 +3,8 @@ package com.music.bitchord.desktop
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -214,7 +216,7 @@ internal object DesktopSourceRegistry {
         excludedSourceId: String? = null,
         /** A download: addons that said `allowDownloads: 0` are left out, see [adapters]. */
         forDownload: Boolean = false,
-    ): Result<DesktopStream> = runCatching {
+    ): Result<DesktopStream> = runCatchingCancellable {
         val available = playbackAdapters(quality, forDownload)
         val moduleReference = DesktopModuleSource.parseTrack(song.videoId)
         val addonReference = DesktopAddonSource.parseTrack(song.videoId)
@@ -249,7 +251,7 @@ internal object DesktopSourceRegistry {
                             "  ${owned.descriptor.name} served it at " +
                                 it.format.summary.ifBlank { "an unstated format" },
                         )
-                        return@runCatching it
+                        return@runCatchingCancellable it
                     }
                 DesktopTrackLog.log("  ${owned.descriptor.name} had no usable stream for it")
             }
@@ -268,7 +270,7 @@ internal object DesktopSourceRegistry {
                             "  fell through to ${fallback.descriptor.name} at " +
                                 it.format.summary.ifBlank { "an unstated format" },
                         )
-                        return@runCatching it
+                        return@runCatchingCancellable it
                     }
             }
             error("${owned.descriptor.name} did not return an audio stream")
@@ -284,7 +286,7 @@ internal object DesktopSourceRegistry {
             val matched = source.match(song) ?: continue
             source.resolve(matched, quality).getOrNull()
                 ?.takeIf { playableHere(source, it) }
-                ?.let { return@runCatching it }
+                ?.let { return@runCatchingCancellable it }
         }
         val youtube = available.firstOrNull {
             it.config.kind == DesktopSourceKind.YOUTUBE && it.config.id != excludedSourceId
@@ -313,14 +315,14 @@ internal object DesktopSourceRegistry {
         song: Song,
         quality: String?,
         excludedSourceId: String? = null,
-    ): Result<DesktopLiveResolution> = runCatching {
+    ): Result<DesktopLiveResolution> = runCatchingCancellable {
         val available = playbackAdapters(quality)
         val owned = available.any { it.owns(song) } ||
             DesktopModuleSource.parseTrack(song.videoId) != null ||
             // Not a YouTube id, so there is no YouTube leg to race: [resolve] searches for it instead.
             !hasYouTubeOriginal(song)
         if (owned) {
-            return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
+            return@runCatchingCancellable DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
 
         val youtube = available.firstOrNull {
@@ -337,7 +339,7 @@ internal object DesktopSourceRegistry {
         }
         // Nothing outranks YouTube, so there is no race to run — this is the plain resolve.
         if (higher.isEmpty() || youtube == null) {
-            return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
+            return@runCatchingCancellable DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
 
         // Both legs are parented to the registry's own scope rather than the caller's.
@@ -354,36 +356,69 @@ internal object DesktopSourceRegistry {
                 "  asking for: " + DesktopTrackMatcher.queries(song).joinToString(" | ").ifBlank { "(nothing)" },
             )
         }
-        val lookup = scope.async {
-            withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { firstSubstitute(higher, song, quality) }
-        }
-        val fallback = scope.async { youtube.resolve(song, quality).getOrNull() }
+        raceLive(
+            lookupBlock = {
+                withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { firstSubstitute(higher, song, quality) }
+            },
+            fallbackBlock = { youtube.resolve(song, quality).getOrNull() },
+            onQuickWin = { quick ->
+                DesktopTrackLog.log(
+                    "substituted: '${song.title}' served by ${sourceNameFor(quick)} over YouTube" +
+                        " at ${quick.format.summary.ifBlank { "an unstated format" }}",
+                )
+                // Winning the race is not the same as being the best copy.
+                betterThan(quick, higher, song, quality)
+            },
+            onYoutubeStartedWithPending = {
+                DesktopTrackLog.log("'${song.title}' started on YouTube while the other sources keep looking")
+            },
+        )
+    }
 
-        val quick: DesktopStream? = select {
-            lookup.onAwait { it }
-            // A YouTube leg that finished without a URL has not won anything.
-            fallback.onAwait { stream -> if (stream != null) null else lookup.await() }
-        }
+    /**
+     * Races [lookupBlock] against [fallbackBlock] on [raceScope], ensuring both legs are cancelled
+     * if the caller cancels or fails, and [fallback] is cancelled when [lookup] wins.
+     */
+    internal suspend fun raceLive(
+        raceScope: CoroutineScope = scope,
+        lookupBlock: suspend () -> DesktopStream?,
+        fallbackBlock: suspend () -> DesktopStream?,
+        onQuickWin: (DesktopStream) -> Deferred<DesktopStream?>? = { null },
+        onYoutubeStartedWithPending: () -> Unit = {},
+    ): DesktopLiveResolution {
+        val lookup = raceScope.async { lookupBlock() }
+        val fallback = raceScope.async { fallbackBlock() }
+        var handedOffLookup = false
+        try {
+            val quick: DesktopStream? = select {
+                lookup.onAwait { it }
+                // A YouTube leg that finished without a URL has not won anything.
+                fallback.onAwait { stream -> if (stream != null) null else lookup.await() }
+            }
 
-        if (quick != null) {
+            if (quick != null) {
+                fallback.cancel()
+                return DesktopLiveResolution(quick, onQuickWin(quick))
+            }
+
+            val youtubeStream = fallback.await()
+                ?: lookup.await()
+                ?: error("No enabled music source could play this track")
+            // Still running means it lost the race rather than ran out of answers.
+            val pending = lookup.takeIf { it.isActive }
+            if (pending != null) {
+                handedOffLookup = true
+                onYoutubeStartedWithPending()
+            }
+            return DesktopLiveResolution(youtubeStream, pending)
+        } catch (cancelled: CancellationException) {
+            lookup.cancel(cancelled)
+            fallback.cancel(cancelled)
+            throw cancelled
+        } finally {
             fallback.cancel()
-            DesktopTrackLog.log(
-                "substituted: '${song.title}' served by ${sourceNameFor(quick)} over YouTube" +
-                    " at ${quick.format.summary.ifBlank { "an unstated format" }}",
-            )
-            // Winning the race is not the same as being the best copy.
-            return@runCatching DesktopLiveResolution(quick, betterThan(quick, higher, song, quality))
+            if (!handedOffLookup) lookup.cancel()
         }
-
-        val youtubeStream = fallback.await()
-            ?: lookup.await()
-            ?: error("No enabled music source could play this track")
-        // Still running means it lost the race rather than ran out of answers.
-        val pending = lookup.takeIf { it.isActive }
-        if (pending != null) {
-            DesktopTrackLog.log("'${song.title}' started on YouTube while the other sources keep looking")
-        }
-        DesktopLiveResolution(youtubeStream, pending)
     }
 
     /**

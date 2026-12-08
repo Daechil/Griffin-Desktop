@@ -1,9 +1,11 @@
 package com.music.bitchord.desktop
 
+import java.io.File
 import java.net.CookieHandler
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentLinkedQueue
 import javafx.application.Platform
 import javafx.concurrent.Worker
 import javafx.geometry.Insets
@@ -70,6 +72,38 @@ internal object DesktopWebSignIn {
     }
 
     private const val SPOTIFY_COOKIE = "sp_dc"
+
+    private val pendingTempDirs = ConcurrentLinkedQueue<File>()
+
+    init {
+        try {
+            Runtime.getRuntime().addShutdownHook(
+                Thread(
+                    { drainPendingTempDirs() },
+                    "bitchord-signin-cleanup",
+                ),
+            )
+        } catch (_: IllegalStateException) {
+            // JVM is already shutting down.
+        } catch (_: SecurityException) {
+            // Restricted runtime without shutdown hook permission.
+        } catch (_: LinkageError) {
+            // Guard against unexpected class-loading / runtime linkage issues.
+        }
+    }
+
+    internal fun enqueuePendingTempDir(folder: File) {
+        pendingTempDirs.add(folder)
+    }
+
+    internal fun pendingTempDirCount(): Int = pendingTempDirs.size
+
+    internal fun drainPendingTempDirs() {
+        while (true) {
+            val folder = pendingTempDirs.poll() ?: break
+            runCatching { folder.deleteRecursively() }
+        }
+    }
 
     /** The cookies [service] would send, as a `Cookie` header value. */
     private fun cookies(service: Service): String = runCatching {
@@ -179,7 +213,7 @@ internal object DesktopWebSignIn {
                     // The page may still hold its files open for a moment. Retry as the app exits;
                     // a hard kill still leaves the folder behind.
                     DesktopTrackLog.log("sign-in: could not delete ${folder.name} yet; removing it at exit")
-                    Runtime.getRuntime().addShutdownHook(Thread { folder.deleteRecursively() })
+                    enqueuePendingTempDir(folder)
                 }
             }
             storage = null

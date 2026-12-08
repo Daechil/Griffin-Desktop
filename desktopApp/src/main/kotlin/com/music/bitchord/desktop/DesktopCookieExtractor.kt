@@ -12,7 +12,7 @@ internal object DesktopCookieExtractor {
      * returns the trimmed input (with any leading `Cookie:` prefix removed).
      */
     // A stray line break would make OkHttp refuse the whole Cookie header.
-    fun extract(raw: String): String = extractUnsanitized(raw).replace(Regex("[\\r\\n]+"), "")
+    fun extract(raw: String): String = extractUnsanitized(raw).replace(LINE_BREAKS, "")
 
     private fun extractUnsanitized(raw: String): String {
         val text = raw.trim()
@@ -115,6 +115,8 @@ internal object DesktopCookieExtractor {
 
     private fun unescapePowerShell(value: String): String =
         value.replace("`\"", "\"").replace("``", "`")
+
+    private val LINE_BREAKS = Regex("[\\r\\n]+")
 
     private val PS_COOKIE_ADD = Regex(
         """System\.Net\.Cookie\(\s*"([^"]+)"\s*,\s*"((?:[^"`]|`.)*)"\s*[,)]""",

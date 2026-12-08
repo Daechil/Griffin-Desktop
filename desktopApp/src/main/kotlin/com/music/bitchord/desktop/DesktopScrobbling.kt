@@ -2,8 +2,7 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import com.music.bitchord.data.runCatchingCancellable
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -43,8 +42,12 @@ object DesktopScrobbling {
     private const val LAST_FM_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
     private const val LISTENBRAINZ_ENDPOINT = "https://api.listenbrainz.org/1/submit-listens"
 
-    private val client = HttpClient(CIO) {
-        install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val client by lazy {
+        DesktopHttp.derived {
+            install(ContentNegotiation) { json(json) }
+        }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSongId: String? = null
@@ -98,7 +101,7 @@ object DesktopScrobbling {
      * does: `auth.getMobileSession` trades them for a session key, and the
      * password is never stored.
      */
-    suspend fun signInToLastFm(username: String, password: String): Result<String> = runCatching {
+    suspend fun signInToLastFm(username: String, password: String): Result<String> = runCatchingCancellable {
         val key = apiKey ?: error("This build has no Last.fm API key")
         val values = linkedMapOf(
             "api_key" to key,
@@ -107,7 +110,7 @@ object DesktopScrobbling {
             "username" to username,
         )
         val body = postLastFm(values)
-        val session = Json { ignoreUnknownKeys = true }
+        val session = json
             .parseToJsonElement(body).jsonObject["session"]?.jsonObject
             ?: error("Last.fm did not return a session")
         val name = session["name"]?.jsonPrimitive?.contentOrNull ?: username
@@ -117,12 +120,12 @@ object DesktopScrobbling {
         name
     }
 
-    suspend fun updateNowPlaying(song: Song): Result<Unit> = runCatching {
+    suspend fun updateNowPlaying(song: Song): Result<Unit> = runCatchingCancellable {
         if (lastFmConfigured) updateLastFm(song)
         if (listenBrainzConfigured) submitListenBrainz(song, "playing_now", 0L, song.durationMillis(), 0L)
     }
 
-    suspend fun scrobble(song: Song): Result<Unit> = runCatching {
+    suspend fun scrobble(song: Song): Result<Unit> = runCatchingCancellable {
         val timestamp = System.currentTimeMillis() / 1_000L
         if (lastFmConfigured) submitLastFm(song, timestamp)
         if (listenBrainzConfigured) submitListenBrainz(song, "single", activeStartedAtMs, song.durationMillis(), timestamp)
@@ -250,7 +253,7 @@ object DesktopScrobbling {
             // Last.fm answers a wrong password with a 403 and a message worth
             // showing, so the body is what the login dialog reports.
             runCatching {
-                Json { ignoreUnknownKeys = true }
+                json
                     .parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.contentOrNull
             }.getOrNull() ?: "Last.fm returned HTTP ${response.status.value}"
         }
