@@ -8814,6 +8814,64 @@ private fun KoLyricsSettingsGroups() {
                 DesktopLyricsSettings::setSongBackground,
             )
         }
+        val usage by DesktopClaudeUsage.usage.collectAsState()
+        val limit by DesktopClaudeUsage.monthlyLimitUsd.collectAsState()
+        val spent = usage.estimatedUsd()
+        val overBudget = limit > 0.0 && spent >= limit
+        val usd = { value: Double -> "$" + String.format(java.util.Locale.US, "%.2f", value) }
+        val usageTitle = DesktopStrings["d_claude_usage_title", "Claude cost this month (estimate)"]
+        val usageSubtitle = buildString {
+            append(usd(spent))
+            if (limit > 0.0) append(" / ").append(usd(limit))
+            usage.previousMonthUsd?.let { append(" · ").append(DesktopStrings["d_claude_usage_last_month", "Last month"]).append(' ').append(usd(it)) }
+            if (overBudget) append(" · ").append(DesktopStrings["d_claude_usage_over_budget", "Monthly limit reached, so Google Translate is used"])
+        }
+        if (settingsRowVisible(usageTitle, usageSubtitle)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(usageTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        usageSubtitle,
+                        color = if (overBudget) DesktopDestructive else Color(0xFFA1A1AA),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                    )
+                }
+                TextButton(
+                    enabled = !usage.isEmpty || spent > 0.0,
+                    onClick = DesktopClaudeUsage::resetCurrentMonth,
+                ) { Text(DesktopStrings["d_claude_usage_reset", "Reset"]) }
+            }
+        }
+        val limitTitle = DesktopStrings["d_claude_limit_title", "Monthly limit"]
+        val limitSubtitle = DesktopStrings["d_claude_limit_subtitle", "Past this, Claude is not asked until next month"]
+        if (settingsRowVisible(limitTitle, limitSubtitle)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
+                Text(limitTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Text(limitSubtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(1.0, 3.0, 5.0, 10.0, 20.0, 0.0).forEach { choice ->
+                        FilterChip(
+                            colors = desktopChipColors(),
+                            selected = limit == choice,
+                            onClick = { DesktopClaudeUsage.setMonthlyLimitUsd(choice) },
+                            label = {
+                                Text(if (choice == 0.0) DesktopStrings["d_claude_limit_none", "Unlimited"] else "$" + choice.toInt())
+                            },
+                        )
+                    }
+                }
+            }
+        }
         SettingsFooter(
             DesktopStrings[
                 "ko_features_claude_footer",

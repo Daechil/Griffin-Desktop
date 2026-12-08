@@ -78,6 +78,11 @@ internal object DesktopLyricsSettings {
         // Paid answers are kept beside the desktop's other data, not in the cache that is trimmed.
         LyricsTranslation.keepDir = keepDir()
         SongBackgrounds.enabled = _songBackground.value
+
+        DesktopClaudeUsage.install(store)
+        LyricsTranslation.usageSink = { model, input, output -> DesktopClaudeUsage.record(model, input, output) }
+        LyricsTranslation.searchSink = { searches -> DesktopClaudeUsage.recordSearch(searches) }
+        LyricsTranslation.claudeOverBudget = { DesktopClaudeUsage.isOverBudget() }
     }
 
     fun setClaudeTranslation(on: Boolean) {

@@ -398,4 +398,11 @@
     <string name="d_close_player_shortcut">플레이어 닫기 (Esc)</string>
     <string name="d_fullscreen_shortcut">전체화면 (F11)</string>
     <string name="d_exit_fullscreen_shortcut">전체화면 종료 (F11)</string>
+    <string name="d_claude_usage_title">이번 달 Claude 비용 (추정)</string>
+    <string name="d_claude_usage_last_month">지난달</string>
+    <string name="d_claude_usage_over_budget">월 한도에 도달해서 Google 번역을 쓰고 있어요</string>
+    <string name="d_claude_usage_reset">초기화</string>
+    <string name="d_claude_limit_title">월 사용 한도</string>
+    <string name="d_claude_limit_subtitle">한도를 넘으면 다음 달까지 Claude를 쓰지 않아요</string>
+    <string name="d_claude_limit_none">무제한</string>
 </resources>
