@@ -1,10 +1,86 @@
 package com.music.bitchord.desktop
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopUpdateCheckerTest {
+
+    private val windows = listOf("-windows-x64.msi", "-windows-x64-setup.exe")
+    private val hash = "ab".repeat(32)
+
+    private fun asset(name: String, state: String = "uploaded", digest: String = "sha256:$hash") =
+        """{"name":"$name","state":"$state","size":123,"digest":"$digest",
+           "browser_download_url":"https://github.com/Daechil/Griffin-Desktop/releases/download/x/$name"}"""
+
+    private fun release(
+        version: String,
+        draft: Boolean = false,
+        assets: List<String> = listOf(asset("Griffin-$version-windows-x64.msi")),
+    ): JsonObject = Json.parseToJsonElement(
+        """{"tag_name":"v$version","html_url":"https://github.com/r","draft":$draft,
+           "assets":[${assets.joinToString(",")}]}""",
+    ).jsonObject
+
+    @Test
+    fun newestOfSkipsDraftsAndPrefersTheHighestVersion() {
+        val releases = listOf(
+            release("2.0.0-beta.2"),
+            release("2.0.0-beta.10"),
+            release("3.0.0", draft = true),
+            release("2.5.0", assets = emptyList()),
+        )
+        val newest = DesktopUpdateChecker.newestOf(releases, "1.0.0", windows)!!
+        assertEquals("2.0.0-beta.10", newest.version)
+        assertTrue(newest.isPreRelease)
+        assertEquals(
+            "2.0.0",
+            DesktopUpdateChecker.newestOf(releases + release("2.0.0"), "1.0.0", windows)?.version,
+        )
+        assertNull(DesktopUpdateChecker.newestOf(releases, "2.0.0", windows))
+    }
+
+    @Test
+    fun windowsPrefersMsiAndReadsDigestAndSize() {
+        val setup = asset("Griffin-2.0.0-windows-x64-setup.exe")
+        val msi = asset("Griffin-2.0.0-windows-x64.msi")
+        val both = DesktopUpdateChecker.newestOf(
+            listOf(release("2.0.0", assets = listOf(setup, msi))), "1.0.0", windows,
+        )!!
+        assertTrue(both.isMsi)
+        assertEquals(hash, both.assetSha256)
+        assertEquals(123L, both.assetSize)
+
+        val unfinished = asset("Griffin-2.0.0-windows-x64.msi", state = "new")
+        val badDigest = asset("Griffin-2.0.0-windows-x64-setup.exe", digest = "sha256:short")
+        val fallback = DesktopUpdateChecker.newestOf(
+            listOf(release("2.0.0", assets = listOf(unfinished, badDigest))), "1.0.0", windows,
+        )!!
+        assertFalse(fallback.isMsi)
+        assertNull(fallback.assetSha256)
+    }
+
+    @Test
+    fun onlyGitHubHttpsDownloadsAreAllowed() {
+        listOf(
+            "https://github.com/a/b",
+            "https://objects.githubusercontent.com/x",
+            "https://release-assets.githubusercontent.com/x",
+        ).forEach { assertTrue(DesktopUpdateChecker.isAllowedDownloadUrl(it), it) }
+        listOf(
+            "http://github.com/a",
+            "https://evil-github.com/a",
+            "https://github.com.attacker.com/a",
+            "https://evilgithubusercontent.com/a",
+            "https://github.com@attacker.com/a",
+            "not a url",
+        ).forEach { assertFalse(DesktopUpdateChecker.isAllowedDownloadUrl(it), it) }
+    }
 
     @Test
     fun higherCoreVersionIsNewer() {

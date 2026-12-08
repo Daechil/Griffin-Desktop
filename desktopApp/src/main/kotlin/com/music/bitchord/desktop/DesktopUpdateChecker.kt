@@ -6,20 +6,22 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import java.net.URI
 
 /**
- * Looks at the repo's "latest release" on GitHub once per launch and says whether it is newer
- * than the running build. The installer is not run from here: the dialog opens the asset in the
- * browser, so the user installs it the way they installed the first one.
+ * Looks at the repo's releases on GitHub and says whether one is newer than the running build.
+ * Downloading and installing it is [DesktopSelfUpdater]'s job.
  *
- * GitHub's "latest" skips pre-releases and drafts, so a `-beta` desktop build is only ever
- * nudged toward a published release.
+ * GitHub's "latest" skips pre-releases and drafts, so the beta channel reads the release list.
  */
 internal object DesktopUpdateChecker {
 
@@ -29,61 +31,136 @@ internal object DesktopUpdateChecker {
         /** The installer for this platform, or null when the release has none. */
         val downloadUrl: String?,
         val notes: String?,
+        val assetName: String? = null,
+        val assetSha256: String? = null,
+        val assetSize: Long? = null,
+        val isMsi: Boolean = false,
+        val isPreRelease: Boolean = false,
     )
 
-    private const val LATEST_RELEASE_URL =
-        // KO: Griffin Desktop's own releases (the Android app's are in Daechil/Griffin).
-        "https://api.github.com/repos/Daechil/Griffin-Desktop/releases/latest"
+    sealed interface CheckResult {
+        data object UpToDate : CheckResult
+        data class Found(val info: UpdateInfo) : CheckResult
+        data class Failed(val message: String, val rateLimited: Boolean = false) : CheckResult
+    }
+
+    // KO: Griffin Desktop's own releases (the Android app's are in Daechil/Griffin).
+    private const val RELEASES_URL = "https://api.github.com/repos/Daechil/Griffin-Desktop/releases"
+
+    private const val KEY_AUTO_UPDATE = "auto_update_enabled"
+    private const val KEY_BETA_UPDATES = "beta_updates"
 
     val currentVersion: String = System.getProperty("bitchord.version") ?: "1.8-beta1"
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun check(): UpdateInfo? = runCatchingCancellable {
-        val response = DesktopHttp.client.get(LATEST_RELEASE_URL) {
+    private val _autoUpdateEnabled =
+        MutableStateFlow(DesktopPersistence().string(KEY_AUTO_UPDATE).toBooleanStrictOrNull() ?: true)
+    val autoUpdateEnabled: StateFlow<Boolean> = _autoUpdateEnabled
+
+    // Unset follows the running build: a beta keeps getting betas.
+    private val _betaUpdates = MutableStateFlow(
+        DesktopPersistence().string(KEY_BETA_UPDATES).toBooleanStrictOrNull() ?: isPreReleaseVersion(currentVersion),
+    )
+    val betaUpdates: StateFlow<Boolean> = _betaUpdates
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        DesktopPersistence().saveString(KEY_AUTO_UPDATE, enabled.toString())
+        _autoUpdateEnabled.value = enabled
+    }
+
+    fun setBetaUpdates(enabled: Boolean) {
+        DesktopPersistence().saveString(KEY_BETA_UPDATES, enabled.toString())
+        _betaUpdates.value = enabled
+    }
+
+    suspend fun check(): UpdateInfo? = (checkDetailed() as? CheckResult.Found)?.info
+
+    suspend fun checkDetailed(): CheckResult = runCatchingCancellable {
+        val beta = betaUpdates.value
+        val response = DesktopHttp.client.get(if (beta) "$RELEASES_URL?per_page=15" else "$RELEASES_URL/latest") {
             timeout {
                 requestTimeoutMillis = 15_000
                 connectTimeoutMillis = 10_000
             }
             header("Accept", "application/vnd.github+json")
         }
-        if (!response.status.isSuccess()) return@runCatchingCancellable null
-        val release = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
-            ?: return@runCatchingCancellable null
-        val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@runCatchingCancellable null
-        val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@runCatchingCancellable null
-        val latest = tag.removePrefix("v")
-        if (!isNewer(latest, currentVersion)) return@runCatchingCancellable null
-        // Offer a release only when it has this platform's installer.
-        val installer = installerUrl(release) ?: return@runCatchingCancellable null
-        UpdateInfo(
-            version = latest,
-            releaseUrl = url,
-            downloadUrl = installer,
-            notes = release["body"]?.jsonPrimitive?.contentOrNull,
-        )
-    }.getOrNull()
-
-    /**
-     * The release names its files `BitChord-<version>-windows-x64-setup.exe` and
-     * `BitChord-<version>-linux-x86_64.AppImage` (see .github/workflows/release.yml); match on the
-     * platform part so a version change does not matter.
-     */
-    private fun installerUrl(release: JsonObject): String? {
-        val suffixes = when {
-            DesktopPlatform.isWindows -> listOf("-windows-x64-setup.exe")
-            DesktopPlatform.isLinux -> listOf(".AppImage", "-linux-amd64.deb")
-            else -> return null
-        }
-        val assets = release["assets"]?.jsonArray?.mapNotNull { it as? JsonObject }.orEmpty()
-        for (suffix in suffixes) {
-            val hit = assets.firstOrNull { asset ->
-                asset["name"]?.jsonPrimitive?.contentOrNull?.endsWith(suffix, ignoreCase = true) == true &&
-                    asset["state"]?.jsonPrimitive?.contentOrNull == "uploaded"
+        val status = response.status.value
+        when {
+            // "latest" answers 404 until the first stable release is published.
+            status == 404 && !beta -> CheckResult.UpToDate
+            !response.status.isSuccess() -> CheckResult.Failed(
+                "HTTP $status",
+                rateLimited = status == 429 ||
+                    (status == 403 && response.headers["X-RateLimit-Remaining"] == "0"),
+            )
+            else -> {
+                val body = json.parseToJsonElement(response.bodyAsText())
+                val releases = if (beta) body.jsonArray.mapNotNull { it as? JsonObject } else listOf(body.jsonObject)
+                newestOf(releases, currentVersion)?.let { CheckResult.Found(it) } ?: CheckResult.UpToDate
             }
-            hit?.get("browser_download_url")?.jsonPrimitive?.contentOrNull?.let { return it }
         }
-        return null
+    }.getOrElse { CheckResult.Failed(it.message ?: it.javaClass.simpleName) }
+
+    /** The highest published version above [currentVersion] that has this platform's installer. */
+    internal fun newestOf(
+        releases: List<JsonObject>,
+        currentVersion: String,
+        suffixes: List<String> = installerSuffixes(),
+    ): UpdateInfo? = releases
+        .mapNotNull { updateFrom(it, currentVersion, suffixes) }
+        .reduceOrNull { best, next -> if (isNewer(next.version, best.version)) next else best }
+
+    private fun updateFrom(release: JsonObject, currentVersion: String, suffixes: List<String>): UpdateInfo? {
+        if (release.text("draft") == "true") return null
+        val version = release.text("tag_name")?.removePrefix("v") ?: return null
+        val url = release.text("html_url") ?: return null
+        if (!isNewer(version, currentVersion)) return null
+        // Offer a release only when it has this platform's installer.
+        val assets = (release["assets"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val asset = selectInstallerAsset(assets, suffixes) ?: return null
+        val name = asset.text("name") ?: return null
+        return UpdateInfo(
+            version = version,
+            releaseUrl = url,
+            downloadUrl = asset.text("browser_download_url") ?: return null,
+            notes = release.text("body"),
+            assetName = name,
+            assetSha256 = asset.text("digest")?.takeIf { it.startsWith("sha256:") }
+                ?.removePrefix("sha256:")?.takeIf { hex -> hex.length == 64 && hex.all { it.digitToIntOrNull(16) != null } },
+            assetSize = asset.text("size")?.toLongOrNull(),
+            isMsi = name.endsWith(".msi", ignoreCase = true),
+            isPreRelease = release.text("prerelease") == "true" || isPreReleaseVersion(version),
+        )
+    }
+
+    /** MSI first on Windows: it is the one that can upgrade itself without questions. */
+    private fun installerSuffixes(): List<String> = when {
+        DesktopPlatform.isWindows -> listOf("-windows-x64.msi", "-windows-x64-setup.exe")
+        DesktopPlatform.isLinux -> listOf(".AppImage", "-linux-amd64.deb")
+        else -> emptyList()
+    }
+
+    /** The release names its files after the platform (see .github/workflows); suffix order is preference. */
+    internal fun selectInstallerAsset(
+        assets: List<JsonObject>,
+        suffixes: List<String> = installerSuffixes(),
+    ): JsonObject? = suffixes.firstNotNullOfOrNull { suffix ->
+        assets.firstOrNull { asset ->
+            asset.text("name")?.endsWith(suffix, ignoreCase = true) == true && asset.text("state") == "uploaded"
+        }
+    }
+
+    private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    internal fun isPreReleaseVersion(version: String): Boolean = parse(version)?.preRelease?.isNotEmpty() == true
+
+    /** HTTPS to GitHub's own hosts only. */
+    internal fun isAllowedDownloadUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) && uri.userInfo == null &&
+            (host == "github.com" || host.endsWith(".githubusercontent.com"))
     }
 
     private data class Parsed(

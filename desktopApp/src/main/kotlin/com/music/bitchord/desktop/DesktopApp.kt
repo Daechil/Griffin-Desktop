@@ -176,6 +176,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -647,33 +648,9 @@ fun BitChordDesktopApp() {
     var personalPositionStash by remember { mutableStateOf(0L) }
     var personalPlayingStash by remember { mutableStateOf(false) }
     val persistence = remember { DesktopPersistence() }
-    var availableUpdate by remember { mutableStateOf<DesktopUpdateChecker.UpdateInfo?>(null) }
-    LaunchedEffect(Unit) { availableUpdate = DesktopUpdateChecker.check() }
-    availableUpdate?.let { update ->
-        AlertDialog(
-            onDismissRequest = { availableUpdate = null },
-            title = { Text(DesktopStrings["d_update_available", "Update available"]) },
-            text = {
-                Text(
-                    DesktopStrings.format(
-                        "d_update_body", update.version, DesktopUpdateChecker.currentVersion,
-                        fallback = "Griffin %1\$s is out — you have %2\$s.",
-                    ) +
-                        (update.notes?.takeIf { it.isNotBlank() }?.let { "\n\n${it.take(600)}" } ?: ""),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    DesktopExternalLinks.open(update.downloadUrl ?: update.releaseUrl)
-                    availableUpdate = null
-                }) { Text(DesktopStrings["d_download", "Download"]) }
-            },
-            dismissButton = {
-                TextButton(onClick = { availableUpdate = null }) {
-                    Text(DesktopStrings["d_later", "Later"])
-                }
-            },
-        )
+    LaunchedEffect(Unit) {
+        DesktopSelfUpdater.cleanupStaleInstallers()
+        DesktopSelfUpdater.checkAndAutoDownload(manual = false)
     }
     var destination by remember { mutableStateOf(DesktopDestination.LISTEN_NOW) }
     var query by remember { mutableStateOf("") }
@@ -2773,6 +2750,17 @@ fun BitChordDesktopApp() {
         // theme draws for a generic music player.
         runCatching { Res.readBytes("drawable/logo.svg") }.onSuccess(tray::setIcon)
     }
+    // Shared by the tray's Quit and the updater.
+    fun shutdownAndExit() {
+        // Native work first: the audio thread and the media controls are inside FFmpeg,
+        // WASAPI and WinRT, and exitProcess would unload those libraries under them.
+        playbackEngine.shutdown()
+        DesktopWindowsMedia.stop()
+        DesktopPersistence.flushAllNow()
+        DesktopClaudeUsage.flush()
+        exitProcess(0)
+    }
+    DesktopUpdateDialog(onApplyNow = { DesktopSelfUpdater.applyReady(::shutdownAndExit) })
     LaunchedEffect(tray) {
         DesktopTrayMenu.bind(
             onPlayPause = { if (selectedSong != null) togglePlayPauseFromUser() },
@@ -2786,13 +2774,7 @@ fun BitChordDesktopApp() {
                 DesktopWindowVisibility.show()
                 openSettings()
             },
-            onQuit = {
-                // Native work first: the audio thread and the media controls are inside FFmpeg,
-                // WASAPI and WinRT, and exitProcess would unload those libraries under them.
-                playbackEngine.shutdown()
-                DesktopWindowsMedia.stop()
-                exitProcess(0)
-            },
+            onQuit = { shutdownAndExit() },
         )
     }
     LaunchedEffect(selectedSong, playback.isPlaying) {
@@ -7221,6 +7203,38 @@ private fun DesktopSettingsScreen(
                         DesktopStrings["hide_volume_bar_subtitle", "Removes the volume slider from the main player"],
                         hideVolumeBar,
                         DesktopAppearanceSettings::setHideVolumeBar,
+                    )
+                }
+                SettingsGroup(DesktopStrings["d_update_group", "Updates"]) {
+                    val autoUpdate by DesktopUpdateChecker.autoUpdateEnabled.collectAsState()
+                    SettingsToggle(
+                        DesktopStrings["d_update_auto", "Automatic updates"],
+                        DesktopStrings["d_update_auto_subtitle", "Downloads new versions in the background, then installs and restarts after 5 seconds"],
+                        autoUpdate,
+                        DesktopUpdateChecker::setAutoUpdateEnabled,
+                    )
+                    val betaUpdates by DesktopUpdateChecker.betaUpdates.collectAsState()
+                    SettingsToggle(
+                        DesktopStrings["d_update_beta", "Get beta versions"],
+                        DesktopStrings["d_update_beta_subtitle", "Try new features before they are released"],
+                        betaUpdates,
+                    ) { enabled ->
+                        DesktopUpdateChecker.setBetaUpdates(enabled)
+                        DesktopSelfUpdater.checkAndAutoDownload(replace = true)
+                    }
+                    val updateState by DesktopSelfUpdater.state.collectAsState()
+                    SettingsRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        title = DesktopStrings["d_update_check", "Check for updates"],
+                        subtitle = updateStatusText(updateState),
+                        onClick = {
+                            when (updateState) {
+                                is DesktopSelfUpdater.State.Downloading,
+                                is DesktopSelfUpdater.State.Ready,
+                                -> DesktopSelfUpdater.openDialog()
+                                else -> DesktopSelfUpdater.checkAndAutoDownload(manual = true)
+                            }
+                        },
                     )
                 }
             }
