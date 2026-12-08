@@ -4736,7 +4736,7 @@ private fun DesktopTopBar(
                             modifier = Modifier
                                 .widthIn(min = 320.dp, max = 560.dp)
                                 .fillMaxWidth()
-                                .height(46.dp)
+                                .heightIn(min = 46.dp)
                                 .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
                                 .clip(RoundedCornerShape(4.dp))
                                 .pointerHoverIcon(PointerIcon.Hand)
@@ -4744,9 +4744,9 @@ private fun DesktopTopBar(
                             color = Color(0xFF323236),
                             tonalElevation = 0.dp,
                         ) {
-                            Box(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxWidth()) {
                                 if (song == null) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.fillMaxWidth().height(46.dp), contentAlignment = Alignment.Center) {
                                         Icon(
                                             BitChordIcons.MusicNote,
                                             DesktopStrings["playback_channel_name", "Now playing"],
@@ -4760,7 +4760,7 @@ private fun DesktopTopBar(
                                     } else {
                                         positionMs
                                     }
-                                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
                                         DesktopArtwork(
                                             song.thumbnailUrl,
                                             Modifier.size(44.dp).clip(RoundedCornerShape(3.dp)),
@@ -4769,7 +4769,8 @@ private fun DesktopTopBar(
                                         Column(
                                             Modifier
                                                 .weight(1f)
-                                                .padding(start = 10.dp, end = if (durationMs > 0L) 8.dp else 12.dp),
+                                                // Bottom inset keeps the artist line clear of the 10dp scrubber strip at high DPI.
+                                                .padding(start = 10.dp, end = if (durationMs > 0L) 8.dp else 12.dp, top = 2.dp, bottom = 6.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
                                             Text(
@@ -5486,7 +5487,7 @@ internal fun DesktopSearchField(
     Box(
         modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .heightIn(min = 36.dp)
             .clip(searchShape)
             .background(Color.White.copy(alpha = 0.07f))
             .border(1.dp, Color.White.copy(alpha = 0.10f), searchShape)
@@ -5525,7 +5526,7 @@ internal fun DesktopSearchField(
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f)) {
                         if (query.isBlank()) {
-                            Text(placeholder, color = DesktopSecondary, maxLines = 1)
+                            Text(placeholder, color = DesktopSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         innerTextField()
                     }
@@ -7506,8 +7507,6 @@ private fun DesktopSourceSettingsRow(
                 },
                 color = if (skippedByQuality) DesktopAccent else DesktopSecondary,
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -8691,8 +8690,6 @@ private fun SettingsNavigationRow(title: String, subtitle: String, onClick: () -
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFA1A1AA),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(10.dp))
@@ -8838,7 +8835,6 @@ private fun KoLyricsSettingsGroups() {
                         usageSubtitle,
                         color = if (overBudget) DesktopDestructive else Color(0xFFA1A1AA),
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3,
                     )
                 }
                 TextButton(
@@ -9038,7 +9034,7 @@ private fun SettingsToggle(title: String, subtitle: String, checked: Boolean, on
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall, maxLines = 3)
+            Text(subtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.width(18.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange, colors = desktopSwitchColors())
@@ -9070,7 +9066,7 @@ private fun SettingsRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall, maxLines = 3)
+            Text(subtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall)
         }
         if (onClick != null) {
             Spacer(Modifier.width(10.dp))
