@@ -126,6 +126,68 @@ class DesktopAudioDecoderTest {
     }
 
     @Test
+    fun `readSamples and readOwnedSamples decode floats directly matching byte PCM`() {
+        val file = tone(seconds = 0.25, rate = 44_100, hz = 440.0)
+        val format = DesktopPcmFormat(44_100, 2, bytesPerSample = 4, isFloat = true)
+
+        val viaBytes = DesktopAudioDecoder().let { decoder ->
+            decoder.open(file.absolutePath, requested = format).getOrThrow()
+            try {
+                val pcm = decoder.readAll()
+                FloatArray(pcm.size / 4) { idx ->
+                    val at = idx * 4
+                    Float.fromBits(
+                        (pcm[at].toInt() and 0xFF) or
+                            ((pcm[at + 1].toInt() and 0xFF) shl 8) or
+                            ((pcm[at + 2].toInt() and 0xFF) shl 16) or
+                            (pcm[at + 3].toInt() shl 24),
+                    )
+                }
+            } finally {
+                decoder.close()
+            }
+        }
+
+        val viaReadSamples = ArrayList<Float>()
+        DesktopAudioDecoder().let { decoder ->
+            decoder.open(file.absolutePath, requested = format).getOrThrow()
+            try {
+                while (true) {
+                    val block = decoder.readSamples() ?: break
+                    for (i in 0 until decoder.sampleCount) viaReadSamples += block[i]
+                }
+            } finally {
+                decoder.close()
+            }
+        }
+
+        val ownedBlocks = ArrayList<FloatArray>()
+        DesktopAudioDecoder().let { decoder ->
+            decoder.open(file.absolutePath, requested = format).getOrThrow()
+            try {
+                while (true) {
+                    val block = decoder.readOwnedSamples() ?: break
+                    assertEquals(decoder.sampleCount, block.size)
+                    ownedBlocks += block
+                }
+            } finally {
+                decoder.close()
+            }
+        }
+
+        val viaOwned = ownedBlocks.flatMap { it.asList() }
+        assertEquals(viaBytes.size, viaReadSamples.size)
+        assertEquals(viaBytes.size, viaOwned.size)
+        for (i in viaBytes.indices) {
+            assertEquals(viaBytes[i], viaReadSamples[i], "readSamples mismatch at $i")
+            assertEquals(viaBytes[i], viaOwned[i], "readOwnedSamples mismatch at $i")
+        }
+        if (ownedBlocks.size >= 2) {
+            assertTrue(ownedBlocks[0] !== ownedBlocks[1], "readOwnedSamples must return distinct arrays")
+        }
+    }
+
+    @Test
     fun `a file that is not audio fails to open rather than throwing later`() {
         val junk = File.createTempFile("bitchord-not-audio", ".bin").also {
             scratch += it

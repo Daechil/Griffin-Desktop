@@ -1,5 +1,8 @@
 package com.music.bitchord.desktop
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import org.bytedeco.ffmpeg.avcodec.AVCodecContext
 import org.bytedeco.ffmpeg.avcodec.AVPacket
 import org.bytedeco.ffmpeg.avformat.AVFormatContext
@@ -37,6 +40,8 @@ import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_FLT
 import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_S16
 import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_S32
 import org.bytedeco.ffmpeg.global.avutil.av_channel_layout_default
+import org.bytedeco.ffmpeg.global.avutil.av_channel_layout_uninit
+import org.bytedeco.ffmpeg.global.avutil.av_dict_free
 import org.bytedeco.ffmpeg.global.avutil.av_dict_get
 import org.bytedeco.ffmpeg.global.avutil.av_dict_set
 import org.bytedeco.ffmpeg.global.avutil.av_frame_alloc
@@ -91,9 +96,11 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
     private var streamIndex = -1
     private var streamTimeBase = 1.0
     private var outputBuffer: BytePointer? = null
+    private var outputByteBuffer: ByteBuffer? = null
+    private var outputFloatBuffer: FloatBuffer? = null
     private var outputBufferSamples = 0
     private var outputPlanes: PointerPointer<BytePointer>? = null
-    private var scratch = ByteArray(0)
+    private var blockOffsetBytes = 0
     private var samples = FloatArray(0)
 
     /** Set once the container is exhausted, so the drain runs exactly once. */
@@ -144,36 +151,41 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         ensureNetwork()
 
         val options = AVDictionary(null)
-        if (headers.isNotEmpty()) {
-            // FFmpeg wants one blob with CRLF between fields, not a dictionary.
-            val block = headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
-            av_dict_set(options, "headers", block, 0)
-            headers["User-Agent"]?.let { av_dict_set(options, "user_agent", it, 0) }
-        }
-        // A stream that stalls mid-track should be retried rather than ending the song, which is
-        // what a bare read error would look like upstream.
-        av_dict_set(options, "reconnect", "1", 0)
-        av_dict_set(options, "reconnect_streamed", "1", 0)
-        av_dict_set(options, "reconnect_on_network_error", "1", 0)
-        av_dict_set(options, "reconnect_delay_max", "5", 0)
-        av_dict_set(options, "rw_timeout", "15000000", 0)
-        // KO: a manifest saved to disk (Tidal's DASH) may only fetch file/crypto/data by default; its
-        // segments are https. A URI scheme tells that local path from an addon's network manifest
-        // on any OS — a "/" prefix never matches a Windows path (GripS #59).
-        if (transport != null && !url.contains("://")) {
-            av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
-        }
+        val opened = try {
+            if (headers.isNotEmpty()) {
+                // FFmpeg wants one blob with CRLF between fields, not a dictionary.
+                val block = headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
+                av_dict_set(options, "headers", block, 0)
+                headers["User-Agent"]?.let { av_dict_set(options, "user_agent", it, 0) }
+            }
+            // A stream that stalls mid-track should be retried rather than ending the song, which is
+            // what a bare read error would look like upstream.
+            av_dict_set(options, "reconnect", "1", 0)
+            av_dict_set(options, "reconnect_streamed", "1", 0)
+            av_dict_set(options, "reconnect_on_network_error", "1", 0)
+            av_dict_set(options, "reconnect_delay_max", "5", 0)
+            av_dict_set(options, "rw_timeout", "15000000", 0)
+            // KO: a manifest saved to disk (Tidal's DASH) may only fetch file/crypto/data by default; its
+            // segments are https. A URI scheme tells that local path from an addon's network manifest
+            // on any OS — a "/" prefix never matches a Windows path (GripS #59).
+            if (transport != null && !url.contains("://")) {
+                av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
+            }
 
-        val opened = if (windowed) windowedContext(url, headers) else AVFormatContext(null)
-        // The code matters.
-        val inputFormat: AVInputFormat? = when (transport?.lowercase()) {
-            DesktopAddonStream.HLS -> av_find_input_format("hls")
-            DesktopAddonStream.DASH -> av_find_input_format("dash")
-            else -> null
+            val ctx = if (windowed) windowedContext(url, headers) else AVFormatContext(null)
+            // The code matters.
+            val inputFormat: AVInputFormat? = when (transport?.lowercase()) {
+                DesktopAddonStream.HLS -> av_find_input_format("hls")
+                DesktopAddonStream.DASH -> av_find_input_format("dash")
+                else -> null
+            }
+            val status = avformat_open_input(ctx, if (windowed) null as String? else url, inputFormat, options)
+            check(status >= 0) { "could not open stream (${describe(status)})" }
+            format = ctx
+            ctx
+        } finally {
+            av_dict_free(options)
         }
-        val status = avformat_open_input(opened, if (windowed) null as String? else url, inputFormat, options)
-        check(status >= 0) { "could not open stream (${describe(status)})" }
-        format = opened
         check(avformat_find_stream_info(opened, null as AVDictionary?) >= 0) { "no stream info" }
 
         streamIndex = bestRendition(opened)
@@ -196,12 +208,13 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         val parameters = stream.codecpar()
         val decoder = avcodec_find_decoder(parameters.codec_id()) ?: error("no decoder for stream")
         val context = avcodec_alloc_context3(decoder)
+        check(context != null && !context.isNull) { "could not allocate codec context" }
+        codec = context
         check(avcodec_parameters_to_context(context, parameters) >= 0) { "bad codec parameters" }
         // Lets the decoder keep frame timestamps right when it trims priming samples (Opus's
-        // pre-skip, an MP3's encoder delay), which the seek trim in [convert] reads.
+        // pre-skip, an MP3's encoder delay), which the seek trim in [resampleFrame] reads.
         context.pkt_timebase(timeBase)
         check(avcodec_open2(context, decoder, null as AVDictionary?) >= 0) { "decoder refused to open" }
-        codec = context
 
         durationUs = when {
             opened.duration() != AV_NOPTS_VALUE && opened.duration() > 0 -> opened.duration()
@@ -278,7 +291,7 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         val scratch = ByteArray(IO_BUFFER_BYTES)
         val read = object : Read_packet_Pointer_BytePointer_int() {
             override fun call(opaque: Pointer?, buffer: BytePointer?, size: Int): Int {
-                if (buffer == null) return AVERROR_EOF
+                if (buffer == null || Thread.currentThread().isInterrupted) return AVERROR_EOF
                 val taken = source.read(scratch, minOf(size, scratch.size))
                 if (taken <= 0) return AVERROR_EOF
                 buffer.put(scratch, 0, taken)
@@ -320,63 +333,113 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
     }
 
     private fun buildResampler(context: AVCodecContext, target: DesktopPcmFormat): SwrContext {
-        val outLayout = AVChannelLayout()
-        av_channel_layout_default(outLayout, target.channels)
-        val swr = SwrContext(null)
-        val status = swr_alloc_set_opts2(
-            swr,
-            outLayout,
-            target.sampleFormat(),
-            target.sampleRate,
-            context.ch_layout(),
-            context.sample_fmt(),
-            context.sample_rate(),
-            0,
-            null,
-        )
-        check(status >= 0) { "could not configure resampler" }
-        check(swr_init(swr) >= 0) { "resampler refused these formats" }
-        return swr
+        return AVChannelLayout().use { outLayout ->
+            av_channel_layout_default(outLayout, target.channels)
+            val swr = SwrContext(null)
+            try {
+                val status = swr_alloc_set_opts2(
+                    swr,
+                    outLayout,
+                    target.sampleFormat(),
+                    target.sampleRate,
+                    context.ch_layout(),
+                    context.sample_fmt(),
+                    context.sample_rate(),
+                    0,
+                    null,
+                )
+                check(status >= 0) { "could not configure resampler" }
+                check(swr_init(swr) >= 0) { "resampler refused these formats" }
+                swr
+            } catch (failure: Throwable) {
+                if (!swr.isNull) swr_free(swr)
+                throw failure
+            } finally {
+                av_channel_layout_uninit(outLayout)
+            }
+        }
     }
 
-    /** The next block of PCM, or null at the end of the stream. */
-    fun read(): ByteArray? {
-        val context = codec ?: return null
-        val container = format ?: return null
-        val pkt = packet ?: return null
-        val decoded = frame ?: return null
+    /** Decodes and resamples the next non-empty block into [outputBuffer], returning byte length or <= 0 on EOF. */
+    private fun decodeNextBlock(): Int {
+        val context = codec ?: return -1
+        val container = format ?: return -1
+        val pkt = packet ?: return -1
+        val decoded = frame ?: return -1
 
         while (true) {
             // Whatever the decoder is already holding, before asking for more.
             val received = avcodec_receive_frame(context, decoded)
             if (received == 0) {
-                val block = convert(decoded) ?: return null
-                // Empty when the whole frame fell before a seek target; on to the next one.
-                if (block.isNotEmpty()) return block
+                val bytes = resampleFrame(decoded)
+                if (bytes < 0) return -1
+                // Zero when the whole frame fell before a seek target; on to the next one.
+                if (bytes > 0) return bytes
                 continue
             }
-            if (received == AVERROR_EOF) return null
+            if (received == AVERROR_EOF) return -1
             // Every other negative means "not enough input yet".
-            if (!pump(container, pkt, context)) return null
+            if (!pump(container, pkt, context)) return -1
         }
+    }
+
+    /** The next block of PCM, or null at the end of the stream. */
+    fun read(): ByteArray? {
+        val bytes = decodeNextBlock()
+        if (bytes <= 0) return null
+        val view = outputByteBuffer ?: return null
+        val out = ByteArray(bytes)
+        view.clear()
+        view.position(blockOffsetBytes)
+        view.limit(blockOffsetBytes + bytes)
+        view.get(out, 0, bytes)
+        return out
     }
 
     /** The next block as interleaved floats, or null at the end of the stream. */
     override fun readSamples(): FloatArray? {
-        val block = read() ?: return null
-        val count = block.size / 4
-        if (samples.size < count) samples = FloatArray(count)
-        for (index in 0 until count) {
-            val at = index * 4
-            samples[index] = Float.fromBits(
-                (block[at].toInt() and 0xFF) or
-                    ((block[at + 1].toInt() and 0xFF) shl 8) or
-                    ((block[at + 2].toInt() and 0xFF) shl 16) or
-                    (block[at + 3].toInt() shl 24),
-            )
+        val bytes = decodeNextBlock()
+        if (bytes <= 0) {
+            sampleCount = 0
+            return null
         }
+        val count = bytes / 4
+        if (samples.size < count) samples = FloatArray(count)
+        readFloatsInto(samples, count)
         sampleCount = count
         return samples
+    }
+
+    /** Reads the next block directly into an owned exact-size float array without staging copies. */
+    override fun readOwnedSamples(): FloatArray? {
+        val bytes = decodeNextBlock()
+        if (bytes <= 0) {
+            sampleCount = 0
+            return null
+        }
+        val count = bytes / 4
+        val out = FloatArray(count)
+        readFloatsInto(out, count)
+        sampleCount = count
+        return out
+    }
+
+    private fun readFloatsInto(dest: FloatArray, count: Int) {
+        if (count <= 0) return
+        if (blockOffsetBytes % 4 == 0) {
+            val floats = outputFloatBuffer ?: return
+            val offset = blockOffsetBytes / 4
+            floats.clear()
+            floats.position(offset)
+            floats.limit(offset + count)
+            floats.get(dest, 0, count)
+        } else {
+            val view = outputByteBuffer ?: return
+            view.clear()
+            view.position(blockOffsetBytes)
+            view.limit(blockOffsetBytes + count * 4)
+            view.asFloatBuffer().get(dest, 0, count)
+        }
     }
 
     /** How much of the array [readSamples] returned is actually this block. */
@@ -397,15 +460,16 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         return true
     }
 
-    private fun convert(decoded: AVFrame): ByteArray? {
-        val swr = resampler ?: return null
+    /** Resamples [decoded] into [outputBuffer] and returns valid byte count (0 if trimmed, -1 if unavailable). */
+    private fun resampleFrame(decoded: AVFrame): Int {
+        val swr = resampler ?: return -1
         val target = outputFormat
         val capacity = swr_get_out_samples(swr, decoded.nb_samples()).coerceAtLeast(decoded.nb_samples())
         ensureOutputCapacity(capacity, target)
-        val planes = outputPlanes ?: return null
+        val planes = outputPlanes ?: return -1
 
         val produced = swr_convert(swr, planes, capacity, decoded.data(), decoded.nb_samples())
-        if (produced <= 0) return ByteArray(0)
+        if (produced <= 0) return 0
 
         val stamp = decoded.best_effort_timestamp().takeIf { it != AV_NOPTS_VALUE } ?: decoded.pts()
         val frameUs = if (stamp != AV_NOPTS_VALUE) {
@@ -430,25 +494,28 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
                 if (skip < produced) trimBeforeUs = null
             }
         }
-        if (skip >= produced) return ByteArray(0)
+        if (skip >= produced) return 0
 
-        val bytes = (produced - skip) * target.frameBytes
-        if (scratch.size < bytes) scratch = ByteArray(bytes)
-        val buffer = outputBuffer ?: return null
-        buffer.position(skip.toLong() * target.frameBytes)
-        buffer.limit(produced.toLong() * target.frameBytes)
-        buffer.get(scratch, 0, bytes)
-        return scratch.copyOf(bytes)
+        blockOffsetBytes = skip * target.frameBytes
+        return (produced - skip) * target.frameBytes
     }
 
     private fun ensureOutputCapacity(samples: Int, target: DesktopPcmFormat) {
         if (outputBuffer != null && samples <= outputBufferSamples) return
+        outputFloatBuffer = null
+        outputByteBuffer = null
+        outputPlanes?.deallocate()
+        outputPlanes = null
         outputBuffer?.deallocate()
+        outputBuffer = null
         val bytes = samples.toLong() * target.frameBytes
         val buffer = BytePointer(bytes)
         outputBuffer = buffer
         outputBufferSamples = samples
         outputPlanes = PointerPointer<BytePointer>(1L).apply { put(0L, buffer) }
+        val view = buffer.position(0L).limit(bytes).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN)
+        outputByteBuffer = view
+        outputFloatBuffer = view.asFloatBuffer()
     }
 
     /**
@@ -478,6 +545,9 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         resampler?.let { swr_free(it) }
         codec?.let { avcodec_free_context(it) }
         format?.let { avformat_close_input(it) }
+        outputFloatBuffer = null
+        outputByteBuffer = null
+        outputPlanes?.deallocate()
         outputBuffer?.deallocate()
         frame = null
         packet = null
@@ -487,6 +557,7 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         outputBuffer = null
         outputPlanes = null
         outputBufferSamples = 0
+        blockOffsetBytes = 0
         measuredFormat = null
         // Custom I/O is not freed by avformat_close_input.
         avio?.let {
@@ -516,12 +587,16 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         const val SEEK_CUR = 1
         const val SEEK_END = 2
 
+        @Volatile
         private var networkReady = false
 
         fun ensureNetwork() {
             if (networkReady) return
-            avformat_network_init()
-            networkReady = true
+            synchronized(this) {
+                if (networkReady) return
+                avformat_network_init()
+                networkReady = true
+            }
         }
     }
 }

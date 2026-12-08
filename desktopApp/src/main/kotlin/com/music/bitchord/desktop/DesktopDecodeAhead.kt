@@ -11,6 +11,13 @@ internal interface DesktopSampleSource {
     /** How much of the array [readSamples] returned is actually this block. */
     val sampleCount: Int
 
+    /**
+     * The next block as an owned exact-size float array, or null at the end.
+     * Implementations backed by native memory can populate the returned array directly without
+     * copying through a reusable staging buffer.
+     */
+    fun readOwnedSamples(): FloatArray? = readSamples()?.copyOf(sampleCount)
+
     fun seek(micros: Long): Boolean
 
     fun close()
@@ -110,6 +117,7 @@ internal class DesktopDecodeAhead(
             wake.signal()
             ready.signalAll()
         }
+        worker.interrupt()
     }
 
     private fun decodeLoop() {
@@ -132,7 +140,9 @@ internal class DesktopDecodeAhead(
                 }
 
                 val decoded = try {
-                    source.readSamples()?.copyOf(source.sampleCount)
+                    source.readOwnedSamples()
+                } catch (interrupted: InterruptedException) {
+                    throw interrupted
                 } catch (failure: Exception) {
                     DesktopTrackLog.log("decode-ahead: decoder failed, ending the track: ${failure.message}")
                     null

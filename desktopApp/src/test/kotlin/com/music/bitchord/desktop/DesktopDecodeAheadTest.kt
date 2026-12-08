@@ -114,4 +114,16 @@ class DesktopDecodeAheadTest {
         assertTrue(source.closedOn !== Thread.currentThread())
         assertNull(reader.readSamples())
     }
+
+    @Test
+    fun `closing interrupts a worker stalled inside readSamples`() {
+        val source = CountingSource(blocks = 1_000).apply {
+            stall = CountDownLatch(1)
+        }
+        val reader = ahead(source, aheadSamples = 4)
+        Thread.sleep(50)
+        reader.close()
+        assertTrue(source.closed.await(2, TimeUnit.SECONDS), "close() should interrupt stalled worker")
+        assertTrue(source.closedOn !== Thread.currentThread())
+    }
 }

@@ -1,6 +1,7 @@
 package com.music.bitchord.desktop
 
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.data.settings.MixBlend
 import com.music.bitchord.data.settings.SmartAnalysis
@@ -15,6 +16,7 @@ import com.music.bitchord.playback.smart.TransitionTrackInfo
 import com.music.bitchord.playback.smart.echoTailSeconds
 import com.music.bitchord.playback.smart.planTransition
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
@@ -31,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 
 /** Playback, decoded here rather than behind JavaFX. */
@@ -54,6 +57,9 @@ class DesktopPlaybackEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(DesktopPlaybackState())
     val state: StateFlow<DesktopPlaybackState> = _state.asStateFlow()
+
+    private val _pipeline = MutableStateFlow(DesktopAudioPipeline())
+    internal val pipelineState: StateFlow<DesktopAudioPipeline> = _pipeline.asStateFlow()
 
     private val sink = DesktopAudioSink()
 
@@ -105,9 +111,14 @@ class DesktopPlaybackEngine(
         }
     }
 
-    private var resolveJob: Job? = null
-    private var upgradeJob: Job? = null
-    private var nextResolveJob: Job? = null
+    private val jobLock = Any()
+    @Volatile private var resolveJob: Job? = null
+    @Volatile private var upgradeJob: Job? = null
+    @Volatile private var nextResolveJob: Job? = null
+    @Volatile private var swapJob: Job? = null
+    @Volatile private var reloadJob: Job? = null
+    @Volatile private var incomingUpgradeJob: Job? = null
+    @Volatile private var playingUpgradeJob: Job? = null
 
     @Volatile private var playbackSpeed = 1f
     @Volatile private var volume = 1f
@@ -148,8 +159,8 @@ class DesktopPlaybackEngine(
      * A [nextSong] an addon may serve, not yet resolved: it is held until the transition into it
      * is close, then armed by [armAddonUpcoming].
      */
-    private val awaitingArm = java.util.concurrent.atomic.AtomicReference<Song?>(null)
-    private var retryingSongId: String? = null
+    private val awaitingArm = AtomicReference<Song?>(null)
+    @Volatile private var retryingSongId: String? = null
 
     /** Owned by the audio thread once handed over; never touched from outside. */
     private class Track(
@@ -200,6 +211,7 @@ class DesktopPlaybackEngine(
         /** Blend into the already-prepared next track right now, over [fadeSeconds]. */
         class MixNow(val fadeSeconds: Int) : Command
         data object ClearUpcoming : Command
+        data object ResetSilence : Command
         data object Reconfigure : Command
         data object Flush : Command
     }
@@ -238,45 +250,64 @@ class DesktopPlaybackEngine(
         /** Why the first attempt failed, when this call is the retry. */
         priorFailure: Throwable? = null,
     ) {
-        resolveJob?.cancel()
-        nextResolveJob?.cancel()
-        upgradeJob?.cancel()
+        synchronized(jobLock) {
+            resolveJob?.cancel()
+            nextResolveJob?.cancel()
+            upgradeJob?.cancel()
+            swapJob?.cancel()
+            reloadJob?.cancel()
+            incomingUpgradeJob?.cancel()
+            playingUpgradeJob?.cancel()
+            resolveJob = null
+            nextResolveJob = null
+            upgradeJob = null
+            swapJob = null
+            reloadJob = null
+            incomingUpgradeJob = null
+            playingUpgradeJob = null
+        }
         commands += Command.Flush
         searchingBetterFor = null
         incomingSearchingFor = null
         _state.value = DesktopPlaybackState(song = song, volume = volume, isLoading = true)
-        resolveJob = scope.launch {
-            // Only when the file is really there: a download record can outlive the file it names,
-            // and handing the decoder a path that is not there fails as "could not open stream"
-            // with nothing to say why. A missing one falls through to the sources instead.
-            // The plain path, not a file:// URI. FFmpeg does not percent-decode what it is given,
-            // so a URI for "Justin Bieber - Peaches (feat. …).m4a" sent it looking for a file
-            // literally named "Justin%20Bieber%20-%20…" and it answered ENOENT for a file that was
-            // sitting right there.
-            val localUrl = DesktopDownloadManager.savedFile(song)?.toAbsolutePath()?.toString()
-            val resolved = localUrl?.let { Result.success(DesktopLiveResolution(DesktopStream(it))) }
-                ?: DesktopMusicSources.resolveLive(song, audioQuality, excludedSourceId)
-            resolved.fold(
-                onSuccess = { live ->
-                    val opened = openTrack(song, live.stream, startAtMs)
-                    opened.fold(
-                        onSuccess = { track ->
-                            searchingBetterFor = song.videoId.takeIf { live.pendingSubstitute != null }
-                            commands += Command.Start(track, playWhenReady)
-                            live.pendingSubstitute?.let { watchForUpgrade(song, it) }
-                        },
-                        onFailure = { failure -> retryAfterFailure(song, playWhenReady, live.stream, failure) },
-                    )
-                },
-                onFailure = { failure ->
-                    val reported = priorFailure ?: failure
-                    _state.value = DesktopPlaybackState(
-                        song = song,
-                        volume = volume,
-                        error = reported.message ?: DesktopStrings["d_playback_failed", "Playback failed"],
-                    )
-                },
-            )
+        synchronized(jobLock) {
+            resolveJob?.cancel()
+            resolveJob = scope.launch {
+                // Only when the file is really there: a download record can outlive the file it names,
+                // and handing the decoder a path that is not there fails as "could not open stream"
+                // with nothing to say why. A missing one falls through to the sources instead.
+                // The plain path, not a file:// URI. FFmpeg does not percent-decode what it is given,
+                // so a URI for "Justin Bieber - Peaches (feat. …).m4a" sent it looking for a file
+                // literally named "Justin%20Bieber%20-%20…" and it answered ENOENT for a file that was
+                // sitting right there.
+                val localUrl = DesktopDownloadManager.savedFile(song)?.toAbsolutePath()?.toString()
+                val resolved = localUrl?.let { Result.success(DesktopLiveResolution(DesktopStream(it))) }
+                    ?: DesktopMusicSources.resolveLive(song, audioQuality, excludedSourceId)
+                resolved.fold(
+                    onSuccess = { live ->
+                        val opened = openTrack(song, live.stream, startAtMs)
+                        opened.fold(
+                            onSuccess = { track ->
+                                searchingBetterFor = song.videoId.takeIf { live.pendingSubstitute != null }
+                                commands += Command.Start(track, playWhenReady)
+                                live.pendingSubstitute?.let { watchForUpgrade(song, it) }
+                            },
+                            onFailure = { failure ->
+                                live.pendingSubstitute?.cancel()
+                                retryAfterFailure(song, playWhenReady, live.stream, failure)
+                            },
+                        )
+                    },
+                    onFailure = { failure ->
+                        val reported = priorFailure ?: failure
+                        _state.value = DesktopPlaybackState(
+                            song = song,
+                            volume = volume,
+                            error = reported.message ?: DesktopStrings["d_playback_failed", "Playback failed"],
+                        )
+                    },
+                )
+            }
         }
     }
 
@@ -330,29 +361,33 @@ class DesktopPlaybackEngine(
      * searching gets swapped once one of them answers.
      */
     private fun watchForUpgrade(song: Song, pending: Deferred<DesktopStream?>) {
-        upgradeJob = scope.launch {
-            try {
-                if (take(song, runCatching { pending.await() }.getOrNull())) return@launch
-                // The live race takes the first copy that beats YouTube, so a slower lossless
-                // source can still be searching when a lossy one wins — and a source that failed
-                // that minute may answer properly now. Android asks again; so does this.
-                repeat(LOSSLESS_FOLLOW_UPS) {
-                    val current = _state.value
-                    if (current.song?.videoId != song.videoId) return@launch
-                    if (current.streamFormat?.isLossless == true) return@launch
-                    if (current.streamFormat?.isDolbyAtmos == true) return@launch
-                    if (DesktopMusicSources.ceiling(null) != DesktopAudioQuality.LOSSLESS) return@launch
-                    val playing = DesktopStream(url = "", format = current.streamFormat ?: DesktopStreamFormat(), sourceId = current.streamSourceId)
-                    if (take(song, DesktopMusicSources.upgradeFor(song, playing))) return@launch
+        synchronized(jobLock) {
+            upgradeJob?.cancel()
+            upgradeJob = scope.launch {
+                try {
+                    if (take(song, runCatchingCancellable { pending.await() }.getOrNull())) return@launch
+                    // The live race takes the first copy that beats YouTube, so a slower lossless
+                    // source can still be searching when a lossy one wins — and a source that failed
+                    // that minute may answer properly now. Android asks again; so does this.
+                    repeat(LOSSLESS_FOLLOW_UPS) {
+                        val current = _state.value
+                        if (current.song?.videoId != song.videoId) return@launch
+                        if (current.streamFormat?.isLossless == true) return@launch
+                        if (current.streamFormat?.isDolbyAtmos == true) return@launch
+                        if (DesktopMusicSources.ceiling(null) != DesktopAudioQuality.LOSSLESS) return@launch
+                        val playing = DesktopStream(url = "", format = current.streamFormat ?: DesktopStreamFormat(), sourceId = current.streamSourceId)
+                        if (take(song, DesktopMusicSources.upgradeFor(song, playing))) return@launch
+                    }
+                    DesktopTrackLog.log("no better copy of '${song.title}' was found")
+                } finally {
+                    pending.cancel()
+                    // Settled either way: the badge stops saying "upgrading" the moment the search
+                    // stops, never on a timer.
+                    // Only this song's: by now the queue may have blended on to another whose own
+                    // search is still running.
+                    if (searchingBetterFor == song.videoId) searchingBetterFor = null
+                    _state.update { if (it.song?.videoId == song.videoId) it.copy(searchingBetter = false) else it }
                 }
-                DesktopTrackLog.log("no better copy of '${song.title}' was found")
-            } finally {
-                // Settled either way: the badge stops saying "upgrading" the moment the search
-                // stops, never on a timer.
-                // Only this song's: by now the queue may have blended on to another whose own
-                // search is still running.
-                if (searchingBetterFor == song.videoId) searchingBetterFor = null
-                _state.update { if (it.song?.videoId == song.videoId) it.copy(searchingBetter = false) else it }
             }
         }
     }
@@ -378,69 +413,77 @@ class DesktopPlaybackEngine(
     }
 
     /** Re-opens the current track on a different stream, carrying the playhead over. */
-    private fun swapStream(song: Song, stream: DesktopStream, positionMs: Long) {
-        scope.launch {
-            openTrack(song, stream, positionMs).fold(
-                onSuccess = { track ->
-                    val latest = _state.value
-                    if (latest.song?.videoId != song.videoId) {
-                        track.decoder.close()
-                        return@fold
-                    }
-                    // Resolving and opening the better rendition can take a few seconds. Hand it
-                    // over at the live playhead rather than jumping back to the position at which
-                    // the upgrade was first offered.
-                    if (kotlin.math.abs(latest.positionMs - positionMs) >= UPGRADE_RESEEK_THRESHOLD_MS) {
-                        track.decoder.seek(latest.positionMs * 1_000)
-                        track.startUs = latest.positionMs * 1_000
-                    }
-                    commands += Command.ReplaceCurrent(track, playWhenReady = latest.isPlaying)
-                },
-                onFailure = { failure ->
-                    DesktopTrackLog.log(
-                        "could not open the copy of '${song.title}' from " +
-                            "${DesktopMusicSources.sourceNameFor(stream)}: ${failure.message}",
-                    )
-                    _state.update { it.copy(
-                        error = DesktopStrings.format(
-                            "d_could_not_switch_version",
-                            failure.message ?: DesktopStrings["d_that_copy_would_not_open", "that copy would not open"],
-                            fallback = "Could not switch version: %1\$s",
-                        ),
-                    ) }
-                },
-            )
+    private fun swapStream(song: Song, stream: DesktopStream, positionMs: Long): Job =
+        synchronized(jobLock) {
+            swapJob?.cancel()
+            scope.launch {
+                openTrack(song, stream, positionMs).fold(
+                    onSuccess = { track ->
+                        val latest = _state.value
+                        if (latest.song?.videoId != song.videoId) {
+                            track.decoder.close()
+                            return@fold
+                        }
+                        // Resolving and opening the better rendition can take a few seconds. Hand it
+                        // over at the live playhead rather than jumping back to the position at which
+                        // the upgrade was first offered.
+                        if (kotlin.math.abs(latest.positionMs - positionMs) >= UPGRADE_RESEEK_THRESHOLD_MS) {
+                            track.decoder.seek(latest.positionMs * 1_000)
+                            track.startUs = latest.positionMs * 1_000
+                        }
+                        commands += Command.ReplaceCurrent(track, playWhenReady = latest.isPlaying)
+                    },
+                    onFailure = { failure ->
+                        DesktopTrackLog.log(
+                            "could not open the copy of '${song.title}' from " +
+                                "${DesktopMusicSources.sourceNameFor(stream)}: ${failure.message}",
+                        )
+                        _state.update { it.copy(
+                            error = DesktopStrings.format(
+                                "d_could_not_switch_version",
+                                failure.message ?: DesktopStrings["d_that_copy_would_not_open", "that copy would not open"],
+                                fallback = "Could not switch version: %1\$s",
+                            ),
+                        ) }
+                    },
+                )
+            }.also { swapJob = it }
         }
-    }
 
     /** Re-opens the current track, keeping the playhead. */
     fun reloadCurrent(forceSourceRefresh: Boolean = false) {
         val current = _state.value
         val song = current.song ?: return
         if (forceSourceRefresh) DesktopAddonSource.clearCompletedTrackCalls()
-        upgradeJob?.cancel()
         DesktopTrackLog.log(
             "re-opening '${song.title}' — pinned to the original: " +
                 "${DesktopOriginalVersion.isPinned(song.videoId)}",
         )
-        scope.launch {
-            DesktopMusicSources.resolve(song, audioQuality).fold(
-                onSuccess = { stream ->
-                    if (_state.value.song?.videoId != song.videoId) return@fold
-                    DesktopTrackLog.log("re-opened from ${DesktopMusicSources.sourceNameFor(stream)}")
-                    swapStream(song, stream, current.positionMs)
-                },
-                onFailure = { failure ->
-                    DesktopTrackLog.log("could not re-open '${song.title}': ${failure.message}")
-                    _state.update { it.copy(
-                        error = DesktopStrings.format(
-                            "d_could_not_switch_version",
-                            failure.message ?: DesktopStrings["d_no_source_answered", "no source answered"],
-                            fallback = "Could not switch version: %1\$s",
-                        ),
-                    ) }
-                },
-            )
+        synchronized(jobLock) {
+            upgradeJob?.cancel()
+            upgradeJob = null
+            swapJob?.cancel()
+            swapJob = null
+            reloadJob?.cancel()
+            reloadJob = scope.launch {
+                DesktopMusicSources.resolve(song, audioQuality).fold(
+                    onSuccess = { stream ->
+                        if (_state.value.song?.videoId != song.videoId) return@fold
+                        DesktopTrackLog.log("re-opened from ${DesktopMusicSources.sourceNameFor(stream)}")
+                        swapStream(song, stream, current.positionMs)
+                    },
+                    onFailure = { failure ->
+                        DesktopTrackLog.log("could not re-open '${song.title}': ${failure.message}")
+                        _state.update { it.copy(
+                            error = DesktopStrings.format(
+                                "d_could_not_switch_version",
+                                failure.message ?: DesktopStrings["d_no_source_answered", "no source answered"],
+                                fallback = "Could not switch version: %1\$s",
+                            ),
+                        ) }
+                    },
+                )
+            }
         }
     }
 
@@ -459,11 +502,6 @@ class DesktopPlaybackEngine(
     }
 
     fun seekTo(positionMs: Long) {
-        // TEMP seek diagnostics: who asked, so a seek undone by a second one shows up.
-        DesktopTrackLog.log(
-            "seek requested: ${positionMs}ms (at ${_state.value.positionMs}ms) from " +
-                Throwable().stackTrace.drop(1).take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" },
-        )
         commands += Command.SeekTo(positionMs.coerceAtLeast(0))
     }
 
@@ -534,7 +572,10 @@ class DesktopPlaybackEngine(
                 return
             }
         }
-        nextResolveJob?.cancel()
+        synchronized(jobLock) {
+            nextResolveJob?.cancel()
+            nextResolveJob = null
+        }
         clearUpcoming()
         if (song == null || transitionSecondsFor(song) == 0) return
         nextSong = song
@@ -568,43 +609,46 @@ class DesktopPlaybackEngine(
      * on is swapped in when it answers; see [upgradeIncoming].
      */
     private fun resolveUpcoming(song: Song, local: DesktopStream? = null, race: Boolean = false) {
-        nextResolveJob = scope.launch {
-            val askedAt = System.nanoTime()
-            val resolved: Result<DesktopLiveResolution> = when {
-                local != null -> Result.success(DesktopLiveResolution(local))
-                race -> DesktopMusicSources.resolveLive(song, audioQuality)
-                else -> DesktopMusicSources.resolve(song, audioQuality).map { DesktopLiveResolution(it) }
-            }
-            resolved.fold(
-                onSuccess = { live ->
-                    openTrack(song, live.stream, startAtMs = 0).fold(
-                        onSuccess = { track ->
-                            // A newer [prepareNext] may have asked for another track while this one
-                            // was resolving.
-                            if (nextSong?.videoId != song.videoId) {
-                                track.decoder.close()
+        synchronized(jobLock) {
+            nextResolveJob?.cancel()
+            nextResolveJob = scope.launch {
+                val askedAt = System.nanoTime()
+                val resolved: Result<DesktopLiveResolution> = when {
+                    local != null -> Result.success(DesktopLiveResolution(local))
+                    race -> DesktopMusicSources.resolveLive(song, audioQuality)
+                    else -> DesktopMusicSources.resolve(song, audioQuality).map { DesktopLiveResolution(it) }
+                }
+                resolved.fold(
+                    onSuccess = { live ->
+                        openTrack(song, live.stream, startAtMs = 0).fold(
+                            onSuccess = { track ->
+                                // A newer [prepareNext] may have asked for another track while this one
+                                // was resolving.
+                                if (nextSong?.videoId != song.videoId) {
+                                    track.decoder.close()
+                                    live.pendingSubstitute?.cancel()
+                                    return@fold
+                                }
+                                DesktopTrackLog.log(
+                                    "incoming '${song.title}' ready from ${DesktopMusicSources.sourceNameFor(live.stream)}" +
+                                        " in ${(System.nanoTime() - askedAt) / 1_000_000}ms",
+                                )
+                                commands += Command.Upcoming(track)
+                                live.pendingSubstitute?.let { upgradeIncoming(song, track.stream, it) }
+                            },
+                            onFailure = { failure ->
+                                DesktopTrackLog.log("could not open incoming '${song.title}': ${failure.message}")
                                 live.pendingSubstitute?.cancel()
-                                return@fold
-                            }
-                            DesktopTrackLog.log(
-                                "incoming '${song.title}' ready from ${DesktopMusicSources.sourceNameFor(live.stream)}" +
-                                    " in ${(System.nanoTime() - askedAt) / 1_000_000}ms",
-                            )
-                            commands += Command.Upcoming(track)
-                            live.pendingSubstitute?.let { upgradeIncoming(song, track.stream, it) }
-                        },
-                        onFailure = { failure ->
-                            DesktopTrackLog.log("could not open incoming '${song.title}': ${failure.message}")
-                            live.pendingSubstitute?.cancel()
-                            if (nextSong?.videoId == song.videoId) nextSong = null
-                        },
-                    )
-                },
-                onFailure = { failure ->
-                    DesktopTrackLog.log("could not resolve incoming '${song.title}': ${failure.message}")
-                    if (nextSong?.videoId == song.videoId) nextSong = null
-                },
-            )
+                                if (nextSong?.videoId == song.videoId) nextSong = null
+                            },
+                        )
+                    },
+                    onFailure = { failure ->
+                        DesktopTrackLog.log("could not resolve incoming '${song.title}': ${failure.message}")
+                        if (nextSong?.videoId == song.videoId) nextSong = null
+                    },
+                )
+            }
         }
     }
 
@@ -617,22 +661,32 @@ class DesktopPlaybackEngine(
     private fun upgradeIncoming(song: Song, opened: DesktopStream, pending: Deferred<DesktopStream?>) {
         // The player says "upgrading" for this track from the moment it is shown, mid-blend.
         incomingSearchingFor = song.videoId
-        scope.launch {
-            val better = runCatching { pending.await() }.getOrNull()
-                ?.takeIf { DesktopMusicSources.worthSwapping(it.format, opened.format) }
-            if (better == null) {
-                settleIncomingSearch(song)
-                return@launch
+        synchronized(jobLock) {
+            incomingUpgradeJob?.cancel()
+            incomingUpgradeJob = scope.launch {
+                try {
+                    val better = runCatchingCancellable { pending.await() }.getOrNull()
+                        ?.takeIf { DesktopMusicSources.worthSwapping(it.format, opened.format) }
+                    if (better == null) {
+                        settleIncomingSearch(song)
+                        return@launch
+                    }
+                    // Not heard yet: the incoming deck itself is replaced, with nothing to interrupt.
+                    if (upcoming?.song?.videoId == song.videoId && fadeRemaining <= 0 && !displaySwitched) {
+                        openTrack(song, better, startAtMs = 0).fold(
+                            onSuccess = { commands += Command.ReplaceUpcoming(it) },
+                            onFailure = { settleIncomingSearch(song) },
+                        )
+                        return@launch
+                    }
+                    playingUpgrade(song, better)
+                } catch (e: CancellationException) {
+                    settleIncomingSearch(song)
+                    throw e
+                } finally {
+                    pending.cancel()
+                }
             }
-            // Not heard yet: the incoming deck itself is replaced, with nothing to interrupt.
-            if (upcoming?.song?.videoId == song.videoId && fadeRemaining <= 0 && !displaySwitched) {
-                openTrack(song, better, startAtMs = 0).fold(
-                    onSuccess = { commands += Command.ReplaceUpcoming(it) },
-                    onFailure = { settleIncomingSearch(song) },
-                )
-                return@launch
-            }
-            playingUpgrade(song, better)
         }
     }
 
@@ -648,33 +702,49 @@ class DesktopPlaybackEngine(
      * has finished — [replaceCurrent] refuses anything mid-blend.
      */
     private fun playingUpgrade(song: Song, better: DesktopStream) {
-        scope.launch {
-            repeat(BLEND_WAIT_POLLS) {
-                val playing = _state.value.song?.videoId == song.videoId
-                if (playing && !displaySwitched && fadeRemaining <= 0) {
-                    // Handed over: from here the search is the playing track's, and ends with it.
-                    searchingBetterFor = song.videoId
-                    if (incomingSearchingFor == song.videoId) incomingSearchingFor = null
-                    watchForUpgrade(song, kotlinx.coroutines.CompletableDeferred(better))
-                    return@launch
+        synchronized(jobLock) {
+            playingUpgradeJob?.cancel()
+            playingUpgradeJob = scope.launch {
+                repeat(BLEND_WAIT_POLLS) {
+                    val playing = _state.value.song?.videoId == song.videoId
+                    if (playing && !displaySwitched && fadeRemaining <= 0) {
+                        // Handed over: from here the search is the playing track's, and ends with it.
+                        searchingBetterFor = song.videoId
+                        if (incomingSearchingFor == song.videoId) incomingSearchingFor = null
+                        watchForUpgrade(song, kotlinx.coroutines.CompletableDeferred(better))
+                        return@launch
+                    }
+                    // Skipped past, or never reached.
+                    if (!playing && upcoming?.song?.videoId != song.videoId) {
+                        settleIncomingSearch(song)
+                        return@launch
+                    }
+                    delay(BLEND_WAIT_POLL_MS)
                 }
-                // Skipped past, or never reached.
-                if (!playing && upcoming?.song?.videoId != song.videoId) {
-                    settleIncomingSearch(song)
-                    return@launch
-                }
-                delay(BLEND_WAIT_POLL_MS)
+                settleIncomingSearch(song)
             }
-            settleIncomingSearch(song)
         }
     }
 
     fun release() {
         analyzer.release()
         running.set(false)
-        resolveJob?.cancel()
-        nextResolveJob?.cancel()
-        upgradeJob?.cancel()
+        synchronized(jobLock) {
+            resolveJob?.cancel()
+            nextResolveJob?.cancel()
+            upgradeJob?.cancel()
+            swapJob?.cancel()
+            reloadJob?.cancel()
+            incomingUpgradeJob?.cancel()
+            playingUpgradeJob?.cancel()
+            resolveJob = null
+            nextResolveJob = null
+            upgradeJob = null
+            swapJob = null
+            reloadJob = null
+            incomingUpgradeJob = null
+            playingUpgradeJob = null
+        }
         thread.interrupt()
         scope.cancel()
     }
@@ -710,8 +780,8 @@ class DesktopPlaybackEngine(
 
     // ---- the audio thread -----------------------------------------------
 
-    private var current: Track? = null
-    private var upcoming: Track? = null
+    @Volatile private var current: Track? = null
+    @Volatile private var upcoming: Track? = null
     private var speedProcessor: DesktopAudioSpeed? = null
     /** One widener per side of a mix, because widening is a property of a track. */
     private var spatial: DesktopSpatialAudio? = null
@@ -726,11 +796,11 @@ class DesktopPlaybackEngine(
      */
     private var equalizer = DesktopEqualizer()
     private var equalizerIncoming = DesktopEqualizer()
-    private var silence: DesktopSilenceSkipper? = null
+    @Volatile private var silence: DesktopSilenceSkipper? = null
 
     /** The playing track's heard position, on the sink's played-frame count; see [play]. */
     private val playhead = DesktopPlayhead()
-    private var fadeRemaining = 0
+    @Volatile private var fadeRemaining = 0
     private var fadeTotal = 0
     /** Fade plus any echo/roll/reverb tail. [fadeTotal] remains the nominal fader span. */
     private var transitionTotal = 0
@@ -773,6 +843,9 @@ class DesktopPlaybackEngine(
     private val transitionGains = FloatArray(2)
     private var currentReadCount = 0
     private var incomingReadCount = 0
+    private var blendedCount = 0
+    private var stretchedCount = 0
+    private var lastAnalysisTrackId: String? = null
 
     /**
      * Output frames handed to the sink, on the same count as [DesktopAudioSink.framesPlayed]:
@@ -827,8 +900,8 @@ class DesktopPlaybackEngine(
                 val wanted = MIX_END_PADDING_FRAMES * channels
                 if (endPadding.size < wanted) endPadding = FloatArray(wanted)
                 java.util.Arrays.fill(endPadding, 0, wanted, 0f)
-                val (blended, blendedCount) = blend(track, endPadding, wanted)
-                val (stretched, stretchedCount) = stretch(blended, blendedCount)
+                val blended = blend(track, endPadding, wanted)
+                val stretched = stretch(blended, blendedCount)
                 play(track, stretched, stretchedCount)
                 publishPosition(track)
                 return
@@ -838,13 +911,18 @@ class DesktopPlaybackEngine(
         }
         if (count == 0) return
 
-        val (blended, blendedCount) = blend(track, block, count)
-        val quiet = silence?.also { it.enabled = skipSilenceEnabled }
+        val blended = blend(track, block, count)
+        val quiet = silence
+        if (quiet != null) {
+            val nowEnabled = skipSilenceEnabled
+            if (quiet.enabled && !nowEnabled) quiet.reset()
+            quiet.enabled = nowEnabled
+        }
         val skippedBefore = quiet?.skippedFrames ?: 0L
         val trimmed = quiet?.process(blended, blendedCount) ?: blended
         val trimmedCount = quiet?.outputCount ?: blendedCount
         val skipped = (quiet?.skippedFrames ?: 0L) - skippedBefore
-        val (stretched, stretchedCount) = stretch(trimmed, trimmedCount)
+        val stretched = stretch(trimmed, trimmedCount)
         play(track, stretched, stretchedCount, skipped)
         publishPosition(track)
     }
@@ -885,12 +963,16 @@ class DesktopPlaybackEngine(
 
     /** Mixes the outgoing track with the one coming in, when a crossfade is running. */
     /** Mixes the outgoing track with the one coming in, filtering each side. */
-    private fun blend(track: Track, block: FloatArray, count: Int): Pair<FloatArray, Int> {
+    private fun blend(track: Track, block: FloatArray, count: Int): FloatArray {
         val incoming = upcoming
         // Widened first, whether or not a mix is running, then equalised.
         widen(spatial, track, block, count)
         equalise(equalizer, block, count)
-        if (fadeRemaining <= 0 || incoming == null) return block to count
+        var remaining = fadeRemaining
+        if (remaining <= 0 || incoming == null) {
+            blendedCount = count
+            return block
+        }
 
         if (mixed.size < count) mixed = FloatArray(count)
         val other = readIncoming(incoming, count)
@@ -907,7 +989,7 @@ class DesktopPlaybackEngine(
 
         var index = 0
         while (index < count) {
-            val progress = ((transitionTotal - fadeRemaining).toFloat() / fadeTotal.coerceAtLeast(1))
+            val progress = ((transitionTotal - remaining).toFloat() / fadeTotal.coerceAtLeast(1))
             val styleProgress = progress.coerceIn(0f, 1f)
             plan?.let { DesktopTransitionRide.aim(it, styleProgress, outgoingFilter, incomingFilter) }
             outgoingFilter.advance()
@@ -982,13 +1064,15 @@ class DesktopPlaybackEngine(
                 mixed[index] = ((leaving * out + arriving * into) + fxSend) * trim
                 index++
             }
-            fadeRemaining -= span
+            remaining -= span
         }
-        val progress = ((transitionTotal - fadeRemaining).toFloat() / fadeTotal.coerceAtLeast(1))
+        fadeRemaining = remaining
+        val progress = ((transitionTotal - remaining).toFloat() / fadeTotal.coerceAtLeast(1))
         val handoffAt = plan?.let(DesktopTransitionRide::handoffAt) ?: DISPLAY_SWITCH_AT
-        if (!displaySwitched && progress >= handoffAt && fadeRemaining > 0) switchDisplay(incoming)
-        if (fadeRemaining <= 0) promoteUpcoming() else publishBlend(playing = true)
-        return mixed to count
+        if (!displaySwitched && progress >= handoffAt && remaining > 0) switchDisplay(incoming)
+        if (remaining <= 0) promoteUpcoming() else publishBlend(playing = true)
+        blendedCount = count
+        return mixed
     }
 
     /** Reads the playing deck, preserving a tempo buffer inherited from its incoming handoff. */
@@ -1106,11 +1190,15 @@ class DesktopPlaybackEngine(
         processor.process(samples, count)
     }
 
-    private fun stretch(samples: FloatArray, count: Int): Pair<FloatArray, Int> {
-        val processor = speedProcessor ?: return samples to count
+    private fun stretch(samples: FloatArray, count: Int): FloatArray {
+        val processor = speedProcessor ?: run {
+            stretchedCount = count
+            return samples
+        }
         processor.speed = playbackSpeed
         val out = processor.process(samples, count)
-        return out to processor.outputCount
+        stretchedCount = processor.outputCount
+        return out
     }
 
     /** End of a track. */
@@ -1122,7 +1210,9 @@ class DesktopPlaybackEngine(
         track.finished = true
         sink.drain()
         current = null
+        lastAnalysisTrackId = null
         track.decoder.close()
+        publishPipelineSnapshot()
         _state.update {
             it.copy(isPlaying = false, positionMs = it.durationMs, positionSampledAtNanos = System.nanoTime())
         }
@@ -1180,6 +1270,7 @@ class DesktopPlaybackEngine(
                 "+ ${"%.1f".format(incomingElapsedUs() / 1_000_000.0)}s blended)",
         )
         publishTrack(incoming, isPlaying = !paused, positionUs = handoverUs)
+        publishPipelineSnapshot()
         incomingSourceFrames = 0.0
         val announced = displaySwitched
         endBlend()
@@ -1304,6 +1395,7 @@ class DesktopPlaybackEngine(
                 }
                 is Command.SeekTo -> performSeek(command.millis)
                 is Command.MixNow -> startSkipMix(command.fadeSeconds)
+                Command.ResetSilence -> silence?.reset()
                 Command.Reconfigure -> reconfigureSink()
                 Command.ClearUpcoming -> {
                     upcoming?.decoder?.close()
@@ -1317,6 +1409,7 @@ class DesktopPlaybackEngine(
                 Command.Flush -> {
                     current?.decoder?.close()
                     current = null
+                    lastAnalysisTrackId = null
                     upcoming?.decoder?.close()
                     upcoming = null
                     nextDeckOpenId = null
@@ -1324,6 +1417,7 @@ class DesktopPlaybackEngine(
                     blendActive = false
                     sink.flush()
                     framesWritten = sink.framesPlayed()
+                    publishPipelineSnapshot()
                     endBlend()
                 }
             }
@@ -1410,6 +1504,7 @@ class DesktopPlaybackEngine(
         }
         output.onFailure { failure ->
             paused = true
+            publishPipelineSnapshot()
             DesktopTrackLog.log("audio output failed: ${failure.message}")
             _state.update {
                 it.copy(isPlaying = false, error = DesktopStrings.format("d_no_audio_output", failure.message, fallback = "No audio output: %1\$s"))
@@ -1429,7 +1524,9 @@ class DesktopPlaybackEngine(
         incomingFilter.configure(sink.format.channels, sink.format.sampleRate)
         resetPlayhead(track, track.startUs)
         paused = !playWhenReady
+        lastAnalysisTrackId = null
         publishTrack(track, isPlaying = playWhenReady)
+        publishPipelineSnapshot()
     }
 
     /** Reopens the output on the current decoder, keeping the track playing. */
@@ -1447,6 +1544,7 @@ class DesktopPlaybackEngine(
                 // A reopened line counts frames from zero again, so the clock has to be rebased
                 // onto wherever the track had got to.
                 resetPlayhead(track, positionUs)
+                publishPipelineSnapshot()
             }
             .onFailure { failure ->
                 _state.update { it.copy(error = DesktopStrings.format("d_no_audio_output", failure.message, fallback = "No audio output: %1\$s")) }
@@ -1579,20 +1677,24 @@ class DesktopPlaybackEngine(
         val positionMs = (playhead.at(sink.framesPlayed()) / 1_000).coerceAtLeast(0)
         // Taken with the reading, here on the audio thread: see DesktopPlaybackState.
         val sampledAt = System.nanoTime()
-        if (_state.value.song?.videoId != track.song.videoId) return
+        val snapshot = _state.value
+        if (snapshot.song?.videoId != track.song.videoId) return
+        val trackChanged = lastAnalysisTrackId != track.song.videoId
+        val moved = snapshot.positionMs / 250 != positionMs / 250
+        if (!moved && !trackChanged) return
+        lastAnalysisTrackId = track.song.videoId
         requestAnalysisAround(track)
         val status = analysisStatus(track)
-        // Published when the clock moves *or* when Automix's answer does.
-        val moved = _state.value.positionMs / 250 != positionMs / 250
-        if (!moved && _state.value.smartAnalysis == status) return
-        _state.update {
-            it.copy(
-                positionMs = positionMs,
-                positionSampledAtNanos = sampledAt,
-                isPlaying = !paused,
-                smartAnalysis = status,
-                mixing = isSmartMixInProgress(),
-            )
+        if (moved || snapshot.smartAnalysis != status) {
+            _state.update {
+                it.copy(
+                    positionMs = positionMs,
+                    positionSampledAtNanos = sampledAt,
+                    isPlaying = !paused,
+                    smartAnalysis = status,
+                    mixing = isSmartMixInProgress(),
+                )
+            }
         }
 
         maybeStartCrossfade(track, positionMs)
@@ -1829,7 +1931,9 @@ class DesktopPlaybackEngine(
         upcoming?.decoder?.close()
         current = null
         upcoming = null
+        lastAnalysisTrackId = null
         sink.close()
+        publishPipelineSnapshot()
     }
 
     // ---- output precision ------------------------------------------------
@@ -1861,6 +1965,7 @@ class DesktopPlaybackEngine(
         equalizerCurve = curve
         equalizerBalance = balance.coerceIn(-1f, 1f)
         equalizerEnabled = enabled
+        _pipeline.update { it.copy(equalizerEnabled = enabled) }
     }
 
     fun setSpatialAudio(enabled: Boolean) {
@@ -1870,7 +1975,8 @@ class DesktopPlaybackEngine(
     /** Android's "Skip silence", on the same terms. */
     fun setSkipSilence(enabled: Boolean) {
         skipSilenceEnabled = enabled
-        if (!enabled) silence?.reset()
+        if (!enabled) commands += Command.ResetSilence
+        _pipeline.update { it.copy(skipSilence = enabled) }
     }
 
     private fun precisionBytes(): Int = if (preferFloat) 4 else 2
@@ -1883,34 +1989,47 @@ class DesktopPlaybackEngine(
         commands += Command.Reconfigure
     }
 
+    /** Publishes an immutable [DesktopAudioPipeline] snapshot from the audio thread. */
+    private fun publishPipelineSnapshot() {
+        val track = current
+        val decoded = track?.decoder?.outputFormat
+        val open = sink.isOpen
+        val out = sink.format
+        val deviceName = sink.deviceName
+        val bufferBytes = sink.bufferBytes
+        _pipeline.update {
+            DesktopAudioPipeline(
+                sourceFormat = track?.stream?.format,
+                decoderName = track?.stream?.format?.codec,
+                decodedSampleRateHz = decoded?.sampleRate,
+                decodedChannels = decoded?.channels,
+                outputSampleRateHz = out.sampleRate.takeIf { open },
+                outputChannels = out.channels.takeIf { open },
+                outputIsFloat = out.isFloat.takeIf { open },
+                outputBytesPerSample = out.bytesPerSample.takeIf { open },
+                deviceName = deviceName,
+                bufferBytes = bufferBytes,
+                equalizerEnabled = equalizerEnabled,
+                skipSilence = skipSilenceEnabled,
+            )
+        }
+    }
+
     /**
      * The whole signal chain as it stands, for the pipeline readout: what arrived, what decoded it,
      * whether it is being resampled, what is processing it, and what it is being written to.
      */
-    internal fun pipeline(): DesktopAudioPipeline {
-        val track = current
-        val decoded = track?.decoder?.outputFormat
-        val out = sink.format
-        return DesktopAudioPipeline(
-            sourceFormat = track?.stream?.format,
-            decoderName = track?.stream?.format?.codec,
-            decodedSampleRateHz = decoded?.sampleRate,
-            decodedChannels = decoded?.channels,
-            outputSampleRateHz = out.sampleRate.takeIf { sink.isOpen },
-            outputChannels = out.channels.takeIf { sink.isOpen },
-            outputIsFloat = out.isFloat.takeIf { sink.isOpen },
-            outputBytesPerSample = out.bytesPerSample.takeIf { sink.isOpen },
-            deviceName = sink.deviceName,
-            bufferBytes = sink.bufferBytes,
-            equalizerEnabled = equalizerEnabled,
-            skipSilence = skipSilenceEnabled,
-        )
-    }
+    internal fun pipeline(): DesktopAudioPipeline = _pipeline.value
 
     /** What the device actually accepted, for the settings screen to report. */
-    fun outputSummary(): String = if (!sink.isOpen) "Not started" else with(sink.format) {
-        val depth = if (isFloat) "32-bit float" else "${bytesPerSample * 8}-bit"
-        "$depth · ${sampleRate / 1000.0} kHz · ${if (channels == 2) "stereo" else "$channels ch"}"
+    fun outputSummary(): String {
+        val snap = _pipeline.value
+        val rate = snap.outputSampleRateHz ?: return "Not started"
+        val channels = snap.outputChannels ?: return "Not started"
+        val isFloat = snap.outputIsFloat ?: false
+        val bytes = snap.outputBytesPerSample ?: 2
+        val depth = if (isFloat) "32-bit float" else "${bytes * 8}-bit"
+        return "$depth · ${rate / 1000.0} kHz · ${if (channels == 2) "stereo" else "$channels ch"}"
     }
 
     companion object {

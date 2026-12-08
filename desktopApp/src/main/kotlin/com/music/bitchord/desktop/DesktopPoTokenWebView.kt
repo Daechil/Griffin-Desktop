@@ -54,9 +54,11 @@ import kotlin.coroutines.resumeWithException
 class DesktopPoTokenWebView private constructor(
     // to be used exactly once only during initialization!
     private val continuation: Continuation<DesktopPoTokenWebView>,
+    private val dispatcher: CoroutineDispatcher = JavaFx,
+    private val scriptExecutor: ((String) -> Unit)? = null,
 ) : PoTokenMinter {
     private lateinit var engine: WebEngine
-    private val scope = CoroutineScope(SupervisorJob() + JavaFx)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
     // Guards the single-shot init continuation: an error can arrive from the page, from a
     // BotGuard request, or from a timeout, and a second resume would throw.
@@ -75,7 +77,8 @@ class DesktopPoTokenWebView private constructor(
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         onInitializationErrorCloseAndCancel(t)
     }
-    private lateinit var expirationInstant: Instant
+    @Volatile
+    private var expirationInstant: Instant? = null
 
     /**
      * What the page calls. JavaFX holds bridge objects weakly, so this one is
@@ -84,6 +87,7 @@ class DesktopPoTokenWebView private constructor(
     inner class Bridge {
         fun downloadAndRunBotguard() = this@DesktopPoTokenWebView.downloadAndRunBotguard()
         fun onJsInitializationError(error: String) = this@DesktopPoTokenWebView.onJsInitializationError(error)
+        fun onUncaught(message: String) = this@DesktopPoTokenWebView.onUncaught(message)
         fun onRunBotguardResult(botguardResponse: String) = this@DesktopPoTokenWebView.onRunBotguardResult(botguardResponse)
         fun onMinterCreated() = this@DesktopPoTokenWebView.onMinterCreated()
         fun onObtainPoTokenError(requestKey: String, error: String) =
@@ -104,21 +108,15 @@ class DesktopPoTokenWebView private constructor(
     }
 
     /** An exception the page did not catch — what the phone's WebView reports as "Uncaught". */
-    private fun onUncaught(message: String) {
+    internal fun onUncaught(message: String) {
         if (initResumed.get()) {
             TrackLog.e(TAG, "Uncaught JavaScript error after initialization")
             isDead = true
-            val exception = PoTokenException(message)
-            close()
-            popAllPoTokenContinuations().forEach { (_, cont) ->
-                runCatching { cont.resumeWithException(exception) }
-            }
+            close(PoTokenException(message))
         } else {
+            TrackLog.e(TAG, "PO-token JavaScript initialization failed: $message")
             val exception = buildExceptionForJsError(message)
             onInitializationErrorCloseAndCancel(exception)
-            popAllPoTokenContinuations().forEach { (_, cont) ->
-                runCatching { cont.resumeWithException(exception) }
-            }
         }
     }
 
@@ -148,7 +146,7 @@ class DesktopPoTokenWebView private constructor(
                             console.warn = route('warn');
                             console.error = route('error');
                             window.onerror = function(message, source, line) {
-                                $JS_INTERFACE.onJsInitializationError('Uncaught ' + message + ' (' + line + ')');
+                                $JS_INTERFACE.onUncaught('Uncaught ' + message + ' (' + line + ')');
                             };
                         })()""",
                     )
@@ -224,7 +222,7 @@ class DesktopPoTokenWebView private constructor(
         }
     }
 
-    private fun onMinterCreated() {
+    internal fun onMinterCreated() {
         TrackLog.d(TAG, "poToken minter created successfully, initialization complete")
         if (initResumed.compareAndSet(false, true)) {
             continuation.resume(this)
@@ -235,7 +233,7 @@ class DesktopPoTokenWebView private constructor(
         if (isDead || closed) {
             throw PoTokenException("PoToken WebView is dead/closed — instance must be recreated")
         }
-        val requestKey = "$identifier#${requestCounter.incrementAndGet()}"
+        val requestKey = "#${requestCounter.incrementAndGet()}"
         return try {
             withTimeout(GENERATE_TIMEOUT_MS) {
                 generatePoTokenInternal(identifier, requestKey)
@@ -249,12 +247,25 @@ class DesktopPoTokenWebView private constructor(
     }
 
     private suspend fun generatePoTokenInternal(identifier: String, requestKey: String): String =
-        withContext(JavaFx) {
+        withContext(dispatcher) {
             suspendCancellableCoroutine { cont ->
+                val registered = synchronized(poTokenContinuations) {
+                    if (isDead || closed) {
+                        false
+                    } else {
+                        poTokenContinuations[requestKey] = cont
+                        true
+                    }
+                }
+                if (!registered) {
+                    cont.resumeWithException(PoTokenException("PoToken WebView is dead/closed — instance must be recreated"))
+                    return@suspendCancellableCoroutine
+                }
+                cont.invokeOnCancellation {
+                    popPoTokenContinuation(requestKey)
+                }
                 TrackLog.d(TAG, "PO-token generation requested")
-                poTokenContinuations[requestKey] = cont
-                engine.executeScript(
-                    """(function() {
+                val script = """(function() {
                         var requestKey = "$requestKey"
                         try {
                             var u8Identifier = ${stringToU8(identifier)}
@@ -266,17 +277,27 @@ class DesktopPoTokenWebView private constructor(
                         } catch (error) {
                             $JS_INTERFACE.onObtainPoTokenError(requestKey, error + "\n" + error.stack)
                         }
-                    })()""",
-                )
+                    })()"""
+                try {
+                    if (scriptExecutor != null) {
+                        scriptExecutor.invoke(script)
+                    } else {
+                        engine.executeScript(script)
+                    }
+                } catch (e: Exception) {
+                    popPoTokenContinuation(requestKey)?.resumeWithException(
+                        PoTokenException("Failed to execute PoToken script: ${e.message}"),
+                    )
+                }
             }
         }
 
-    private fun onObtainPoTokenError(requestKey: String, error: String) {
+    internal fun onObtainPoTokenError(requestKey: String, error: String) {
         TrackLog.e(TAG, "PO-token JavaScript callback failed")
         popPoTokenContinuation(requestKey)?.resumeWithException(PoTokenException(error))
     }
 
-    private fun onObtainPoTokenResult(requestKey: String, poTokenU8: String) {
+    internal fun onObtainPoTokenResult(requestKey: String, poTokenU8: String) {
         TrackLog.d(TAG, "Encoded PO-token result received")
         val poToken = try {
             u8ToBase64(poTokenU8)
@@ -289,16 +310,25 @@ class DesktopPoTokenWebView private constructor(
     }
 
     override val isExpired: Boolean
-        get() = Instant.now().isAfter(expirationInstant)
+        get() = expirationInstant?.let { Instant.now().isAfter(it) } ?: true
+
+    internal fun setExpirationForTest(instant: Instant?) {
+        expirationInstant = instant
+    }
+
+    internal fun pendingContinuationCountForTest(): Int = synchronized(poTokenContinuations) {
+        poTokenContinuations.size
+    }
 
     private fun popPoTokenContinuation(identifier: String): Continuation<String>? =
         poTokenContinuations.remove(identifier)
 
-    private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> {
-        val result = synchronized(poTokenContinuations) { poTokenContinuations.toMap() }
-        poTokenContinuations.clear()
-        return result
-    }
+    private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> =
+        synchronized(poTokenContinuations) {
+            val result = poTokenContinuations.toMap()
+            poTokenContinuations.clear()
+            result
+        }
 
     private fun makeBotguardServiceRequest(
         url: String,
@@ -321,7 +351,7 @@ class DesktopPoTokenWebView private constructor(
                 .build()
             val (httpCode, body) = withContext(Dispatchers.IO) {
                 Http.client.newCall(request).execute().use { response ->
-                    response.code to if (response.code == 200) response.body?.string() else null
+                    response.code to if (response.code == 200) response.body.string() else null
                 }
             }
             if (body.isNullOrEmpty()) {
@@ -333,19 +363,31 @@ class DesktopPoTokenWebView private constructor(
     }
 
     private fun onInitializationErrorCloseAndCancel(error: Throwable) {
-        close()
+        close(error)
         if (initResumed.compareAndSet(false, true)) {
             runCatching { continuation.resumeWithException(error) }
         }
     }
 
-    override fun close() {
-        if (closed) return
-        closed = true
+    override fun close() = close(PoTokenException("PoToken WebView closed"))
+
+    private fun close(cause: Throwable) {
+        val pending = synchronized(poTokenContinuations) {
+            if (closed) return
+            closed = true
+            popAllPoTokenContinuations()
+        }
+        pending.forEach { (_, cont) ->
+            runCatching { cont.resumeWithException(cause) }
+        }
         scope.cancel()
-        runOnFx {
-            runCatching { if (::engine.isInitialized) engine.load("about:blank") }
-                .onFailure { TrackLog.w(TAG, "PO-token WebView teardown failed type=${it::class.simpleName ?: "unknown"}") }
+        if (::engine.isInitialized) {
+            runCatching {
+                runOnFx {
+                    runCatching { engine.load("about:blank") }
+                        .onFailure { TrackLog.w(TAG, "PO-token WebView teardown failed type=${it::class.simpleName ?: "unknown"}") }
+                }
+            }
         }
     }
 
@@ -363,6 +405,12 @@ class DesktopPoTokenWebView private constructor(
 
         /** Whether JavaFX could be started in this process; checked once. */
         val available: Boolean by lazy { startFx() }
+
+        internal fun createForTest(
+            continuation: Continuation<DesktopPoTokenWebView>,
+            dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+            scriptExecutor: (String) -> Unit = {},
+        ): DesktopPoTokenWebView = DesktopPoTokenWebView(continuation, dispatcher, scriptExecutor)
 
         suspend fun getNewPoTokenGenerator(): DesktopPoTokenWebView {
             var created: DesktopPoTokenWebView? = null
