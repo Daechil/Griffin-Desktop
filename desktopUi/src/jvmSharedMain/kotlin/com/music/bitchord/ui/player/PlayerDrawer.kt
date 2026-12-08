@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,8 +147,12 @@ fun PlayerDrawer(
     // Where it is not, the connection is left off entirely and the drawer
     // answers to its own drag alone, because a scroll leftover means something
     // else there and must not be read as a pull.
+    // The nested-scroll connection below is remembered once, and the drag detector outlives
+    // recompositions, so both would keep calling the [onDismiss] of the first composition. A
+    // caller that rebuilds its lambda (a different sheet state, a new song) would be ignored.
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     val dismissOnRelease: () -> Unit = {
-        if (height > 0 && drag > height * DISMISS_DRAG_FRACTION) onDismiss() else drag = 0f
+        if (height > 0 && drag > height * DISMISS_DRAG_FRACTION) currentOnDismiss() else drag = 0f
     }
     val drawerScroll = remember {
         object : NestedScrollConnection {
@@ -193,7 +198,7 @@ fun PlayerDrawer(
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
-                onClick = onDismiss,
+                onClick = { currentOnDismiss() },
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {

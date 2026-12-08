@@ -68,8 +68,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -657,6 +655,46 @@ internal fun LandscapeCredits(
 }
 
 /**
+ * Three-slot row under the landscape lyrics: [reading slot] [status line] [meaning + translate].
+ *
+ * A custom layout rather than a Row plus an `onSizeChanged` readback: the old version read the
+ * reading slot's width a frame late, so the status line sat in one place for a frame and then
+ * jumped. Here the slot widths are known in the same measure pass. When [balanceSides] holds,
+ * the pane is wide enough (380dp) and the reading slot is a single disc, the left slot reserves
+ * as much room as the right group so the status line stays centred between them.
+ */
+@Composable
+private fun LyricsBarRow(
+    balanceSides: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    androidx.compose.ui.layout.Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val left = measurables[0].measure(loose)
+        val right = measurables[2].measure(loose)
+        val bounded = constraints.hasBoundedWidth
+        val roomy = bounded && constraints.maxWidth >= 380.dp.roundToPx()
+        val leftReserve = if (balanceSides && roomy && left.width <= 48.dp.roundToPx()) {
+            maxOf(left.width, right.width)
+        } else {
+            left.width
+        }
+        val statusMax = if (bounded) (constraints.maxWidth - leftReserve - right.width).coerceAtLeast(0) else Int.MAX_VALUE
+        val status = measurables[1].measure(
+            loose.copy(minWidth = if (bounded) statusMax else 0, maxWidth = statusMax),
+        )
+        val height = maxOf(left.height, status.height, right.height)
+        val width = if (bounded) constraints.maxWidth else leftReserve + status.width + right.width
+        layout(width, height) {
+            left.placeRelative(0, (height - left.height) / 2)
+            status.placeRelative(leftReserve, (height - status.height) / 2)
+            right.placeRelative(width - right.width, (height - right.height) / 2)
+        }
+    }
+}
+
+/**
  * The landscape player's right column with the lyrics open: the sheet, and
  * under it the romanize / source / translate bar.
  *
@@ -719,43 +757,36 @@ internal fun LandscapeLyricsPane(
         if (picking) {
             Box(Modifier.fillMaxWidth()) { pickBar() }
         } else if (showBar) {
-            val density = LocalDensity.current
-            var leftSlotWidth by remember { mutableStateOf(34.dp) }
-            BoxWithConstraints(
+            LyricsBarRow(
+                // The reading slot is balanced against the right group only when the pane
+                // has room and that slot holds a single disc (not both romanize + ふ).
+                // Decided inside the layout pass from measured widths, so the status
+                // line is already in place on the first frame.
+                balanceSides = showMeaningToggle,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp),
             ) {
-                // Only add the left balancing spacer when the pane has room
-                // and the reading slot holds a single disc (not both romanize + ふ).
-                val showBalanceSpacer = showMeaningToggle && maxWidth >= 380.dp && leftSlotWidth <= 48.dp
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                // Minimum slot width so the status line stays steady as lyrics
+                // arrive, while expanding freely when the ふ disc sits beside romanize.
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 34.dp)
+                        .heightIn(min = 34.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    // Minimum slot width so the status line stays steady as lyrics
-                    // arrive, while expanding freely when the ふ disc sits beside romanize.
-                    Box(
-                        modifier = Modifier
-                            .widthIn(min = 34.dp)
-                            .heightIn(min = 34.dp)
-                            .onSizeChanged { leftSlotWidth = with(density) { it.width.toDp() } },
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (hasLyrics) romanizationToggle()
-                    }
-                    if (showBalanceSpacer) Spacer(Modifier.width(42.dp))
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        LyricsStatusWithChange(
-                            status = status,
-                            onStatusClick = onStatusClick,
-                        )
-                    }
+                    if (hasLyrics) romanizationToggle()
+                }
+                Box(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LyricsStatusWithChange(
+                        status = status,
+                        onStatusClick = onStatusClick,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (showMeaningToggle) {
                         Box(
                             modifier = Modifier

@@ -5,6 +5,7 @@ package com.music.bitchord.ui.screens
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import com.music.bitchord.data.innertube.PodcastShelf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -19,6 +20,8 @@ import com.music.bitchord.data.spotify.SpotifyPlaylist
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.net.URI
@@ -70,7 +73,13 @@ enum class HomeSection(val english: String, val korean: String, vararg aliases: 
     }
 }
 
-private fun normalizedTitle(title: String) = title.trim().lowercase().replace('’', '\'').replace(Regex("\\s+"), " ")
+/** Hoisted: `normalizedTitle` runs for every feed shelf and every section title, so it must not rebuild the pattern. */
+private val WHITESPACE_RUN = Regex("\\s+")
+
+/** A YouTube playlist id as it appears after `list=`; hoisted for the same reason. */
+private val PLAYLIST_ID = Regex("[A-Za-z0-9_-]{2,120}")
+
+private fun normalizedTitle(title: String) = title.trim().lowercase().replace('’', '\'').replace(WHITESPACE_RUN, " ")
 
 /** A playlist the listener pinned to the home screen. */
 @Serializable
@@ -96,7 +105,7 @@ data class HomePlaylist(val id: String, val title: String, val image: String?, v
                 val (k, v) = it.split('=', limit = 2).takeIf { p -> p.size == 2 } ?: return@mapNotNull null
                 v.takeIf { k == "list" }
             }.firstOrNull()?.takeIf {
-                it.matches(Regex("[A-Za-z0-9_-]{2,120}")) && !it.startsWith("RD") && !it.startsWith("OLAK")
+                it.matches(PLAYLIST_ID) && !it.startsWith("RD") && !it.startsWith("OLAK")
             } ?: return null
             return "VL$list"
         }
@@ -196,7 +205,7 @@ object HomeLayoutPreferences {
     fun resetSections() = update(value.value.copy(order = emptyList(), hidden = emptySet()))
 
     internal fun sawFeed(feed: List<HomeShelf>) {
-        if (feed.isNotEmpty()) _lastFeed.value = feed
+        if (feed.isNotEmpty() && _lastFeed.value !== feed) _lastFeed.value = feed
     }
 
     private fun update(next: HomeLayout) {
@@ -219,21 +228,33 @@ internal fun arrangedHomeFeed(feed: List<HomeShelf>): List<HomeShelf> {
     val added = remember(podcasts, titles) {
         podcasts.mapNotNull { (section, items) -> titles[section]?.let { section.id to HomeShelf(it, items) } }.toMap()
     }
-    return remember(feed, layout, title, added) {
-        HomeLayoutPreferences.sawFeed(feed)
-        layout.applyTo(feed, title, added)
-    }
+    val arranged = remember(feed, layout, title, added) { layout.applyTo(feed, title, added) }
+    // Noting the feed for the editor writes a StateFlow, which is not something `remember`'s
+    // calculation may do: it can be run and thrown away. A side effect runs once the
+    // composition has actually been applied.
+    SideEffect { HomeLayoutPreferences.sawFeed(feed) }
+    return arranged
 }
 
 /** KO: the podcast sections' cards, asked of YouTube Music only for the sections shown. */
 object HomePodcasts {
     private val _shelves = MutableStateFlow<Map<HomeSection, List<ShelfItem>>>(emptyMap())
     val shelves: StateFlow<Map<HomeSection, List<ShelfItem>>> = _shelves.asStateFlow()
-    private var loadedAt = 0L
-    private var loadedFor: Pair<Set<HomeSection>, Boolean>? = null
-    private var shownSignedIn: Boolean? = null
+
+    // Refreshes are launched from composition, so two can be in flight at once (a feed reload
+    // landing while a section toggle is still loading). The mutex makes each one's check of
+    // the cache, its fetch and its bookkeeping a single step, and the fields are volatile so a
+    // read from any thread sees the last write.
+    private val refreshLock = Mutex()
+    @Volatile private var loadedAt = 0L
+    @Volatile private var loadedFor: Pair<Set<HomeSection>, Boolean>? = null
+    @Volatile private var shownSignedIn: Boolean? = null
 
     suspend fun refresh(wanted: Set<HomeSection>, signedIn: Boolean) {
+        refreshLock.withLock { load(wanted, signedIn) }
+    }
+
+    private suspend fun load(wanted: Set<HomeSection>, signedIn: Boolean) {
         val key = wanted to signedIn
         // A feed reload within a few minutes doesn't ask again.
         if (key == loadedFor && System.currentTimeMillis() - loadedAt < 5 * 60_000) return

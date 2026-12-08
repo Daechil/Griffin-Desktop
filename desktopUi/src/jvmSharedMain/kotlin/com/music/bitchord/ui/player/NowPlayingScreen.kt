@@ -4555,7 +4555,10 @@ fun NowPlayingScreen(
                                             enabled = translateShown && !lyrics.isNullOrEmpty(),
                                             onClick = { showSongMeaning = true },
                                         )
-                                        Spacer(Modifier.width(10.dp))
+                                        // Both discs now sit in 42dp touch slots with a 4dp
+                                        // inset, so 6dp here (the landscape bar's gap too)
+                                        // keeps the old 14dp of air between the drawn circles.
+                                        Spacer(Modifier.width(6.dp))
                                     }
                                     TranslationToggleButton(
                                         state = lyricsTranslation.translationState,

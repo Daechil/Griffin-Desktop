@@ -278,13 +278,15 @@ internal fun PlayerScrubber(
         val dodged = chrome && SCRUBBER_LABELS_DODGED
         val timeColor = if (dodged) brightRowInk() else chromeWhite(0.55f)
         val timeModifier = if (dodged) Modifier.brightRowChrome(true) else Modifier.additiveChrome(chrome)
-        Row(
+        // Custom layout instead of a weighted Row: both timestamps reserve the width of the
+        // wider one, so the middle label stays dead centre and does not drift when a digit
+        // is added ("9:59" -> "10:00", "-3:45" -> "-0:59").
+        ScrubberLabelsRow(
             modifier = Modifier
                 .fillMaxWidth()
                 // The slider's touch target extends well past the drawn bar,
                 // so pull the labels back up under it.
                 .offset(y = -SCRUBBER_LABEL_LIFT),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = formatTime((shown * durationMs).toLong()),
@@ -295,9 +297,7 @@ internal fun PlayerScrubber(
                 modifier = timeModifier,
             )
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -325,6 +325,31 @@ internal fun PlayerScrubber(
                 softWrap = false,
                 modifier = timeModifier,
             )
+        }
+    }
+}
+
+/**
+ * Three-slot row for the scrubber labels: [start time] [centre label] [end time].
+ * The two time slots are both as wide as the wider timestamp, so the centre slot is
+ * symmetrical around the row's midpoint whatever the digits are. Exactly three children
+ * are expected, in that order.
+ */
+@Composable
+private fun ScrubberLabelsRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val start = measurables[0].measure(loose)
+        val end = measurables[2].measure(loose)
+        val side = maxOf(start.width, end.width)
+        val centerMax = (constraints.maxWidth - 2 * side).coerceAtLeast(0)
+        val center = measurables[1].measure(loose.copy(maxWidth = centerMax))
+        val height = maxOf(start.height, center.height, end.height)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else 2 * side + center.width
+        layout(width, height) {
+            start.placeRelative(0, (height - start.height) / 2)
+            center.placeRelative((width - center.width) / 2, (height - center.height) / 2)
+            end.placeRelative(width - end.width, (height - end.height) / 2)
         }
     }
 }

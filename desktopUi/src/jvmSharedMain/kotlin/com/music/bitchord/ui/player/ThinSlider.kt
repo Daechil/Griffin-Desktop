@@ -418,10 +418,11 @@ fun rememberMixPulse(
                 last = now
                 val blend = pulse.blendNow()
                 // A slow pulse never reads the beat grid: it stays on the breath below.
-                val beatNanos = if (slow) null
-                    else blend?.beatMs?.takeIf { it > 0f }?.let { it * 1_000_000.0 }
+                val beatMs = if (slow) null
+                    else blend?.beatMs?.takeIf { it > 0f }
                 var phase = pulse.phase
-                if (beatNanos != null && blend != null) {
+                if (blend != null && beatMs != null) {
+                    val beatNanos = beatMs * 1_000_000.0
                     phase += dt / beatNanos
                     val target = Math.floorMod(now - blend.beatAnchorNanos, beatNanos.toLong()) / beatNanos
                     // Shortest way round the circle to where the beat should be. The very first

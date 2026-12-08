@@ -259,6 +259,11 @@ fun SearchScreen(
             }
         }
 
+        // Grouped once per result set and filter, here in composition: the LazyColumn
+        // block below runs for every scroll-driven re-layout and cannot remember.
+        val sections = remember(results, filter) {
+            if (results is UiState.Success) searchSections(results.data, filter) else emptyList()
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -328,7 +333,6 @@ fun SearchScreen(
                             is SearchResult.TopTrack -> row.song
                             is SearchResult.Track -> row.song
                             is SearchResult.Browse -> null
-                            else -> null
                         } }
                     val isCurrentRow = playingRowMatcher(tracks, currentSong)
                     val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
@@ -347,7 +351,7 @@ fun SearchScreen(
                             }
                         }
                     }
-                    searchSections(results.data, filter).forEach { section ->
+                    sections.forEach { section ->
                         section.title?.let { titleRes ->
                             item(key = "search-section:${section.key}") {
                                 Text(
