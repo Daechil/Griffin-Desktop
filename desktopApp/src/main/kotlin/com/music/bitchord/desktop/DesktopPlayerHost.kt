@@ -1,9 +1,12 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.lyrics.Furigana
@@ -87,29 +90,28 @@ internal object DesktopPlayerHost : PlayerHost {
 
     /** The last list handed to the drawer, for turning a row's id back into a mixer. */
     @Volatile
-    private var listed: List<String> = emptyList()
+    private var listed: List<String> = listOf(DesktopAudioDevices.SYSTEM_DEFAULT)
 
     @Composable
     override fun rememberAudioOutputs(): List<AudioOutputDevice> {
         val selected by DesktopAudioDevices.selected.collectAsState()
         val changes by DesktopAudioDevices.changes.collectAsState()
-        val devices = remember(changes) { DesktopAudioDevices.available() }
-        return remember(selected, devices) {
-            val ids = listOf(DesktopAudioDevices.SYSTEM_DEFAULT) + devices.map { it.id }
-            listed = ids
-            ids.mapIndexed { index, id ->
-                val name = if (id == DesktopAudioDevices.SYSTEM_DEFAULT) {
-                    DesktopStrings["d_system_default", "System default"]
-                } else {
-                    devices.first { it.id == id }.name
-                }
-                AudioOutputDevice(
-                    id = index,
-                    name = name,
-                    kind = kindOf(name),
-                    isActive = id == selected,
-                )
-            }
+        val language by DesktopStrings.language.collectAsState()
+        var devices by remember { mutableStateOf<List<DesktopAudioDevice>>(emptyList()) }
+        LaunchedEffect(changes) {
+            val enumerated = withContext(Dispatchers.IO) { DesktopAudioDevices.available() }
+            listed = listOf(DesktopAudioDevices.SYSTEM_DEFAULT) + enumerated.map { it.id }
+            devices = enumerated
+        }
+        val systemDefaultLabel = remember(language) {
+            DesktopStrings["d_system_default", "System default"]
+        }
+        return remember(selected, devices, systemDefaultLabel) {
+            buildAudioOutputDevices(
+                selected = selected,
+                devices = devices,
+                systemDefaultLabel = systemDefaultLabel,
+            )
         }
     }
 
@@ -398,6 +400,32 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
 internal fun translationTargetFor(appTag: String): String = when {
     com.music.bitchord.data.LocaleTags.isChineseTag(appTag) -> com.music.bitchord.data.LocaleTags.translationWireTarget(appTag)
     else -> Locale.forLanguageTag(appTag).language.ifBlank { "en" }
+}
+
+/** Pure mapper from enumerated [DesktopAudioDevice]s into UI rows with localized system default. */
+internal fun buildAudioOutputDevices(
+    selected: String,
+    devices: List<DesktopAudioDevice>,
+    systemDefaultLabel: String,
+): List<AudioOutputDevice> = buildList(devices.size + 1) {
+    add(
+        AudioOutputDevice(
+            id = 0,
+            name = systemDefaultLabel,
+            kind = kindOf(systemDefaultLabel),
+            isActive = selected == DesktopAudioDevices.SYSTEM_DEFAULT,
+        ),
+    )
+    devices.forEachIndexed { offset, device ->
+        add(
+            AudioOutputDevice(
+                id = offset + 1,
+                name = device.name,
+                kind = kindOf(device.name),
+                isActive = device.id == selected,
+            ),
+        )
+    }
 }
 
 /** Which glyph a mixer gets, from the only thing Java Sound says about it: its name. */

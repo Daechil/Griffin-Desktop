@@ -1,5 +1,11 @@
 package com.music.bitchord.desktop
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
@@ -24,6 +30,10 @@ internal object DesktopMediaCache {
         Path.of(state, "bitchord", "media").also { runCatching { Files.createDirectories(it) } }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
     private val known = ConcurrentHashMap<String, Path>()
 
     /** The cached file for [url], or null when nothing has been kept for it. */
@@ -46,6 +56,9 @@ internal object DesktopMediaCache {
         known.clear()
         return freed
     }
+
+    /** Offloads [clear] onto [Dispatchers.IO] so UI clicks never block on file deletions. */
+    suspend fun clearAsync(): Long = withContext(ioDispatcher) { clear() }
 
     /**
      * Drops the least recently used files until the cache fits inside the configured limit.
@@ -75,6 +88,12 @@ internal object DesktopMediaCache {
         DesktopPersistence().int(KEY_CACHE_LIMIT_MB, DEFAULT_LIMIT_MB).toLong() * 1024 * 1024
 
     fun setLimitMb(megabytes: Int) {
+        DesktopPersistence().saveInt(KEY_CACHE_LIMIT_MB, megabytes.coerceIn(MIN_LIMIT_MB, MAX_LIMIT_MB))
+        ioScope.launch { trim() }
+    }
+
+    /** Persists the new cap and trims evicted files on [Dispatchers.IO]. */
+    suspend fun setLimitMbAsync(megabytes: Int) = withContext(ioDispatcher) {
         DesktopPersistence().saveInt(KEY_CACHE_LIMIT_MB, megabytes.coerceIn(MIN_LIMIT_MB, MAX_LIMIT_MB))
         trim()
     }
