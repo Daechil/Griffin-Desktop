@@ -190,7 +190,7 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
                 text = subtitle,
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -263,7 +263,7 @@ private fun CastRow(cast: CastUi, onClick: () -> Unit) {
                 ),
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -331,7 +331,7 @@ private fun WatchRow(watch: WatchOutputUi, onClick: () -> Unit) {
                 text = stringResource(if (active) Res.string.audio_output_playing else Res.string.watch_output_subtitle),
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -405,6 +405,8 @@ private fun OutputRow(
                     text = stringResource(Res.string.audio_output_playing),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White.copy(alpha = 0.55f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

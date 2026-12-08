@@ -28,6 +28,7 @@
     <string name="choose_lyrics_provider">Choose lyrics provider</string>
     <string name="queue_tidy">Tidy</string>
     <string name="clear">Clear</string>
+    <string name="close">Close</string>
     <string name="close_lyrics">Close lyrics</string>
     <string name="data_saver">Data-Saver</string>
     <string name="decrease_lyrics_offset">Decrease lyrics offset</string>
@@ -207,6 +208,8 @@
     <string name="search_addons_empty">Search every enabled addon at once. Tracks play straight from the addon.</string>
     <string name="search_addons_no_results">No addon has “%1$s”.</string>
     <string name="search_library_no_results">Nothing in Local Music matches “%1$s”.</string>
+    <string name="search_songs">Songs</string>
+    <string name="search_top_result">Top result</string>
     <string name="selected">Selected</string>
     <string name="share">Share</string>
     <string name="shelf_artists_on_the_rise">Artists on the rise</string>

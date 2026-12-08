@@ -35,10 +35,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,10 +71,12 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -186,43 +191,52 @@ internal fun MixViewPopup(
             .background(ScrimColor.copy(alpha = ScrimColor.alpha * scrimAlpha)),
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedVisibility(
-            visible = shown,
-            enter = fadeIn(tween(180)) + scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.92f),
-            exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.95f),
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding(),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = PopupMaxWidth)
-                    .fillMaxWidth()
-                    .padding(horizontal = 26.dp)
-                    .clip(PopupShape)
-                    .then(
-                        if (reduceDynamicBlur) {
-                            Modifier.background(PopupColor)
-                        } else {
-                            Modifier
-                                .optimizedHazeEffect(
-                                    state = hazeState,
-                                    style = HazeMaterials.regular(PopupColor),
-                                ) {
-                                    // Laid beside the player, never in it, so every
-                                    // one of its sources — see [liveMenuFrost].
-                                    canDrawArea = { true }
-                                }
-                                .background(PopupColor.copy(alpha = 0.94f))
-                        },
-                    )
-                    // Taps on the card are the card's, not the scrim's.
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() },
-                        onClick = {},
-                    )
-                    .padding(vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            val decksHeight = (maxHeight - 180.dp).coerceIn(180.dp, DecksHeight)
+            AnimatedVisibility(
+                visible = shown,
+                enter = fadeIn(tween(180)) + scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.92f),
+                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.95f),
             ) {
-                MixViewContent(view ?: PlaceholderView, progress, live)
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = PopupMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = 26.dp, vertical = 12.dp)
+                        .clip(PopupShape)
+                        .then(
+                            if (reduceDynamicBlur) {
+                                Modifier.background(PopupColor)
+                            } else {
+                                Modifier
+                                    .optimizedHazeEffect(
+                                        state = hazeState,
+                                        style = HazeMaterials.regular(PopupColor),
+                                    ) {
+                                        // Laid beside the player, never in it, so every
+                                        // one of its sources — see [liveMenuFrost].
+                                        canDrawArea = { true }
+                                    }
+                                    .background(PopupColor.copy(alpha = 0.94f))
+                            },
+                        )
+                        // Taps on the card are the card's, not the scrim's.
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            onClick = {},
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    MixViewContent(view ?: PlaceholderView, progress, live, decksHeight = decksHeight)
+                }
             }
         }
     }
@@ -255,14 +269,19 @@ private val PlaceholderView = MixTransitionView(
 
 /** The popup's body: the outgoing track, both decks, the incoming track. */
 @Composable
-internal fun MixViewContent(view: MixTransitionView, progress: State<Float>, live: Boolean = true) {
+internal fun MixViewContent(
+    view: MixTransitionView,
+    progress: State<Float>,
+    live: Boolean = true,
+    decksHeight: Dp = DecksHeight,
+) {
     val sweep = rememberSkeletonSweep(
         view.outgoing.analysing || view.incoming.analysing || view.outgoing.decoding || view.incoming.decoding,
     )
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         DeckHeader(view.outgoing, sweep, Modifier.padding(horizontal = 14.dp))
         Spacer(Modifier.height(12.dp))
-        MixDecks(view, progress, live, sweep)
+        MixDecks(view, progress, live, sweep, decksHeight = decksHeight)
         Spacer(Modifier.height(12.dp))
         DeckHeader(view.incoming, sweep, Modifier.padding(horizontal = 14.dp))
     }
@@ -368,6 +387,8 @@ private fun DeckHeader(deck: MixDeck, sweep: State<Float>, modifier: Modifier = 
                             text = formatDeckDuration(deck.durationMs),
                             color = SecondaryText,
                             fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -388,6 +409,8 @@ private fun DeckNumbers(deck: MixDeck) {
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
             )
             Spacer(Modifier.height(5.dp))
         }
@@ -398,6 +421,8 @@ private fun DeckNumbers(deck: MixDeck) {
                     color = Color(0xFF151515),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
                         .background(camelot.color)
@@ -409,6 +434,8 @@ private fun DeckNumbers(deck: MixDeck) {
                 text = formatDeckDuration(deck.durationMs),
                 color = SecondaryText,
                 fontSize = 13.sp,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -416,14 +443,29 @@ private fun DeckNumbers(deck: MixDeck) {
 
 /** The two waveform decks, the transition frame across them, and the blend's length under them. */
 @Composable
-private fun MixDecks(view: MixTransitionView, progress: State<Float>, live: Boolean, sweep: State<Float>) {
+private fun MixDecks(
+    view: MixTransitionView,
+    progress: State<Float>,
+    live: Boolean,
+    sweep: State<Float>,
+    decksHeight: Dp = DecksHeight,
+) {
     val outColors = rememberWaveColors(view.outgoing.artworkUrl)
     val inColors = rememberWaveColors(view.incoming.artworkUrl)
     val pending = view.outgoing.analysing || view.incoming.analysing
+    val density = LocalDensity.current
+    val chipClearance = maxOf(
+        DeckBottomInset,
+        with(density) { (13.sp * 1.4f).toDp() } + 18.dp,
+    )
+    val deckTop = if (decksHeight < DecksHeight) 12.dp else DeckTop
+    val scaledDeckHeight = ((decksHeight - deckTop - chipClearance - 12.dp) / 2f)
+        .coerceIn(56.dp, DeckHeight)
+    val effectiveDecksHeight = maxOf(decksHeight, deckTop + scaledDeckHeight * 2 + 12.dp + chipClearance)
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(DecksHeight),
+            .height(effectiveDecksHeight),
     ) {
         val width = maxWidth
         val panelStart = width * BoxStart
@@ -433,14 +475,14 @@ private fun MixDecks(view: MixTransitionView, progress: State<Float>, live: Bool
             Modifier
                 .offset(x = panelStart, y = 0.dp)
                 .width(panelWidth)
-                .height(DecksHeight - 20.dp)
+                .height((effectiveDecksHeight - chipClearance * 0.55f).coerceAtLeast(scaledDeckHeight * 2 + deckTop))
                 .clip(RoundedCornerShape(14.dp))
                 .background(PanelColor.copy(alpha = 0.85f)),
         )
         Canvas(Modifier.fillMaxSize()) {
-            val deckHeight = DeckHeight.toPx()
-            val topDeck = DeckTop.toPx()
-            val bottomDeck = size.height - DeckBottomInset.toPx() - deckHeight
+            val deckHeight = scaledDeckHeight.toPx()
+            val topDeck = deckTop.toPx()
+            val bottomDeck = size.height - chipClearance.toPx() - deckHeight
             drawDeck(view, outgoing = true, top = topDeck, height = deckHeight, colors = outColors, sweep = sweep)
             drawDeck(view, outgoing = false, top = bottomDeck, height = deckHeight, colors = inColors, sweep = sweep)
             // The playhead, through both decks at once: they are the same moment.
@@ -479,6 +521,9 @@ private fun MixDecks(view: MixTransitionView, progress: State<Float>, live: Bool
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

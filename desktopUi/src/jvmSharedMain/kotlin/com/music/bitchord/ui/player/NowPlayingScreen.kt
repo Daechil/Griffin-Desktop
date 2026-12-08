@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -1819,6 +1820,10 @@ fun NowPlayingScreen(
         (heroHeight.value * HERO_FADE_FRACTION / bottom.value).coerceIn(0f, 1f)
     } else 0f
     val statusBarTop = stableStatusBarInsets().asPaddingValues().calculateTopPadding()
+    val headerTitleStyle = MaterialTheme.typography.titleLarge
+    val headerLineHeight = if (headerTitleStyle.lineHeight.isSpecified) headerTitleStyle.lineHeight else 28.sp
+    val twoLinesHeight = with(density) { (headerLineHeight * 2f).toDp() }
+    val headerHeight = maxOf(HEADER_HEIGHT, twoLinesHeight + 6.dp)
     // What sits between the status bar and the artwork: the drag strip. Read
     // in three places — the strip itself,
     // the scrim drawn over it and the banner's own height — which all have to
@@ -1984,7 +1989,7 @@ fun NowPlayingScreen(
         if (!(sideways && !fullscreenInPlace)) {
             Spacer(Modifier.height(18.dp))
             Box(
-                modifier = Modifier.fillMaxWidth().height(20.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 20.dp),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 OutputCaption(
@@ -3305,7 +3310,7 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .zIndex(1f)
                             .fillMaxWidth()
-                            .height(topStrip)
+                            .heightIn(min = topStrip)
                             .drawBehind {
                                 // Translated rather than offset: the gradient is laid
                                 // out from the canvas origin, not from the rect's.
@@ -3381,7 +3386,7 @@ fun NowPlayingScreen(
                             // half second lying across a list the finger was already
                             // scrolling.
                             .onGloballyPositioned { dismissBandSpace = it }
-                            .pointerInput(showAudioPipeline, showCast, panelScrolling) {
+                            .pointerInput(showAudioPipeline, showCast, panelScrolling, headerHeight) {
                                 if (showAudioPipeline || showCast || panelScrolling) return@pointerInput
                                 awaitEachGesture {
                                     // Unconsumed on purpose, as the blanket version was:
@@ -3402,7 +3407,7 @@ fun NowPlayingScreen(
                                     if (panelUp) {
                                         bandTop = space?.positionInRoot()?.y ?: 0f
                                         bandBottom = bandTop +
-                                            (ART_BOX_TOP_PAD + HEADER_HEIGHT).toPx()
+                                            (ART_BOX_TOP_PAD + headerHeight).toPx()
                                     } else {
                                         bandTop = dismissBandTop
                                         bandBottom = dismissBandBottom
@@ -3412,7 +3417,7 @@ fun NowPlayingScreen(
                                             dragQueueIn(
                                                 down = down,
                                                 travel = bandBottom - bandTop -
-                                                    HEADER_HEIGHT.toPx(),
+                                                    headerHeight.toPx(),
                                                 slide = queueSlide,
                                                 onHold = { queueDragging = it },
                                                 onSettle = { open ->
@@ -3498,19 +3503,19 @@ fun NowPlayingScreen(
                         // over once the credits row and the gap above it have had
                         // theirs. Sizing it off the width alone is what pushed the
                         // credits down across the scrubber on anything but a phone.
-                        val wantArt = minOf(maxWidth, roomy - ART_TITLE_GAP - HEADER_HEIGHT)
+                        val wantArt = minOf(maxWidth, roomy - ART_TITLE_GAP - headerHeight)
                         // Held to what the box has actually got, for the single frame it
                         // takes the gaps below to catch up with a change in their own
                         // height: a sleeve a few dp under for one frame is a better
                         // failure than a credits row overhanging the lyric strip.
-                        val fullArt = minOf(wantArt, maxHeight - ART_TITLE_GAP - HEADER_HEIGHT)
+                        val fullArt = minOf(wantArt, maxHeight - ART_TITLE_GAP - headerHeight)
                             .coerceAtLeast(THUMB_SIZE)
                         // What's left over once the sleeve, the gap and the credits have
                         // had theirs. A few dp on a phone; the better part of a
                         // centimetre on anything taller, and since the group is centred,
                         // half of it used to land between the credits and the lyric strip
                         // as one wide hole in the middle of the controls.
-                        val slack = (roomy - wantArt - ART_TITLE_GAP - HEADER_HEIGHT)
+                        val slack = (roomy - wantArt - ART_TITLE_GAP - headerHeight)
                             .coerceAtLeast(0.dp)
                         // Handed to the two gaps around the transport row instead, which
                         // is where a tall screen should be doing its breathing.
@@ -3579,7 +3584,7 @@ fun NowPlayingScreen(
                         // the pair sits centred while the queue is closed — in whatever
                         // the controls couldn't take, which on all but the tallest
                         // screens is nothing.
-                        val groupTop = (maxHeight - fullArt - ART_TITLE_GAP - HEADER_HEIGHT)
+                        val groupTop = (maxHeight - fullArt - ART_TITLE_GAP - headerHeight)
                             .coerceAtLeast(0.dp) / 2
                         // Functions of the collapse, called at placement and measure
                         // — see [p]. Composition never reads them.
@@ -3598,7 +3603,7 @@ fun NowPlayingScreen(
                                 .takeIf { it > 0.dp }
                                 ?: maxHeight
                             val collapsedTitleTop = (
-                                expandedTopHeight + spotifyCanvasDeckHeight - HEADER_HEIGHT
+                                expandedTopHeight + spotifyCanvasDeckHeight - headerHeight
                             ).coerceAtLeast(0.dp)
                             collapsedTitleTop
                         } else {
@@ -4289,7 +4294,7 @@ fun NowPlayingScreen(
                                         x = 0,
                                         y = (
                                             currentTitleTop() -
-                                                lerp(0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())
+                                                lerp(0.dp, (headerHeight - THUMB_SIZE) / 2, p())
                                         ).roundToPx(),
                                     )
                                 }
@@ -4303,7 +4308,7 @@ fun NowPlayingScreen(
                                         constraints.constrainHeight(placeable.height),
                                     ) { placeable.placeRelative(start, 0) }
                                 }
-                                .height(HEADER_HEIGHT)
+                                .height(headerHeight)
                                 // Where the dismiss band ends — see its top on the
                                 // artwork above. Taken from the row rather than added up
                                 // from the sleeve so the gap between the two is inside
@@ -4468,7 +4473,7 @@ fun NowPlayingScreen(
                                     reduceMotion = lyricsTranslation.reduceMotion,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(top = HEADER_HEIGHT)
+                                        .padding(top = headerHeight)
                                         // Keep the prepared list measured but completely
                                         // outside hit-testing/drawing until it is needed.
                                         .offset {
@@ -4614,7 +4619,7 @@ fun NowPlayingScreen(
                                             placeable.placeRelative(0, 0)
                                         }
                                     }
-                                    .padding(top = HEADER_HEIGHT)
+                                    .padding(top = headerHeight)
                                     .offset {
                                         if (queuePanelVisible) IntOffset.Zero else IntOffset(100_000, 0)
                                     }

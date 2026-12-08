@@ -512,6 +512,8 @@ internal fun InlineQueue(
                 } else stringResource(Res.string.queue),
                 style = MaterialTheme.typography.titleLarge,
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (selectionState.active) {
@@ -519,7 +521,12 @@ internal fun InlineQueue(
                     onClick = { selectionState.selectAll(allTracks) },
                     enabled = !selectionState.busy && allTracks.isNotEmpty(),
                 ) {
-                    Text(stringResource(Res.string.queue_select_all), color = Color.White)
+                    Text(
+                        text = stringResource(Res.string.queue_select_all),
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
                 IconButton(onClick = selectionState::clear) {
                     Icon(Icons.Rounded.Close, contentDescription = stringResource(Res.string.queue_close_selection), tint = Color.White)
@@ -534,6 +541,8 @@ internal fun InlineQueue(
                         text = stringResource(Res.string.queue_tidy),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White.copy(alpha = if (controlsLocked) 0.25f else 0.75f),
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(percent = 50))
                             .clickable(enabled = !controlsLocked) { tidy(queue, currentIndex, { latestQueue }, { latestRemoveEntries(it) }) }
@@ -545,6 +554,8 @@ internal fun InlineQueue(
                         text = stringResource(Res.string.queue_select),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White.copy(alpha = if (controlsLocked) 0.25f else 0.75f),
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(percent = 50))
                             .clickable(enabled = !controlsLocked, onClick = selectionState::start)
@@ -820,6 +831,8 @@ private fun QueueHeading(
             text = title,
             style = MaterialTheme.typography.titleMedium,
             color = Color.White.copy(alpha = 0.75f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         QueueHeadingActions(hasClearAction = hasClearAction, content = trailing)
@@ -878,6 +891,8 @@ private fun QueueClearButton(style: TextStyle, locked: Boolean, onClear: () -> U
         text = stringResource(Res.string.clear),
         style = style,
         color = Color.White.copy(alpha = if (locked) 0.25f else 0.75f),
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
             .clickable(enabled = !locked, onClick = onClear)
@@ -1182,15 +1197,11 @@ private fun InlineQueueRow(
 
     val handle: @Composable () -> Unit = {
         if (draggable) {
-            Icon(
-                Icons.Rounded.DragHandle,
-                contentDescription = stringResource(Res.string.drag_to_reorder),
-                tint = Color.White.copy(alpha = 0.4f),
+            Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(width = 40.dp, height = 48.dp)
                     .alpha(if (controlsVisible) 1f else 0f)
                     .then(if (controlsVisible) Modifier else Modifier.clearAndSetSemantics {})
-                    .offset(x = if (ltr) 4.dp else (-4).dp)
                     .pointerInput(controlsVisible) {
                         if (!controlsVisible) return@pointerInput
                         detectDragGestures(
@@ -1203,10 +1214,17 @@ private fun InlineQueueRow(
                             },
                         )
                     },
-            )
-            Spacer(Modifier.width(4.dp))
+                contentAlignment = if (ltr) Alignment.CenterEnd else Alignment.CenterStart,
+            ) {
+                Icon(
+                    Icons.Rounded.DragHandle,
+                    contentDescription = stringResource(Res.string.drag_to_reorder),
+                    tint = Color.White.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         } else if (ltr) {
-            Spacer(Modifier.width(24.dp))
+            Spacer(Modifier.width(40.dp))
         }
     }
     Row(
@@ -1259,7 +1277,7 @@ private fun InlineQueueRow(
             )
         }
         when {
-            selectionChecked != null -> Spacer(Modifier.width(24.dp))
+            selectionChecked != null -> Spacer(Modifier.width(40.dp))
             !preview -> handle()
         }
     }

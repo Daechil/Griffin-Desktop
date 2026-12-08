@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -79,6 +82,8 @@ fun ExploreScreen(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = moodColumns(maxWidth)
+            val cardWidth = ((maxWidth - PAGE_GUTTER * 2 - MOOD_SPACING * (columns - 1)) / columns).coerceAtLeast(1.dp)
+            val minCardHeight = cardWidth / MOOD_CARD_ASPECT
             LazyColumn(
                 state = listState,
                 contentPadding = contentPadding,
@@ -114,7 +119,12 @@ fun ExploreScreen(
                             .distinctBy { it.browseId to it.params }
                             .chunked(columns)
                         items(rows, key = { row -> row.first().let { "${it.browseId}|${it.params}" } }) { row ->
-                            MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick)
+                            MoodGenreRow(
+                                row = row,
+                                columns = columns,
+                                minHeight = minCardHeight,
+                                onCategoryClick = onCategoryClick,
+                            )
                         }
                     }
                 }
@@ -127,19 +137,23 @@ fun ExploreScreen(
 private fun MoodGenreRow(
     row: List<MoodGenre>,
     columns: Int,
+    minHeight: Dp,
     onCategoryClick: (MoodGenre) -> Unit,
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(MOOD_SPACING),
         modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .padding(horizontal = PAGE_GUTTER)
             .padding(bottom = MOOD_SPACING),
     ) {
         row.forEach { item ->
             MoodGenreCard(
                 item = item,
+                minHeight = minHeight,
                 onClick = { onCategoryClick(item) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
         // Short rows keep their cards the size of a full row's.
@@ -150,13 +164,14 @@ private fun MoodGenreRow(
 @Composable
 private fun MoodGenreCard(
     item: MoodGenre,
+    minHeight: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     MoodGenreSleeve(
         item = item,
         modifier = modifier
-            .aspectRatio(MOOD_CARD_ASPECT)
+            .heightIn(min = minHeight)
             .clip(MOOD_CARD_SHAPE)
             .clickable(onClick = onClick),
     )
@@ -178,21 +193,23 @@ fun MoodGenreSleeve(
 ) {
     val tone = remember(item.stripeColor, item.title) { moodTone(item) }
     Box(modifier = modifier.background(tone.stripe)) {
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .fillMaxWidth(1f - MOOD_STRIPE_FRACTION)
-                .background(tone.placeholder),
-        ) {
-            item.thumbnailUrl?.let { artwork ->
-                AsyncImage(
-                    model = artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = tone.duotone,
-                    modifier = Modifier.fillMaxSize(),
-                )
+        Box(Modifier.matchParentSize()) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .fillMaxWidth(1f - MOOD_STRIPE_FRACTION)
+                    .background(tone.placeholder),
+            ) {
+                item.thumbnailUrl?.let { artwork ->
+                    AsyncImage(
+                        model = artwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = tone.duotone,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
         // Pale stripes (Energize's cream, Feel good's mint) would swallow
@@ -329,7 +346,7 @@ fun MoodGenrePlaylistsScreen(
                 text = title,
                 style = MaterialTheme.typography.displayLarge,
                 color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
             )

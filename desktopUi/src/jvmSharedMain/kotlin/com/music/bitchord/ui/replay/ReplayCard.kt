@@ -2,16 +2,19 @@ package com.music.bitchord.ui.replay
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -100,121 +103,128 @@ fun ReplayCreditCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberArtworkColors(artworkUrl)
-    Box(
-        modifier = modifier
-            .aspectRatio(CARD_RATIO)
-            .shadow(16.dp, CardShape, clip = false)
-            .clip(CardShape)
-            .clickable(onClick = onClick),
-    ) {
-        MeshGradientBackground(
-            palette = palette,
-            trackKey = artworkUrl ?: label,
-            blurRadius = 34.dp,
-            animated = false,
-        )
-        // Deepened towards the foot, where the embossed lines are: the mesh is
-        // built to be bright and those lines are pale, and without this the
-        // cardholder name lands on whichever blob happened to drift under it.
+    BoxWithConstraints(modifier = modifier) {
+        val minHeight = if (constraints.hasBoundedWidth) maxWidth / CARD_RATIO else 190.dp
         Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.18f),
-                        0.55f to Color.Black.copy(alpha = 0.30f),
-                        1.0f to Color.Black.copy(alpha = 0.55f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = minHeight)
+                .shadow(16.dp, CardShape, clip = false)
+                .clip(CardShape)
+                .clickable(onClick = onClick),
+        ) {
+            MeshGradientBackground(
+                palette = palette,
+                modifier = Modifier.matchParentSize(),
+                trackKey = artworkUrl ?: label,
+                blurRadius = 34.dp,
+                animated = false,
+            )
+            // Deepened towards the foot, where the embossed lines are: the mesh is
+            // built to be bright and those lines are pale, and without this the
+            // cardholder name lands on whichever blob happened to drift under it.
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.18f),
+                            0.55f to Color.Black.copy(alpha = 0.30f),
+                            1.0f to Color.Black.copy(alpha = 0.55f),
+                        ),
                     ),
-                ),
-        )
-
-        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp)) {
-            // The two things a card says about itself, at the two corners a card
-            // says them from: what it is on the left, whose it is on the right.
-            // The wordmark that used to sit here is gone — the logo says it, and
-            // saying it twice on an object this small is the difference between
-            // a card and an advert.
-            Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    text = stringResource(Res.string.your_listening_experience).uppercase(Locale.getDefault()),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.W700,
-                    letterSpacing = 1.4.sp,
-                    lineHeight = 13.sp,
-                    color = Color.White.copy(alpha = 0.72f),
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(10.dp))
-                Icon(
-                    painter = painterResource(Res.drawable.ic_logo),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(width = 14.1.dp, height = 22.dp),
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 27.sp,
-                    lineHeight = 30.sp,
-                    fontWeight = FontWeight.W800,
-                    brush = PolishedInk,
-                    shadow = EmbossShadow,
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = label.uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.W700,
-                letterSpacing = 1.8.sp,
-                color = Color.White.copy(alpha = 0.65f),
             )
 
-            // Weighted either side rather than pinned to the foot, so the figure
-            // sits where a card's number sits — across the middle — instead of
-            // leaving the whole upper half of a full-width card empty.
-            Spacer(Modifier.weight(0.85f))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Embossed(
-                        text = holder.ifBlank { stringResource(Res.string.default_replay_holder) }
-                            .uppercase(Locale.getDefault()),
-                        size = 13.sp,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = minHeight)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // The two things a card says about itself, at the two corners a card
+                // says them from: what it is on the left, whose it is on the right.
+                // The wordmark that used to sit here is gone — the logo says it, and
+                // saying it twice on an object this small is the difference between
+                // a card and an advert.
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = stringResource(Res.string.your_listening_experience).uppercase(Locale.getDefault()),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.W700,
+                        letterSpacing = 1.4.sp,
+                        lineHeight = 13.sp,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.weight(1f),
                     )
-                    if (detail != null) {
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.6f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (memberSince != null) {
                     Spacer(Modifier.width(10.dp))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = stringResource(Res.string.member_since).uppercase(Locale.getDefault()),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 7.sp,
-                            lineHeight = 8.sp,
-                            letterSpacing = 0.8.sp,
-                            color = Color.White.copy(alpha = 0.55f),
-                            // Both lines to the right edge, not just the block.
-                            // Column alignment places the text *box*; inside it
-                            // the two lines still set from the left, which left
-                            // "MEMBER / SINCE" hanging a few pixels off the date
-                            // under it — the one misalignment on the card that
-                            // catches the eye every time.
-                            textAlign = TextAlign.End,
+                    Icon(
+                        painter = painterResource(Res.drawable.ic_logo),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(width = 14.1.dp, height = 22.dp),
+                    )
+                }
+
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 27.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.W800,
+                            brush = PolishedInk,
+                            shadow = EmbossShadow,
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = label.uppercase(Locale.ROOT),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.W700,
+                        letterSpacing = 1.8.sp,
+                        color = Color.White.copy(alpha = 0.65f),
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Column(Modifier.weight(1f)) {
+                        Embossed(
+                            text = holder.ifBlank { stringResource(Res.string.default_replay_holder) }
+                                .uppercase(Locale.getDefault()),
+                            size = 13.sp,
                         )
-                        Embossed(text = memberSince, size = 12.sp)
+                        if (detail != null) {
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.6f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (memberSince != null) {
+                        Spacer(Modifier.width(10.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = stringResource(Res.string.member_since).uppercase(Locale.getDefault()),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 7.sp,
+                                lineHeight = 8.sp,
+                                letterSpacing = 0.8.sp,
+                                color = Color.White.copy(alpha = 0.55f),
+                                // Both lines to the right edge, not just the block.
+                                // Column alignment places the text *box*; inside it
+                                // the two lines still set from the left, which left
+                                // "MEMBER / SINCE" hanging a few pixels off the date
+                                // under it — the one misalignment on the card that
+                                // catches the eye every time.
+                                textAlign = TextAlign.End,
+                            )
+                            Embossed(text = memberSince, size = 12.sp)
+                        }
                     }
                 }
             }
@@ -263,7 +273,7 @@ fun RankBadge(rank: Int, accent: Color, modifier: Modifier = Modifier) {
         },
         fontWeight = FontWeight.W800,
         color = if (rank == 1) accent else Color.White.copy(alpha = 0.45f),
-        modifier = modifier.width(28.dp),
+        modifier = modifier.widthIn(min = 28.dp),
     )
 }
 

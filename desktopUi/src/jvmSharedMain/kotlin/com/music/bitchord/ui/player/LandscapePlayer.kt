@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
@@ -32,7 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -65,6 +68,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -527,7 +532,8 @@ internal fun LandscapeMainPane(
     Column(
         modifier = modifier
             .widthIn(max = PLAYER_MAX_WIDTH)
-            .fillMaxWidth(),
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
     ) {
         if (caption != null) {
             PlaybackOriginCaption(
@@ -713,35 +719,64 @@ internal fun LandscapeLyricsPane(
         if (picking) {
             Box(Modifier.fillMaxWidth()) { pickBar() }
         } else if (showBar) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Fixed slots either side whether or not the toggles are drawn, so
-            // the status line stays centred as lyrics arrive.
-            Box(Modifier.size(34.dp)) { if (hasLyrics) romanizationToggle() }
-            // Matched on the left by the width the meaning disc takes on the
-            // right, so the status line stays centred either way.
-            if (showMeaningToggle) Spacer(Modifier.width(42.dp))
-            Box(
+            val density = LocalDensity.current
+            var leftSlotWidth by remember { mutableStateOf(34.dp) }
+            BoxWithConstraints(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
             ) {
-                LyricsStatusWithChange(
-                    status = status,
-                    onStatusClick = onStatusClick,
-                )
+                // Only add the left balancing spacer when the pane has room
+                // and the reading slot holds a single disc (not both romanize + ふ).
+                val showBalanceSpacer = showMeaningToggle && maxWidth >= 380.dp && leftSlotWidth <= 48.dp
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Minimum slot width so the status line stays steady as lyrics
+                    // arrive, while expanding freely when the ふ disc sits beside romanize.
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 34.dp)
+                            .heightIn(min = 34.dp)
+                            .onSizeChanged { leftSlotWidth = with(density) { it.width.toDp() } },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (hasLyrics) romanizationToggle()
+                    }
+                    if (showBalanceSpacer) Spacer(Modifier.width(42.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LyricsStatusWithChange(
+                            status = status,
+                            onStatusClick = onStatusClick,
+                        )
+                    }
+                    if (showMeaningToggle) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(min = 34.dp)
+                                .heightIn(min = 34.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (hasLyrics) meaningToggle()
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 34.dp)
+                            .heightIn(min = 34.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        if (hasLyrics) translationToggle()
+                    }
+                }
             }
-            if (showMeaningToggle) {
-                Box(Modifier.size(34.dp)) { if (hasLyrics) meaningToggle() }
-                Spacer(Modifier.width(8.dp))
-            }
-            Box(Modifier.size(34.dp)) { if (hasLyrics) translationToggle() }
-        }
         }
     }
 }

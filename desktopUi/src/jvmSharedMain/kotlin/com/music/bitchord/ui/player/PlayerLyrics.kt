@@ -1549,10 +1549,7 @@ internal fun TranslationToggleButton(
     LyricsHintAnchor(LyricsHint.TRANSLATE, hintText, enabled = enabled && onLongClick != null) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .additiveChrome(chrome)
-            .background(Color.White.copy(alpha = discAlpha))
+            .size(42.dp)
             .combinedClickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1566,32 +1563,41 @@ internal fun TranslationToggleButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (state is LyricsTranslationUiState.Loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                color = tint,
-                strokeWidth = 1.7.dp,
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.Translate,
-                contentDescription = stringResource(
-                    if (showingTranslation) Res.string.show_original_lyrics
-                    else Res.string.translate_lyrics,
-                ),
-                tint = tint,
-                modifier = Modifier.size(19.dp),
-            )
-            if (badge && state is LyricsTranslationUiState.Ready) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = (-4).dp, y = 4.dp)
-                        .size(9.dp),
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .additiveChrome(chrome)
+                .background(Color.White.copy(alpha = discAlpha)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (state is LyricsTranslationUiState.Loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = tint,
+                    strokeWidth = 1.7.dp,
                 )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = stringResource(
+                        if (showingTranslation) Res.string.show_original_lyrics
+                        else Res.string.translate_lyrics,
+                    ),
+                    tint = tint,
+                    modifier = Modifier.size(19.dp),
+                )
+                if (badge && state is LyricsTranslationUiState.Ready) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-4).dp, y = 4.dp)
+                            .size(9.dp),
+                    )
+                }
             }
         }
     }
@@ -1625,10 +1631,7 @@ internal fun RomanizationToggleButton(
     LyricsHintAnchor(LyricsHint.READING, hintText, enabled = enabled) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .additiveChrome(chrome)
-            .background(Color.White.copy(alpha = discAlpha))
+            .size(42.dp)
             .combinedClickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1641,22 +1644,31 @@ internal fun RomanizationToggleButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (state is LyricsTranslationUiState.Loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                color = tint,
-                strokeWidth = 1.7.dp,
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.Language,
-                contentDescription = stringResource(
-                    if (showingRomanization) Res.string.show_original_lyrics
-                    else Res.string.romanize_lyrics,
-                ),
-                tint = tint,
-                modifier = Modifier.size(19.dp),
-            )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .additiveChrome(chrome)
+                .background(Color.White.copy(alpha = discAlpha)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (state is LyricsTranslationUiState.Loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = tint,
+                    strokeWidth = 1.7.dp,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = stringResource(
+                        if (showingRomanization) Res.string.show_original_lyrics
+                        else Res.string.romanize_lyrics,
+                    ),
+                    tint = tint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         }
     }
     }
@@ -1668,7 +1680,7 @@ internal fun RomanizationToggleButton(
  */
 @Composable
 internal fun ReadingToggleButtons(lyricsTranslation: LyricsTranslationUi, enabled: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
         RomanizationToggleButton(
             state = lyricsTranslation.romanizationState,
             showingRomanization = lyricsTranslation.showingRomanization,
@@ -1699,13 +1711,11 @@ internal fun FuriganaToggleButton(loading: Boolean, showing: Boolean, enabled: B
     }
     val discAlpha by animateFloatAsState(targetValue = if (active) 0.34f else 0.18f, label = "furiganaDisc")
     val label = stringResource(if (showing) Res.string.lyrics_furigana_hide else Res.string.lyrics_furigana_show)
+    val glyphSize = with(LocalDensity.current) { 16.dp.toSp() }
     LyricsHintAnchor(LyricsHint.FURIGANA, stringResource(Res.string.lyrics_hint_furigana), enabled = enabled) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .additiveChrome(chrome)
-            .background(Color.White.copy(alpha = discAlpha))
+            .size(42.dp)
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1715,10 +1725,25 @@ internal fun FuriganaToggleButton(loading: Boolean, showing: Boolean, enabled: B
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = tint, strokeWidth = 1.7.dp)
-        } else {
-            Text(text = "ふ", color = tint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .additiveChrome(chrome)
+                .background(Color.White.copy(alpha = discAlpha)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = tint, strokeWidth = 1.7.dp)
+            } else {
+                Text(
+                    text = "ふ",
+                    color = tint,
+                    fontSize = glyphSize,
+                    lineHeight = glyphSize,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
     }

@@ -91,7 +91,9 @@ fun ExplicitSongTitle(
  */
 @Composable
 fun FadingLine(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
     var overflowing by remember { mutableStateOf(false) }
+    var fadeWidth by remember { mutableStateOf(LINE_FADE) }
     Text(
         text = text,
         style = style,
@@ -99,10 +101,17 @@ fun FadingLine(text: String, style: TextStyle, color: Color, modifier: Modifier 
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Clip,
-        onTextLayout = { overflowing = it.didOverflowWidth },
+        onTextLayout = {
+            overflowing = it.didOverflowWidth
+            val maxFade = with(density) { (it.size.width * 0.25f).toDp() }
+            fadeWidth = minOf(LINE_FADE, maxFade)
+        },
         // Only where it overflows: the fade is a layer of its own, and a line
-        // that fits has nothing to fade.
-        modifier = modifier.then(if (overflowing) Modifier.fadingEdges(LINE_FADE, end = FullFade) else Modifier),
+        // that fits has nothing to fade. Clamped to 25% of width so narrow
+        // containers never lose half their text to the fade.
+        modifier = modifier.then(
+            if (overflowing && fadeWidth > 0.dp) Modifier.fadingEdges(fadeWidth, end = FullFade) else Modifier,
+        ),
     )
 }
 

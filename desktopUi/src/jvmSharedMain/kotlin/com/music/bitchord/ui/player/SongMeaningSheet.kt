@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -111,17 +113,35 @@ internal fun SongMeaningSheet(
         title = stringResource(Res.string.song_meaning),
         onDismiss = onDismiss,
         titleGap = 4.dp,
+        headerAction = {
+            IconButton(
+                onClick = {
+                    haptics.play(Haptic.Tap)
+                    onDismiss()
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(Res.string.close),
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        },
+        stickyHeader = {
+            Text(
+                text = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White.copy(alpha = 0.55f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, bottom = 16.dp),
+            )
+        },
     ) {
-        Text(
-            text = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "),
-            style = MaterialTheme.typography.labelLarge,
-            color = Color.White.copy(alpha = 0.55f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, bottom = 16.dp),
-        )
         when (val state = result) {
             null -> Row(
                 modifier = Modifier

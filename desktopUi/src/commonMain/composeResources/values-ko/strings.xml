@@ -29,6 +29,7 @@
     <string name="choose_lyrics_provider">가사 제공자 선택</string>
     <string name="queue_tidy">겹친 곡 정리</string>
     <string name="clear">지우기</string>
+    <string name="close">닫기</string>
     <string name="close_lyrics">가사 닫기</string>
     <string name="data_saver">데이터 절약</string>
     <string name="decrease_lyrics_offset">가사 오프셋 줄이기</string>
@@ -181,6 +182,8 @@
     <string name="search_addons_empty">활성화된 모든 애드온을 한 번에 검색해요. 트랙은 애드온에서 직접 재생돼요.</string>
     <string name="search_addons_no_results">“%1$s” 포함 애드온이 없어요.</string>
     <string name="search_library_no_results">“%1$s”에 맞는 로컬 음악이 없어요.</string>
+    <string name="search_songs">노래</string>
+    <string name="search_top_result">상위 검색결과</string>
     <string name="selected">선택됨</string>
     <string name="share">공유</string>
     <string name="shelf_artists_on_the_rise">떠오르는 아티스트</string>

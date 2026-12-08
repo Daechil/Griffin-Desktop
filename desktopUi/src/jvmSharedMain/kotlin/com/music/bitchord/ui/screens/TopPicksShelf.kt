@@ -376,7 +376,14 @@ private fun CardCaption(text: CardText, eyebrowColor: Color, modifier: Modifier)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.28f to Color.Black.copy(alpha = 0.36f),
+                    1.0f to Color.Black.copy(alpha = 0.72f),
+                ),
+            )
+            .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 16.dp),
     ) {
         Text(
             text = text.eyebrow,

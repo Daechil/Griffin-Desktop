@@ -102,9 +102,9 @@ private fun LyricsProviderRow(
     onClick: () -> Unit,
 ) {
     val haptics = rememberHaptics()
-    // A running automatic request can still be selected: it is marked as the
-    // requested source and applied when that same in-flight call completes.
-    val enabled = !current && state != LyricsProviderState.NOT_FOUND
+    // Allow tapping any non-current provider, including previously NOT_FOUND ones,
+    // so the user can manually retry after transient lookup misses.
+    val enabled = !current
     val status = when {
         current -> stringResource(Res.string.lyrics_provider_current)
         state == LyricsProviderState.FOUND -> stringResource(Res.string.lyrics_provider_found)

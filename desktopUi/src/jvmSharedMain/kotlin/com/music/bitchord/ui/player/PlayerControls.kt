@@ -274,53 +274,57 @@ internal fun PlayerScrubber(
             inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
             markerColor = ink?.marker ?: Color.White.copy(alpha = 0.5f),
         )
-        Box(
+        val chrome = LocalPlayerChrome.current
+        val dodged = chrome && SCRUBBER_LABELS_DODGED
+        val timeColor = if (dodged) brightRowInk() else chromeWhite(0.55f)
+        val timeModifier = if (dodged) Modifier.brightRowChrome(true) else Modifier.additiveChrome(chrome)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 // The slider's touch target extends well past the drawn bar,
                 // so pull the labels back up under it.
                 .offset(y = -SCRUBBER_LABEL_LIFT),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Dodged like the bottom row's glyphs — see [SCRUBBER_LABELS_DODGED].
-            val chrome = LocalPlayerChrome.current
-            val dodged = chrome && SCRUBBER_LABELS_DODGED
-            val timeColor = if (dodged) brightRowInk() else chromeWhite(0.55f)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (dodged) Modifier.brightRowChrome(true) else Modifier.additiveChrome(chrome)),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = formatTime((shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = timeColor,
-                )
-                Text(
-                    text = if (showTotalDuration && totalDuration != null) {
-                        formatTime(totalDuration)
-                    } else {
-                        "-" + formatTime(durationMs - (shown * durationMs).toLong())
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = timeColor,
-                )
-            }
-            // Pinned to the box's own centre rather than squeezed into the gap
-            // between the two timestamps: that gap's width changes by a digit's
-            // worth every time a minute rolls over. Cross-faded with "Mixing"
-            // for as long as a blend holds the bar.
+            Text(
+                text = formatTime((shown * durationMs).toLong()),
+                style = MaterialTheme.typography.labelMedium,
+                color = timeColor,
+                maxLines = 1,
+                softWrap = false,
+                modifier = timeModifier,
+            )
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer { alpha = 1f - mixPulse.cover },
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                centerLabel()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = 1f - mixPulse.cover },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    centerLabel()
+                }
+                val mixingShown by remember { derivedStateOf { mixPulse.cover > 0f } }
+                if (mixingShown) {
+                    MixingLabel(mixPulse, Modifier.align(Alignment.Center))
+                }
             }
-            val mixingShown by remember { derivedStateOf { mixPulse.cover > 0f } }
-            if (mixingShown) {
-                MixingLabel(mixPulse, Modifier.align(Alignment.Center))
-            }
+            Text(
+                text = if (showTotalDuration && totalDuration != null) {
+                    formatTime(totalDuration)
+                } else {
+                    "-" + formatTime(durationMs - (shown * durationMs).toLong())
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = timeColor,
+                maxLines = 1,
+                softWrap = false,
+                modifier = timeModifier,
+            )
         }
     }
 }
@@ -355,6 +359,7 @@ private fun MixingLabel(pulse: MixPulse, modifier: Modifier = Modifier) {
         ),
         color = chromeWhite(0.85f),
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -852,14 +857,29 @@ internal fun PlayerActionRow(
     // Just the output glyph in the middle.
     val compact = !queueOpen && !showPartyButton && !inParty
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Shrink the pill segments cleanly when the row is narrower than
+        // 282dp (e.g., phone landscape half-width) so the side glyphs never overlap.
+        val maxPillSpace = (maxWidth - BOTTOM_ACTION_SIZE * 2 - 16.dp).coerceAtLeast(0.dp)
+        val threeSegmentWidth = if (maxWidth < BOTTOM_ACTION_SIZE * 2 + pillWidth(3)) {
+            ((maxPillSpace - 2.dp) / 3f).coerceIn(36.dp, PILL_SEGMENT_WIDTH)
+        } else {
+            PILL_SEGMENT_WIDTH
+        }
+        val twoSegmentWidth = if (maxWidth < BOTTOM_ACTION_SIZE * 2 + pillWidth(2)) {
+            ((maxPillSpace - 1.dp) / 2f).coerceIn(44.dp, PILL_SEGMENT_WIDTH)
+        } else {
+            PILL_SEGMENT_WIDTH
+        }
+        val pill3Width = threeSegmentWidth * 3 + 2.dp
+        val pill2Width = twoSegmentWidth * 2 + 1.dp
         // Sized for the wider of the two capsules — the three-up one — whether
         // that or the output/party one is up, so the lyrics and queue glyphs
         // hold still as they swap. A lone output glyph is spaced as though the
         // two-up capsule held it — closer in, without crowding — and they part
         // again as the queue opens to make room.
-        val edgeInset = ((maxWidth - BOTTOM_ACTION_SIZE * 2 - pillWidth(3)) / 4).coerceAtLeast(0.dp)
-        val compactInset = ((maxWidth - BOTTOM_ACTION_SIZE * 2 - pillWidth(2)) / 4).coerceAtLeast(0.dp)
-        val closeIn = compactInset - edgeInset
+        val edgeInset = ((maxWidth - BOTTOM_ACTION_SIZE * 2 - pill3Width) / 4).coerceAtLeast(0.dp)
+        val compactInset = ((maxWidth - BOTTOM_ACTION_SIZE * 2 - pill2Width) / 4).coerceAtLeast(0.dp)
+        val closeIn = (compactInset - edgeInset).coerceAtLeast(0.dp)
         // Held as State and read only in the glyphs' placement, so the slide
         // re-places two glyphs a frame rather than recomposing and remeasuring
         // the row — the capsule's own animation included — on every one.
@@ -909,12 +929,14 @@ internal fun PlayerActionRow(
                         onToggleShuffle = onToggleShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleAutoplay = onToggleAutoplay,
+                        segmentWidth = threeSegmentWidth,
                     )
                 } else {
                     OutputPartyPill(
                         onOutput = onOpenOutput,
                         onParty = onListenTogether,
                         onOpenMembers = onOpenListenTogetherMembers,
+                        segmentWidth = twoSegmentWidth,
                     )
                 }
             }
@@ -1027,6 +1049,7 @@ private fun PlaybackModesPill(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleAutoplay: () -> Unit,
+    segmentWidth: Dp = PILL_SEGMENT_WIDTH,
 ) {
     Pill {
         PillSegment(
@@ -1038,6 +1061,7 @@ private fun PlaybackModesPill(
             highlighted = shuffleEnabled,
             haptic = if (shuffleEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
             tapWindowMs = SHUFFLE_TAP_WINDOW_MS,
+            width = segmentWidth,
         )
         PillDivider()
         PillSegment(
@@ -1059,6 +1083,7 @@ private fun PlaybackModesPill(
                 RepeatModes.ONE -> Haptic.ToggleOff
                 else -> Haptic.Select
             },
+            width = segmentWidth,
         )
         PillDivider()
         PillSegment(
@@ -1070,6 +1095,7 @@ private fun PlaybackModesPill(
             highlighted = autoplayEnabled,
             haptic = if (autoplayEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
             tapWindowMs = AUTOPLAY_TAP_WINDOW_MS,
+            width = segmentWidth,
         )
     }
 }
@@ -1454,6 +1480,7 @@ private fun OutputPartyPill(
     onParty: () -> Unit,
     /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
+    segmentWidth: Dp = PILL_SEGMENT_WIDTH,
 ) {
     val badge = rememberPartyBadge()
     val shown by PlayerSettings.showListenTogetherButton.collectAsStateWithLifecycle()
@@ -1477,6 +1504,7 @@ private fun OutputPartyPill(
             iconSize = output.size,
             contentDescription = stringResource(Res.string.audio_output),
             onClick = onOutput,
+            width = segmentWidth,
             vibrant = true,
         )
         PillDivider()
@@ -1500,6 +1528,7 @@ private fun OutputPartyPill(
             onClick = if (badge.inParty) onOpenMembers else onParty,
             highlighted = badge.inParty,
             trailingLabel = badge.members.takeIf { badge.inParty }?.toString(),
+            width = segmentWidth,
         )
     }
 }
@@ -1686,7 +1715,7 @@ internal fun OutputCaption(
         ?.let { stringResource(Res.string.listen_together_jam, it) }
         ?: stringResource(Res.string.listen_together_jam_unnamed)
     val captionModifier = Modifier
-        .fillMaxWidth(0.65f)
+        .fillMaxWidth(0.9f)
         .additiveChrome(LocalPlayerChrome.current)
         .clickable { if (badge.inParty) onOpenMembers() else onOpenOutput() }
     if (!badge.inParty && (outputFormat.bitPerfect || outputFormat.dacLimited)) {

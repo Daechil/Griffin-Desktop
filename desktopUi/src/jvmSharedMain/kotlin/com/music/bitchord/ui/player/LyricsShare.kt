@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.IosShare
@@ -34,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.sharedui.resources.Res
@@ -331,11 +334,11 @@ internal fun LyricsPickBar(
     val haptics = rememberHaptics()
     Row(
         modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 8.dp, vertical = 10.dp)
             .fillMaxWidth()
             .playerBarSurface(RoundedCornerShape(18.dp), hazeState)
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PickAction(
             label = stringResource(Res.string.cancel),
@@ -393,12 +396,16 @@ private fun RowScope.PickAction(
     } else {
         Color.White.copy(alpha = if (enabled) 0.85f else 0.4f)
     }
+    val labelStyle = MaterialTheme.typography.titleMedium.copy(
+        fontWeight = FontWeight.W700,
+        color = foreground,
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(background)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 15.dp),
+            .padding(horizontal = 10.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -408,14 +415,13 @@ private fun RowScope.PickAction(
             tint = foreground,
             modifier = Modifier.size(19.dp),
         )
-        Spacer(Modifier.width(10.dp))
-        Text(
+        Spacer(Modifier.width(6.dp))
+        BasicText(
             text = label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.W700,
-            color = foreground,
+            style = labelStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = labelStyle.fontSize),
         )
     }
 }
