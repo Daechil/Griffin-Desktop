@@ -44,7 +44,7 @@ fun main() {
     DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
         DesktopTrackLog.log("$tag/$level: $message" + (error?.let { " (${it.message})" } ?: ""))
     }
-    LyricsTranslation.cacheDir = DesktopMediaCache.directory.toFile()
+    LyricsTranslation.cacheDir = DesktopMediaCache.lyricsCacheDir.toFile()
     // KO: Tidal/Qobuz sessions (sealed with DPAPI on Windows), before the sources are built.
     DesktopLossless.install()
     // KO: Claude translation, pronunciation and furigana choices (the key sealed with DPAPI on Windows).
@@ -54,8 +54,8 @@ fun main() {
         DesktopSpotifyToken.accessToken()?.let { SpotifyLibrary.Tokens(it, DesktopSpotifyToken.clientToken()) }
     }
     // Desktop follows its own language picker (zh-Hant / zh-Hans preserved).
-    // Sync JVM default locale before Window composes so Compose Multiplatform resources start in the chosen language.
-    DesktopStrings.applyJvmLocale()
+    // Initializing DesktopStrings syncs JVM default locale in its init block before Window composes.
+    DesktopStrings.resolvedTag()
     com.music.bitchord.data.innertube.Innertube.appLanguage = { DesktopStrings.resolvedTag() }
     // YouTube playback is the phone's StreamResolver over InnerTubeX, with BotGuard PoTokens
     // minted in JavaFX's WebView where the phone uses Android's.
@@ -66,7 +66,7 @@ fun main() {
         DesktopStreamClient.ceiling.get() ?: DesktopSourceRegistry.ceiling(null).maxKbps
     }
     InnerTubeXResolver.init(
-        filesDir = DesktopMediaCache.directory.toFile(),
+        filesDir = DesktopMediaCache.innerTubeXDir.toFile(),
         store = DesktopInnerTubeXStore,
         poTokenProvider = PoTokenGenerator(
             createMinter = { DesktopPoTokenWebView.getNewPoTokenGenerator() },

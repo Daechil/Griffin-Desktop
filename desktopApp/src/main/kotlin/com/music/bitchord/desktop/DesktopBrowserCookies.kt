@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.sql.DriverManager
 import java.util.Base64
 import javax.crypto.Cipher
@@ -98,9 +99,7 @@ internal object DesktopBrowserCookies {
     fun read(profile: Profile): Result {
         if (!Files.isReadable(profile.database)) return Result.Unavailable(DesktopStrings["d_cookie_store_cannot_be_read", "its cookie store cannot be read"])
         val copy = runCatching {
-            Files.createTempFile("bitchord-cookies", ".sqlite").also {
-                Files.copy(profile.database, it, StandardCopyOption.REPLACE_EXISTING)
-            }
+            copyDatabaseWithSidecars(profile.database)
         }.getOrElse { return Result.Unavailable(DesktopStrings.format("d_cookie_store_could_not_be_copied", it.message, fallback = "its cookie store could not be copied: %1\$s")) }
 
         try {
@@ -114,60 +113,157 @@ internal object DesktopBrowserCookies {
                 else -> jar
             }
         } finally {
-            runCatching { Files.deleteIfExists(copy) }
+            deleteDatabaseWithSidecars(copy)
+        }
+    }
+
+    internal fun copyDatabaseWithSidecars(source: Path): Path {
+        val copy = Files.createTempFile("bitchord-cookies", ".sqlite")
+        try {
+            Files.copy(source, copy, StandardCopyOption.REPLACE_EXISTING)
+            for (suffix in SQLITE_SIDECAR_SUFFIXES) {
+                val sidecar = source.resolveSibling("${source.fileName}$suffix")
+                if (Files.isRegularFile(sidecar) && Files.isReadable(sidecar)) {
+                    runCatching {
+                        Files.copy(
+                            sidecar,
+                            copy.resolveSibling("${copy.fileName}$suffix"),
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    }
+                }
+            }
+            return copy
+        } catch (e: Throwable) {
+            deleteDatabaseWithSidecars(copy)
+            throw e
+        }
+    }
+
+    internal fun deleteDatabaseWithSidecars(copy: Path) {
+        runCatching { Files.deleteIfExists(copy) }
+        for (suffix in SQLITE_SIDECAR_SUFFIXES) {
+            runCatching { Files.deleteIfExists(copy.resolveSibling("${copy.fileName}$suffix")) }
+        }
+    }
+
+    /** Exact `youtube.com` domain check, excluding lookalikes such as `evil-youtube.com`. */
+    internal fun isYouTubeHost(host: String): Boolean {
+        val normalized = host.trim().lowercase()
+        return normalized == "youtube.com" || normalized.endsWith(".youtube.com")
+    }
+
+    internal fun isMusicYouTubeHost(host: String): Boolean {
+        val normalized = host.trim().lowercase()
+        return normalized == "music.youtube.com" || normalized == ".music.youtube.com"
+    }
+
+    /**
+     * Merges `(host, name, value)` cookie rows keeping only exact `youtube.com` hosts
+     * and letting `music.youtube.com` / `.music.youtube.com` override broader `.youtube.com` entries.
+     */
+    internal fun mergeYouTubeCookies(entries: Iterable<Triple<String, String, String>>): LinkedHashMap<String, String> {
+        val broad = LinkedHashMap<String, String>()
+        val musicSpecific = LinkedHashMap<String, String>()
+        for ((host, name, value) in entries) {
+            if (name.isBlank() || value.isBlank()) continue
+            if (!isYouTubeHost(host)) continue
+            if (isMusicYouTubeHost(host)) {
+                musicSpecific[name] = value
+            } else {
+                broad[name] = value
+            }
+        }
+        return LinkedHashMap<String, String>(broad.size + musicSpecific.size).apply {
+            putAll(broad)
+            putAll(musicSpecific)
         }
     }
 
     private fun readFirefox(database: Path): Result = query(database) { connection ->
-        val cookies = LinkedHashMap<String, String>()
+        val entries = mutableListOf<Triple<String, String, String>>()
         connection.prepareStatement(
-            "SELECT name, value FROM moz_cookies WHERE host LIKE '%youtube.com'",
+            "SELECT host, name, value FROM moz_cookies WHERE LOWER(host) = 'youtube.com' OR host LIKE '%.youtube.com'",
         ).use { statement ->
             statement.executeQuery().use { rows ->
                 while (rows.next()) {
-                    val name = rows.getString(1) ?: continue
-                    val value = rows.getString(2) ?: continue
-                    if (value.isNotBlank()) cookies[name] = value
+                    val host = rows.getString(1) ?: continue
+                    if (!isYouTubeHost(host)) continue
+                    val name = rows.getString(2) ?: continue
+                    val value = rows.getString(3) ?: continue
+                    if (value.isNotBlank()) entries += Triple(host, name, value)
                 }
             }
         }
-        Result.Session(jarOf(cookies))
+        Result.Session(jarOf(mergeYouTubeCookies(entries)))
     }
 
     private fun readChromium(database: Path, profile: Profile): Result {
-        val linuxPassword = if (DesktopPlatform.isLinux) {
-            profile.secretAttribute?.let { DesktopSecretStore.lookup(mapOf("application" to it)) }
+        val windowsKeySpec = if (DesktopPlatform.isWindows) {
+            windowsMasterKey(profile.localState)?.let { SecretKeySpec(it, "AES") }
         } else {
             null
         }
-        val windowsKey = if (DesktopPlatform.isWindows) windowsMasterKey(profile.localState) else null
+        val windowsCipher = if (windowsKeySpec != null) {
+            runCatching { Cipher.getInstance("AES/GCM/NoPadding") }.getOrNull()
+        } else {
+            null
+        }
+        val linuxV10Key = if (DesktopPlatform.isLinux) linuxFallbackKey else null
+        val linuxV11Key = if (DesktopPlatform.isLinux) {
+            profile.secretAttribute
+                ?.let { DesktopSecretStore.lookup(mapOf("application" to it)) }
+                ?.let(::deriveLinuxKey)
+        } else {
+            null
+        }
+        val linuxCipher = if (DesktopPlatform.isLinux) {
+            runCatching { Cipher.getInstance("AES/CBC/PKCS5Padding") }.getOrNull()
+        } else {
+            null
+        }
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        val hostDigests = HashMap<String, ByteArray>()
+
         return query(database) { connection ->
-            val cookies = LinkedHashMap<String, String>()
+            val entries = mutableListOf<Triple<String, String, String>>()
             var undecipherable = 0
             var appBoundSigningCookie = false
             connection.prepareStatement(
-                "SELECT host_key, name, value, encrypted_value FROM cookies WHERE host_key LIKE '%youtube.com'",
+                "SELECT host_key, name, value, encrypted_value FROM cookies WHERE LOWER(host_key) = 'youtube.com' OR host_key LIKE '%.youtube.com'",
             ).use { statement ->
                 statement.executeQuery().use { rows ->
                     while (rows.next()) {
                         val host = rows.getString(1).orEmpty()
+                        if (!isYouTubeHost(host)) continue
                         val name = rows.getString(2) ?: continue
                         val plain = rows.getString(3)
                         val sealed = rows.getBytes(4)
                         val value = when {
                             !plain.isNullOrBlank() -> plain
                             sealed == null || sealed.isEmpty() -> null
-                            else -> decrypt(sealed, host, linuxPassword, windowsKey).also {
+                            else -> decrypt(
+                                sealed = sealed,
+                                host = host,
+                                windowsKeySpec = windowsKeySpec,
+                                windowsCipher = windowsCipher,
+                                linuxV10Key = linuxV10Key,
+                                linuxV11Key = linuxV11Key,
+                                linuxCipher = linuxCipher,
+                                sha256 = sha256,
+                                hostDigests = hostDigests,
+                            ).also {
                                 if (it == null) undecipherable++
                                 if (name in SIGNING_COOKIES && sealed.hasPrefix(APP_BOUND_PREFIX)) {
                                     appBoundSigningCookie = true
                                 }
                             }
                         }
-                        if (!value.isNullOrBlank()) cookies[name] = value
+                        if (!value.isNullOrBlank()) entries += Triple(host, name, value)
                     }
                 }
             }
+            val cookies = mergeYouTubeCookies(entries)
             val jar = jarOf(cookies)
             when {
                 !hasSigningSecret(jar) && appBoundSigningCookie -> Result.Unavailable(
@@ -189,61 +285,107 @@ internal object DesktopBrowserCookies {
     private fun decrypt(
         sealed: ByteArray,
         host: String,
-        keyringPassword: ByteArray?,
-        windowsKey: ByteArray?,
+        windowsKeySpec: SecretKeySpec?,
+        windowsCipher: Cipher?,
+        linuxV10Key: SecretKeySpec?,
+        linuxV11Key: SecretKeySpec?,
+        linuxCipher: Cipher?,
+        sha256: MessageDigest,
+        hostDigests: MutableMap<String, ByteArray>,
     ): String? = if (DesktopPlatform.isWindows) {
-        decryptWindows(sealed, windowsKey, host)
+        decryptWindows(sealed, windowsKeySpec, host, windowsCipher, sha256, hostDigests)
     } else {
-        decryptLinux(sealed, host, keyringPassword)
+        decryptLinux(sealed, host, linuxV10Key, linuxV11Key, linuxCipher, sha256, hostDigests)
     }
 
     /** Chromium's AES-GCM cookie format after its browser key has been unwrapped with DPAPI. */
-    internal fun decryptWindows(sealed: ByteArray, masterKey: ByteArray?, host: String = ""): String? {
+    internal fun decryptWindows(sealed: ByteArray, masterKey: ByteArray?, host: String = ""): String? =
+        decryptWindows(
+            sealed = sealed,
+            masterKeySpec = masterKey?.let { SecretKeySpec(it, "AES") },
+            host = host,
+            cipher = null,
+            sha256 = MessageDigest.getInstance("SHA-256"),
+            hostDigests = null,
+        )
+
+    private fun decryptWindows(
+        sealed: ByteArray,
+        masterKeySpec: SecretKeySpec?,
+        host: String,
+        cipher: Cipher?,
+        sha256: MessageDigest,
+        hostDigests: MutableMap<String, ByteArray>?,
+    ): String? {
         if (!sealed.hasPrefix(CHROMIUM_V10) && !sealed.hasPrefix(CHROMIUM_V11)) {
-            return DesktopWindowsCrypto.unprotect(sealed)?.let { stripHostDigest(it, host) }
+            return DesktopWindowsCrypto.unprotect(sealed)?.let { stripHostDigest(it, host, sha256, hostDigests) }
                 ?.toString(Charsets.UTF_8)
         }
-        if (masterKey == null || sealed.size <= PREFIX_BYTES + GCM_NONCE_BYTES + GCM_TAG_BYTES) return null
+        if (masterKeySpec == null || sealed.size <= PREFIX_BYTES + GCM_NONCE_BYTES + GCM_TAG_BYTES) return null
         return runCatching {
             val nonceOffset = PREFIX_BYTES
             val bodyOffset = nonceOffset + GCM_NONCE_BYTES
             val nonce = sealed.copyOfRange(nonceOffset, bodyOffset)
             val body = sealed.copyOfRange(bodyOffset, sealed.size)
-            val plain = Cipher.getInstance("AES/GCM/NoPadding").run {
-                init(Cipher.DECRYPT_MODE, SecretKeySpec(masterKey, "AES"), GCMParameterSpec(GCM_TAG_BITS, nonce))
+            val activeCipher = cipher ?: Cipher.getInstance("AES/GCM/NoPadding")
+            val plain = activeCipher.run {
+                init(Cipher.DECRYPT_MODE, masterKeySpec, GCMParameterSpec(GCM_TAG_BITS, nonce))
                 doFinal(body)
             }
-            stripHostDigest(plain, host).toString(Charsets.UTF_8)
+            stripHostDigest(plain, host, sha256, hostDigests).toString(Charsets.UTF_8)
         }.getOrNull()
     }
 
-    /** Chromium's cookie encryption on Linux. */
-    private fun decryptLinux(sealed: ByteArray, host: String, keyringPassword: ByteArray?): String? {
+    /** Chromium's cookie encryption on Linux using hoisted PBKDF2-derived keys. */
+    private fun decryptLinux(
+        sealed: ByteArray,
+        host: String,
+        v10Key: SecretKeySpec?,
+        v11Key: SecretKeySpec?,
+        cipher: Cipher?,
+        sha256: MessageDigest,
+        hostDigests: MutableMap<String, ByteArray>,
+    ): String? {
         if (sealed.size <= PREFIX_BYTES) return null
         val version = String(sealed, 0, PREFIX_BYTES, Charsets.US_ASCII)
-        val password = when (version) {
-            "v10" -> FALLBACK_PASSWORD.toByteArray(Charsets.UTF_8)
-            "v11" -> keyringPassword ?: return null
+        val keySpec = when (version) {
+            "v10" -> v10Key ?: linuxFallbackKey
+            "v11" -> v11Key ?: return null
             else -> return null
         }
         val plain = runCatching {
-            val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
-                .generateSecret(PBEKeySpec(String(password, Charsets.UTF_8).toCharArray(), SALT, ITERATIONS, KEY_BITS))
-                .encoded
-            Cipher.getInstance("AES/CBC/PKCS5Padding").run {
-                init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(ByteArray(16) { ' '.code.toByte() }))
+            val activeCipher = cipher ?: Cipher.getInstance("AES/CBC/PKCS5Padding")
+            activeCipher.run {
+                init(Cipher.DECRYPT_MODE, keySpec, LINUX_CBC_IV)
                 doFinal(sealed, PREFIX_BYTES, sealed.size - PREFIX_BYTES)
             }
         }.getOrElse { return null }
 
-        return String(stripHostDigest(plain, host), Charsets.UTF_8)
+        return String(stripHostDigest(plain, host, sha256, hostDigests), Charsets.UTF_8)
+    }
+
+    private fun deriveLinuxKey(password: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(String(password, Charsets.UTF_8).toCharArray(), SALT, ITERATIONS, KEY_BITS)
+        return try {
+            val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
+                .generateSecret(spec)
+                .encoded
+            SecretKeySpec(key, "AES")
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     /** Cookie databases at schema 24+ bind encrypted values to their host with this prefix. */
-    private fun stripHostDigest(plain: ByteArray, host: String): ByteArray {
+    private fun stripHostDigest(
+        plain: ByteArray,
+        host: String,
+        sha256: MessageDigest,
+        hostDigests: MutableMap<String, ByteArray>?,
+    ): ByteArray {
         if (host.isBlank()) return plain
-        val hashed = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(host.toByteArray(Charsets.UTF_8))
+        val hashed = hostDigests?.getOrPut(host) { sha256.digest(host.toByteArray(Charsets.UTF_8)) }
+            ?: sha256.digest(host.toByteArray(Charsets.UTF_8))
         return if (plain.size > hashed.size && plain.copyOf(hashed.size).contentEquals(hashed)) {
             plain.copyOfRange(hashed.size, plain.size)
         } else {
@@ -276,6 +418,11 @@ internal object DesktopBrowserCookies {
     }
 
     private val SIGNING_COOKIES = setOf("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
+    private val SQLITE_SIDECAR_SUFFIXES = listOf("-wal", "-shm")
+    private val LINUX_CBC_IV = IvParameterSpec(ByteArray(16) { ' '.code.toByte() })
+    private val linuxFallbackKey: SecretKeySpec by lazy {
+        deriveLinuxKey(FALLBACK_PASSWORD.toByteArray(Charsets.UTF_8))
+    }
 
     private const val COOKIES_FIREFOX = "cookies.sqlite"
     private const val COOKIES_CHROMIUM = "Cookies"

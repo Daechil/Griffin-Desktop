@@ -200,10 +200,32 @@ internal object DesktopLyricsSettings {
         return true
     }
 
-    private fun keepDir(): java.io.File {
-        val base = System.getenv("XDG_DATA_HOME")?.takeIf(String::isNotBlank)
-            ?: "${System.getProperty("user.home")}/.local/share"
-        return Path.of(base, "bitchord", "lyrics").toFile().apply { mkdirs() }
+    private fun keepDir(): java.io.File = resolveKeepDir()
+
+    internal fun resolveKeepDir(
+        isWindows: Boolean = isWindowsProvider(),
+        env: (String) -> String? = System::getenv,
+        userHome: Path = Path.of(System.getProperty("user.home")),
+    ): java.io.File {
+        val legacyBase = env("XDG_DATA_HOME")?.takeIf(String::isNotBlank)?.let { Path.of(it) }
+            ?: userHome.resolve(".local").resolve("share")
+        val legacy = legacyBase.resolve("bitchord").resolve("lyrics")
+        val target = if (isWindows) {
+            val localAppData = env("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let { Path.of(it) }
+                ?: userHome.resolve("AppData").resolve("Local")
+            localAppData.resolve("Griffin").resolve("lyrics")
+        } else {
+            legacy
+        }
+        if (isWindows && target != legacy &&
+            DesktopMediaCache.hasNonEmptyContent(legacy) &&
+            !DesktopMediaCache.hasNonEmptyContent(target)
+        ) {
+            if (!DesktopMediaCache.migrateDirectoryContents(legacy, target)) {
+                return legacy.toFile().apply { mkdirs() }
+            }
+        }
+        return target.toFile().apply { mkdirs() }
     }
 
     private const val KEY_CLAUDE = "ko_claude_translation"

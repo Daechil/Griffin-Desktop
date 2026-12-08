@@ -3,6 +3,8 @@ package com.music.bitchord.desktop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -47,6 +49,10 @@ object DesktopStrings {
     // ("") restores the real OS locale instead of sticking on the last chosen app language.
     private val systemDefaultLocale: Locale = Locale.getDefault()
 
+    // Declared before `english` and `init` so start-up catalogue loading hits the cache cleanly.
+    private val catalogueCache = ConcurrentHashMap<String, Map<String, String>>()
+    private val xmlParseCounts = ConcurrentHashMap<String, AtomicInteger>()
+
     private val english: Map<String, String> by lazy { catalogue("en") }
 
     @Volatile
@@ -59,7 +65,8 @@ object DesktopStrings {
 
     init {
         applyJvmLocale()
-        current = catalogue(resolvedTag())
+        val initialTag = resolvedTag()
+        current = if (initialTag == "en") english else catalogue(initialTag)
     }
 
     /** Which catalogue is actually in use, after the system default is resolved. */
@@ -69,13 +76,13 @@ object DesktopStrings {
         // Migrate legacy single "zh" (Simplified) to explicit script tag.
         if (chosen.isNotBlank()) {
             if (chosen == "zh") return "zh-Hans"
-            if (available.any { it.tag.equals(chosen, ignoreCase = true) }) return chosen
+            available.firstOrNull { it.tag.equals(chosen, ignoreCase = true) }?.let { return it.tag }
             return com.music.bitchord.data.LocaleTags.normalizeAppTag(chosen)
         }
         val system = com.music.bitchord.data.LocaleTags.normalizeAppTag(
             systemDefaultLocale.toLanguageTag(),
         )
-        return if (available.any { it.tag.equals(system, ignoreCase = true) }) system else "en"
+        return available.firstOrNull { it.tag.equals(system, ignoreCase = true) }?.tag ?: "en"
     }
 
     /** Maps an app language tag (or blank for system default) to a JVM [Locale]. */
@@ -101,7 +108,10 @@ object DesktopStrings {
      * zh-Hant/zh-Hans fall back to legacy "zh" files so old installs keep
      * working while the script-tagged catalogues roll out.
      */
-    private fun catalogue(tag: String): Map<String, String> = when (tag) {
+    private fun catalogue(tag: String): Map<String, String> =
+        catalogueCache.computeIfAbsent(tag) { loadCatalogue(it) }
+
+    private fun loadCatalogue(tag: String): Map<String, String> = when (tag) {
         "zh-Hant" ->
             load("zh-Hant").ifEmpty { load("zh") } +
                 load("desktop-zh-Hant").ifEmpty { load("desktop-zh") }
@@ -114,7 +124,8 @@ object DesktopStrings {
     fun setLanguage(tag: String) {
         DesktopPersistence().saveString(KEY_LANGUAGE, tag)
         applyJvmLocale(tag)
-        current = catalogue(resolvedTagFor(tag))
+        val resolved = resolvedTagFor(tag)
+        current = if (resolved == "en") english else catalogue(resolved)
         _language.value = tag
     }
 
@@ -128,16 +139,23 @@ object DesktopStrings {
      * The fallback is the English text the call site would otherwise have held literally, so an
      * untranslated key still reads as the sentence it was written as.
      */
-    operator fun get(key: String, fallback: String = key): String =
-        current[key] ?: english[key] ?: fallback
+    operator fun get(key: String, fallback: String = key): String {
+        val active = current
+        active[key]?.let { return it }
+        if (active === english) return fallback
+        return english[key] ?: fallback
+    }
 
     /** As [get], with Android's `%1$s`-style positional arguments filled in. */
-    fun format(key: String, vararg arguments: Any?, fallback: String = key): String =
-        runCatching { String.format(get(key, fallback), *arguments) }.getOrDefault(get(key, fallback))
+    fun format(key: String, vararg arguments: Any?, fallback: String = key): String {
+        val template = get(key, fallback)
+        return runCatching { String.format(template, *arguments) }.getOrDefault(template)
+    }
 
     private fun load(tag: String): Map<String, String> = runCatching {
         val stream = DesktopStrings::class.java.getResourceAsStream("/strings/$tag.xml")
             ?: return@runCatching emptyMap()
+        xmlParseCounts.computeIfAbsent(tag) { AtomicInteger(0) }.incrementAndGet()
         val document = stream.use {
             DocumentBuilderFactory.newInstance()
                 .apply { isNamespaceAware = false }
@@ -165,6 +183,12 @@ object DesktopStrings {
         val decoded = UNICODE_ESCAPE.replace(raw) { it.groupValues[1].toInt(16).toChar().toString() }
         return decoded.replace("\\'", "'").replace("\\\"", "\"").replace("\\n", "\n")
     }
+
+    internal fun currentCatalogueForTest(): Map<String, String> = current
+
+    internal fun englishCatalogueForTest(): Map<String, String> = english
+
+    internal fun parseCountForTest(resourceTag: String): Int = xmlParseCounts[resourceTag]?.get() ?: 0
 
     internal const val KEY_LANGUAGE = "app_language"
 }

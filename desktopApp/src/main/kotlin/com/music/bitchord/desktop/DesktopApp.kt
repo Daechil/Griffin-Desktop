@@ -9076,6 +9076,9 @@ private fun KoLyricsSettingsGroups() {
                 DesktopLyricsSettings::setSongBackground,
             )
         }
+        LaunchedEffect(Unit) {
+            DesktopClaudeUsage.refreshMonth()
+        }
         val usage by DesktopClaudeUsage.usage.collectAsState()
         val limit by DesktopClaudeUsage.monthlyLimitUsd.collectAsState()
         val spent = usage.estimatedUsd()

@@ -11,7 +11,6 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.io.path.extension
 
 /**
  * The media this app keeps on disk so it is not fetched twice — motion-artwork clips today.
@@ -23,12 +22,26 @@ import kotlin.io.path.extension
  */
 internal object DesktopMediaCache {
 
-    /** Where the files live, created on first use. */
-    val directory: Path by lazy {
-        val state = System.getenv("XDG_CACHE_HOME")?.takeIf(String::isNotBlank)
-            ?: "${System.getProperty("user.home")}/.cache"
-        Path.of(state, "bitchord", "media").also { runCatching { Files.createDirectories(it) } }
-    }
+    private val defaultDirectory: Path by lazy { resolveBaseDirectory() }
+
+    @Volatile
+    private var directoryOverride: Path? = null
+
+    /** Root directory under which isolated cache subdirectories live, created on first use. */
+    val directory: Path
+        get() = directoryOverride ?: defaultDirectory
+
+    /** Motion-artwork clips managed by [clear] and [trim]. */
+    val canvasDir: Path
+        get() = subdir(SUBDIR_CANVAS)
+
+    /** InnerTubeX resolver state files, isolated from media cache eviction. */
+    val innerTubeXDir: Path
+        get() = subdir(SUBDIR_INNERTUBEX)
+
+    /** Cached lyric translations, isolated from media cache eviction. */
+    val lyricsCacheDir: Path
+        get() = subdir(SUBDIR_LYRICS_CACHE)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -42,14 +55,16 @@ internal object DesktopMediaCache {
         return target.takeIf { Files.isReadable(it) && runCatching { Files.size(it) > 0 }.getOrDefault(false) }
     }
 
-    /** Where [url] would be written, whether or not it has been. */
-    fun pathFor(url: String, extension: String): Path =
-        known.getOrPut("$url|$extension") { directory.resolve("${digest(url)}.$extension") }
+    /** Where [url] would be written inside [canvasDir], whether or not it has been. */
+    fun pathFor(url: String, extension: String): Path {
+        val dir = canvasDir
+        return known.getOrPut("$dir|$url|$extension") { dir.resolve("${digest(url)}.$extension") }
+    }
 
-    /** What the cache is currently holding, in bytes. */
+    /** What the media cache ([canvasDir]) is currently holding, in bytes. */
     fun sizeBytes(): Long = files().sumOf { runCatching { Files.size(it) }.getOrDefault(0L) }
 
-    /** Everything in it, thrown away. Returns how many bytes were freed. */
+    /** Everything in [canvasDir], thrown away. Isolated sibling subdirectories are untouched. */
     fun clear(): Long {
         val freed = sizeBytes()
         files().forEach { runCatching { Files.deleteIfExists(it) } }
@@ -61,13 +76,16 @@ internal object DesktopMediaCache {
     suspend fun clearAsync(): Long = withContext(ioDispatcher) { clear() }
 
     /**
-     * Drops the least recently used files until the cache fits inside the configured limit.
+     * Drops the least recently used files in [canvasDir] until the cache fits inside the configured limit.
      *
      * Called after a write rather than on a timer: the only moment the cache can be over its limit
      * is just after something was added to it.
      */
     fun trim() {
-        val limit = limitBytes()
+        trim(limitBytes())
+    }
+
+    internal fun trim(limit: Long) {
         var total = sizeBytes()
         if (total <= limit) return
         files()
@@ -100,8 +118,65 @@ internal object DesktopMediaCache {
 
     fun limitMb(): Int = DesktopPersistence().int(KEY_CACHE_LIMIT_MB, DEFAULT_LIMIT_MB)
 
+    internal fun overrideDirectoryForTest(root: Path?) {
+        directoryOverride = root?.also { runCatching { Files.createDirectories(it) } }
+        known.clear()
+    }
+
+    internal fun resolveBaseDirectory(
+        isWindows: Boolean = DesktopPlatform.isWindows,
+        env: (String) -> String? = System::getenv,
+        userHome: Path = Path.of(System.getProperty("user.home")),
+    ): Path {
+        val legacyBase = env("XDG_CACHE_HOME")?.takeIf(String::isNotBlank)?.let { Path.of(it) }
+            ?: userHome.resolve(".cache")
+        val legacy = legacyBase.resolve("bitchord").resolve("media")
+        val target = if (isWindows) {
+            val localAppData = env("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let { Path.of(it) }
+                ?: userHome.resolve("AppData").resolve("Local")
+            localAppData.resolve("Griffin").resolve("media")
+        } else {
+            legacy
+        }
+        if (isWindows && target != legacy && hasNonEmptyContent(legacy) && !hasNonEmptyContent(target)) {
+            if (!migrateDirectoryContents(legacy, target)) {
+                runCatching { Files.createDirectories(legacy) }
+                return legacy
+            }
+        }
+        runCatching { Files.createDirectories(target) }
+        return target
+    }
+
+    internal fun hasNonEmptyContent(dir: Path): Boolean = runCatching {
+        if (!Files.isDirectory(dir)) return@runCatching false
+        Files.list(dir).use { it.findAny().isPresent }
+    }.getOrDefault(false)
+
+    internal fun migrateDirectoryContents(source: Path, target: Path): Boolean = runCatching {
+        Files.createDirectories(target)
+        Files.walk(source).use { stream ->
+            val entries = stream.toList()
+            for (entry in entries) {
+                if (entry == source) continue
+                val relative = source.relativize(entry)
+                val destination = target.resolve(relative)
+                if (Files.isDirectory(entry)) {
+                    Files.createDirectories(destination)
+                } else if (Files.isRegularFile(entry) && !Files.exists(destination)) {
+                    destination.parent?.let { Files.createDirectories(it) }
+                    Files.copy(entry, destination)
+                }
+            }
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun subdir(name: String): Path =
+        directory.resolve(name).also { runCatching { Files.createDirectories(it) } }
+
     private fun files(): List<Path> = runCatching {
-        Files.list(directory).use { stream ->
+        Files.list(canvasDir).use { stream ->
             stream.filter(Files::isRegularFile).toList()
         }
     }.getOrDefault(emptyList())
@@ -110,6 +185,10 @@ internal object DesktopMediaCache {
         .digest(url.toByteArray())
         .joinToString("") { "%02x".format(it) }
         .take(32)
+
+    internal const val SUBDIR_CANVAS = "canvas"
+    internal const val SUBDIR_INNERTUBEX = "innertubex"
+    internal const val SUBDIR_LYRICS_CACHE = "lyrics-cache"
 
     internal const val KEY_CACHE_LIMIT_MB = "media_cache_limit_mb"
 
