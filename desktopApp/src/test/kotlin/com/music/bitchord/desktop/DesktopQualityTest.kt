@@ -3,6 +3,7 @@ package com.music.bitchord.desktop
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -79,5 +80,41 @@ class DesktopQualityTest {
             decoded.map { it.kind },
         )
         assertNull(DesktopPersistence().decodeStoredSources("not-json"))
+    }
+
+    @Test
+    fun sourceKindAndAudioQualityLabelsUpdateDynamicallyWithLanguage() {
+        val beforeLanguage = DesktopStrings.language.value
+        val beforeLocale = java.util.Locale.getDefault()
+        try {
+            DesktopStrings.setLanguage("en")
+            val addonLabelEn = DesktopSourceKind.ADDON.label
+            val tidalDetailEn = DesktopSourceKind.TIDAL.detail
+            val losslessLabelEn = DesktopAudioQuality.LOSSLESS.label
+            val highDetailEn = DesktopAudioQuality.HIGH.detail
+
+            DesktopStrings.setLanguage("ko")
+            assertNotEquals(addonLabelEn, DesktopSourceKind.ADDON.label)
+            assertNotEquals(tidalDetailEn, DesktopSourceKind.TIDAL.detail)
+            assertNotEquals(losslessLabelEn, DesktopAudioQuality.LOSSLESS.label)
+            assertNotEquals(highDetailEn, DesktopAudioQuality.HIGH.detail)
+
+            DesktopStrings.setLanguage("en")
+            assertEquals(addonLabelEn, DesktopSourceKind.ADDON.label)
+            assertEquals(losslessLabelEn, DesktopAudioQuality.LOSSLESS.label)
+        } finally {
+            DesktopStrings.setLanguage(beforeLanguage)
+            java.util.Locale.setDefault(beforeLocale)
+        }
+    }
+
+    @Test
+    fun storedQualityHandlesStandardWhitespaceCaseAndMigrationClearly() {
+        assertEquals(DesktopAudioQuality.MEDIUM, DesktopAudioQuality.stored(" standard ", hasFourRungs = true))
+        assertEquals(DesktopAudioQuality.MEDIUM, DesktopAudioQuality.stored("STANDARD", hasFourRungs = false))
+        assertEquals(DesktopAudioQuality.LOSSLESS, DesktopAudioQuality.stored("  ", hasFourRungs = true))
+        assertEquals(DesktopAudioQuality.LOSSLESS, DesktopAudioQuality.stored("unknown", hasFourRungs = false))
+        assertEquals(DesktopAudioQuality.HIGH, DesktopAudioQuality.stored(" high ", hasFourRungs = true))
+        assertEquals(DesktopAudioQuality.LOSSLESS, DesktopAudioQuality.stored(" high ", hasFourRungs = false))
     }
 }

@@ -1,18 +1,22 @@
 package com.music.bitchord.desktop
 
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.LosslessStore
 import com.sun.net.httpserver.HttpServer
 import io.ktor.http.Url
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
@@ -44,7 +48,7 @@ internal object DesktopLossless {
     private const val PREFIX = "lossless:"
     private const val KEY_AUTO_VERIFY = "lossless_auto_verify"
 
-    private val persistence by lazy { DesktopPersistence() }
+    private val persistence get() = DesktopPersistence.shared
 
     private val _autoVerify = MutableStateFlow(false)
 
@@ -54,42 +58,134 @@ internal object DesktopLossless {
      */
     val autoVerify: StateFlow<Boolean> get() = _autoVerify
 
+    private val _lastPersistError = MutableStateFlow<String?>(null)
+
+    /** Non-null when saving a lossless session failed (for example, Windows DPAPI returned null). */
+    val lastPersistError: StateFlow<String?> get() = _lastPersistError
+
+    private val manifestLock = Any()
+    private val manifestOrder = HashMap<String, Long>()
+    private var manifestSeq = 0L
+
     fun setAutoVerify(on: Boolean) {
         persistence.saveBoolean(KEY_AUTO_VERIFY, on)
         _autoVerify.value = on
     }
 
     /** Sessions live beside the source list, sealed with DPAPI on Windows as that list is. */
-    fun install(store: DesktopPersistence = persistence) {
+    fun install(
+        store: DesktopPersistence = persistence,
+        isWindows: Boolean = DesktopPlatform.isWindows,
+        protect: (ByteArray) -> ByteArray? = DesktopWindowsCrypto::protect,
+        unprotect: (ByteArray) -> ByteArray? = DesktopWindowsCrypto::unprotect,
+    ) {
+        cleanupStaleManifests()
         LosslessStore.read = { key ->
             store.string("lossless_$key").takeIf(String::isNotBlank)?.let { stored ->
-                if (!DesktopPlatform.isWindows) {
+                if (!isWindows) {
                     stored
                 } else {
-                    runCatching { Base64.getDecoder().decode(stored) }.getOrNull()
-                        ?.let(DesktopWindowsCrypto::unprotect)?.toString(StandardCharsets.UTF_8)
+                    val payload = stored.removePrefix(DesktopSecretStore.DPAPI_PREFIX)
+                    runCatching { Base64.getDecoder().decode(payload) }.getOrNull()
+                        ?.let(unprotect)?.toString(StandardCharsets.UTF_8)
                 }
             }
         }
         LosslessStore.write = { key, value ->
-            val sealed = when {
-                value == null -> ""
-                !DesktopPlatform.isWindows -> value
-                else -> DesktopWindowsCrypto.protect(value.toByteArray(StandardCharsets.UTF_8))
-                    ?.let(Base64.getEncoder()::encodeToString).orEmpty()
+            when {
+                value.isNullOrEmpty() -> {
+                    store.removeString("lossless_$key")
+                    _lastPersistError.value = null
+                }
+                !isWindows -> {
+                    store.saveString("lossless_$key", value)
+                    _lastPersistError.value = null
+                }
+                else -> {
+                    val sealed = protect(value.toByteArray(StandardCharsets.UTF_8))
+                        ?.let(Base64.getEncoder()::encodeToString)
+                    if (sealed == null) {
+                        val message = "lossless: Windows DPAPI protect failed for '$key'; previous session preserved"
+                        DesktopTrackLog.log(message)
+                        _lastPersistError.value = message
+                    } else {
+                        store.saveString("lossless_$key", sealed)
+                        _lastPersistError.value = null
+                    }
+                }
             }
-            store.saveString("lossless_$key", sealed)
         }
         LosslessStore.manifestFile = { name, mpd -> manifestFile(name, mpd) }
         _autoVerify.value = store.boolean(KEY_AUTO_VERIFY, false)
         LosslessProvider.all.forEach { it.session.reload() }
     }
 
+    private fun defaultManifestDir(): File = File(System.getProperty("java.io.tmpdir"), "griffin-manifests")
+
+    /**
+     * Removes stale temporary `.mpd` manifests from previous sessions and trims the directory to
+     * at most [maxEntries] most-recent files without relying on `File.deleteOnExit()`.
+     */
+    internal fun cleanupStaleManifests(
+        dir: File = defaultManifestDir(),
+        maxAgeMs: Long = MANIFEST_MAX_AGE_MS,
+        maxEntries: Int = MAX_MANIFEST_FILES,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        synchronized(manifestLock) {
+            runCatching {
+                if (!dir.isDirectory) return
+                val manifests = dir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".mpd", ignoreCase = true) }
+                    .orEmpty()
+                manifests.forEach { file ->
+                    if (nowMs - file.lastModified() >= maxAgeMs) {
+                        file.delete()
+                        manifestOrder.remove(file.absolutePath)
+                    }
+                }
+                pruneManifestDirLocked(dir, maxEntries = maxEntries, keepFile = null)
+            }
+        }
+    }
+
     /** FFmpeg's DASH demuxer opens a local manifest; its segment URLs are absolute. */
-    private fun manifestFile(name: String, mpd: String): String? = runCatching {
-        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "griffin-manifests").apply { mkdirs() }
-        java.io.File(dir, name).apply { writeText(mpd); deleteOnExit() }.absolutePath
-    }.getOrNull()
+    internal fun manifestFile(
+        name: String,
+        mpd: String,
+        dir: File = defaultManifestDir(),
+        maxEntries: Int = MAX_MANIFEST_FILES,
+    ): String? = synchronized(manifestLock) {
+        runCatching {
+            dir.mkdirs()
+            val target = File(dir, name)
+            target.writeText(mpd)
+            target.setLastModified(System.currentTimeMillis())
+            manifestOrder[target.absolutePath] = ++manifestSeq
+            pruneManifestDirLocked(dir, maxEntries = maxEntries, keepFile = target)
+            target.absolutePath
+        }.getOrNull()
+    }
+
+    private fun pruneManifestDirLocked(dir: File, maxEntries: Int, keepFile: File?) {
+        val limit = maxEntries.coerceAtLeast(1)
+        val manifests = dir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".mpd", ignoreCase = true) }
+            .orEmpty()
+        if (manifests.size <= limit) return
+        val keepPath = keepFile?.absolutePath
+        val ordered = manifests.sortedWith(
+            compareByDescending<File> { it.absolutePath == keepPath }
+                .thenByDescending { manifestOrder[it.absolutePath] != null }
+                .thenByDescending { manifestOrder[it.absolutePath] ?: Long.MIN_VALUE }
+                .thenByDescending { it.lastModified() }
+                .thenByDescending { it.name },
+        )
+        ordered.drop(limit).forEach { stale ->
+            stale.delete()
+            manifestOrder.remove(stale.absolutePath)
+        }
+    }
 
     fun provider(kind: DesktopSourceKind): LosslessProvider =
         if (kind == DesktopSourceKind.QOBUZ) LosslessProvider.Qobuz else LosslessProvider.Tidal
@@ -106,7 +202,7 @@ internal object DesktopLossless {
         val provider = provider(kind)
         if (!provider.session.verified.value || song.title.isBlank() || song.isVideo) return emptyList()
         for (query in DesktopTrackMatcher.queries(song)) {
-            val candidates = runCatching { search(kind, query, 10) }
+            val candidates = runCatchingCancellable { search(kind, query, 10) }
                 .onFailure { DesktopTrackLog.log("${provider.label}: search '$query' failed: ${it.message}") }
                 .getOrDefault(emptyList())
             DesktopTrackMatcher.ranked(candidates, song).ifEmpty { null }?.let { return it }
@@ -136,12 +232,12 @@ internal object DesktopLossless {
     fun owns(kind: DesktopSourceKind, song: Song): Boolean =
         song.videoId.startsWith("$PREFIX${provider(kind).id}:")
 
-    suspend fun stream(config: DesktopSourceConfig, song: Song): Result<DesktopStream?> = runCatching {
+    suspend fun stream(config: DesktopSourceConfig, song: Song): Result<DesktopStream?> = runCatchingCancellable {
         val provider = provider(config.kind)
-        val id = song.videoId.removePrefix("$PREFIX${provider.id}:").takeIf { it != song.videoId } ?: return@runCatching null
+        val id = song.videoId.removePrefix("$PREFIX${provider.id}:").takeIf { it != song.videoId } ?: return@runCatchingCancellable null
         val stream = provider.stream(id) ?: run {
             DesktopTrackLog.log("${provider.label}: no lossless stream for track $id")
-            return@runCatching null
+            return@runCatchingCancellable null
         }
         DesktopTrackLog.log("${provider.label}: streaming ${stream.format.summary} for '${song.title}'")
         DesktopStream(
@@ -155,10 +251,7 @@ internal object DesktopLossless {
             transport = stream.transport,
         )
     }.onFailure {
-        // Losing the race to another source cancels this; that is not a failure.
-        if (it !is kotlinx.coroutines.CancellationException) {
-            DesktopTrackLog.log("${provider(config.kind).label}: stream failed: ${it.message}")
-        }
+        DesktopTrackLog.log("${provider(config.kind).label}: stream failed: ${it.message}")
     }
 
     /**
@@ -220,84 +313,96 @@ internal object DesktopLossless {
         }
 
         server.createContext("/") { exchange ->
-            val path = exchange.requestURI.rawPath ?: exchange.requestURI.path
-            val params = Url("$origin$path?${exchange.requestURI.rawQuery.orEmpty()}").parameters
-            var status = 200
-            var contentType = "text/plain; charset=utf-8"
             var pendingGrant: String? = null
-            val bodyText: String
-            when {
-                path == "/session-grant/$token" -> {
-                    contentType = "text/html; charset=utf-8"
-                    val receivedGrant = params["grant"]?.takeIf { it.startsWith("gr_") }
-                    if (receivedGrant != null) {
-                        pendingGrant = receivedGrant
-                        bodyText = completePage(label, ok = true)
-                    } else {
-                        status = 400
-                        bodyText = completePage(label, ok = false)
+            var headersSent = false
+            try {
+                val path = exchange.requestURI.rawPath ?: exchange.requestURI.path.orEmpty()
+                val params = Url("$origin$path?${exchange.requestURI.rawQuery.orEmpty()}").parameters
+                var status = 200
+                var contentType = "text/plain; charset=utf-8"
+                val bodyText: String
+                when {
+                    path == "/session-grant/$token" -> {
+                        contentType = "text/html; charset=utf-8"
+                        val receivedGrant = params["grant"]?.takeIf { it.startsWith("gr_") }
+                        if (receivedGrant != null) {
+                            pendingGrant = receivedGrant
+                            bodyText = completePage(label, ok = true)
+                        } else {
+                            status = 400
+                            bodyText = completePage(label, ok = false)
+                        }
                     }
-                }
-                params["t"] != token -> {
-                    status = 404
-                    bodyText = "Not found"
-                }
-                path == "/grant" -> {
-                    pendingGrant = params["grant"]?.takeIf { it.startsWith("gr_") }
-                    bodyText = "ok"
-                }
-                path == "/ping" -> {
-                    pageLoaded.set(true)
-                    lastHeartbeatMs.set(System.currentTimeMillis())
-                    tabClosedAtMs.set(0L)
-                    val prev = currentStage.get()
-                    if (prev == DesktopLosslessStage.BROWSER_UNREACHABLE ||
-                        prev == DesktopLosslessStage.TAB_CLOSED ||
-                        prev == DesktopLosslessStage.BROWSER_DISCONNECTED
-                    ) {
-                        reportStage(DesktopLosslessStage.WAITING_BROWSER)
+                    params["t"] != token -> {
+                        status = 404
+                        bodyText = "Not found"
                     }
-                    bodyText = "ok"
-                }
-                path == "/status" -> {
-                    pageLoaded.set(true)
-                    lastHeartbeatMs.set(System.currentTimeMillis())
-                    when (params["event"]) {
-                        "popup_opened" -> {
-                            tabClosedAtMs.set(0L)
+                    path == "/grant" -> {
+                        pendingGrant = params["grant"]?.takeIf { it.startsWith("gr_") }
+                        bodyText = "ok"
+                    }
+                    path == "/ping" -> {
+                        pageLoaded.set(true)
+                        lastHeartbeatMs.set(System.currentTimeMillis())
+                        tabClosedAtMs.set(0L)
+                        val prev = currentStage.get()
+                        if (prev == DesktopLosslessStage.BROWSER_UNREACHABLE ||
+                            prev == DesktopLosslessStage.TAB_CLOSED ||
+                            prev == DesktopLosslessStage.BROWSER_DISCONNECTED
+                        ) {
                             reportStage(DesktopLosslessStage.WAITING_BROWSER)
                         }
-                        "popup_blocked" -> {
-                            tabClosedAtMs.set(0L)
-                            reportStage(DesktopLosslessStage.POPUP_BLOCKED)
-                        }
-                        "popup_closed" -> {
-                            tabClosedAtMs.set(0L)
-                            reportStage(DesktopLosslessStage.POPUP_CLOSED)
-                        }
-                        "tab_closed" -> {
-                            tabClosedAtMs.set(System.currentTimeMillis())
-                        }
+                        bodyText = "ok"
                     }
-                    bodyText = "ok"
+                    path == "/status" -> {
+                        pageLoaded.set(true)
+                        lastHeartbeatMs.set(System.currentTimeMillis())
+                        when (params["event"]) {
+                            "popup_opened" -> {
+                                tabClosedAtMs.set(0L)
+                                reportStage(DesktopLosslessStage.WAITING_BROWSER)
+                            }
+                            "popup_blocked" -> {
+                                tabClosedAtMs.set(0L)
+                                reportStage(DesktopLosslessStage.POPUP_BLOCKED)
+                            }
+                            "popup_closed" -> {
+                                tabClosedAtMs.set(0L)
+                                reportStage(DesktopLosslessStage.POPUP_CLOSED)
+                            }
+                            "tab_closed" -> {
+                                tabClosedAtMs.set(System.currentTimeMillis())
+                            }
+                        }
+                        bodyText = "ok"
+                    }
+                    else -> {
+                        contentType = "text/html; charset=utf-8"
+                        pageLoaded.set(true)
+                        lastHeartbeatMs.set(System.currentTimeMillis())
+                        tabClosedAtMs.set(0L)
+                        reportStage(DesktopLosslessStage.WAITING_BROWSER)
+                        bodyText = verifyPage(label, challenge.get(), token)
+                    }
                 }
-                else -> {
-                    contentType = "text/html; charset=utf-8"
-                    pageLoaded.set(true)
-                    lastHeartbeatMs.set(System.currentTimeMillis())
-                    tabClosedAtMs.set(0L)
-                    reportStage(DesktopLosslessStage.WAITING_BROWSER)
-                    bodyText = verifyPage(label, challenge.get(), token)
-                }
-            }
-            val bytes = bodyText.toByteArray(StandardCharsets.UTF_8)
-            exchange.responseHeaders.add("Content-Type", contentType)
-            exchange.responseHeaders.add("Cache-Control", "no-store")
-            try {
+                val bytes = bodyText.toByteArray(StandardCharsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", contentType)
+                exchange.responseHeaders.add("Cache-Control", "no-store")
+                headersSent = true
                 exchange.sendResponseHeaders(status, bytes.size.toLong())
                 exchange.responseBody.use { it.write(bytes) }
+            } catch (error: Exception) {
+                DesktopTrackLog.log("$label: loopback handler failed: ${error.message}")
+                if (!headersSent) {
+                    runCatching {
+                        val bytes = "Bad Request".toByteArray(StandardCharsets.UTF_8)
+                        exchange.responseHeaders.add("Content-Type", "text/plain; charset=utf-8")
+                        exchange.sendResponseHeaders(400, bytes.size.toLong())
+                        exchange.responseBody.use { it.write(bytes) }
+                    }
+                }
             } finally {
-                exchange.close()
+                runCatching { exchange.close() }
                 // Notify waiter only after the HTTP response has been completely flushed so
                 // server.stop() in `finally` never truncates the browser's response socket —
                 // and still notify it when the browser hung up before the reply went out.
@@ -435,23 +540,26 @@ window.addEventListener('message',function(e){
 </script></body></html>"""
     }
 
-    internal fun createLoopbackServer(preferredPort: Int = PREFERRED_LOOPBACK_PORT): HttpServer {
-        val loopback = InetAddress.getLoopbackAddress()
-        if (preferredPort > 0) {
-            repeat(2) { attempt ->
-                try {
-                    return HttpServer.create(InetSocketAddress(loopback, preferredPort), 0)
-                } catch (_: java.net.BindException) {
-                    if (attempt == 0) Thread.sleep(100L)
+    internal suspend fun createLoopbackServer(preferredPort: Int = PREFERRED_LOOPBACK_PORT): HttpServer =
+        withContext(Dispatchers.IO) {
+            val loopback = InetAddress.getLoopbackAddress()
+            if (preferredPort > 0) {
+                repeat(2) { attempt ->
+                    try {
+                        return@withContext HttpServer.create(InetSocketAddress(loopback, preferredPort), 0)
+                    } catch (_: java.net.BindException) {
+                        if (attempt == 0) delay(100L)
+                    }
                 }
             }
+            HttpServer.create(InetSocketAddress(loopback, 0), 0)
         }
-        return HttpServer.create(InetSocketAddress(loopback, 0), 0)
-    }
 
     private fun escape(text: String): String =
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
+    internal const val MAX_MANIFEST_FILES = 20
+    internal const val MANIFEST_MAX_AGE_MS = 24L * 60 * 60 * 1000
     internal const val PREFERRED_LOOPBACK_PORT = 47291
     private const val MONITOR_POLL_MS = 500L
     private const val FIRST_LOAD_TIMEOUT_MS = 15_000L

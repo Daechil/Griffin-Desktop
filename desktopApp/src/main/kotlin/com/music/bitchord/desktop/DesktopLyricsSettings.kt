@@ -23,13 +23,22 @@ internal object DesktopLyricsSettings {
     const val PRONOUNCE_CLAUDE = "claude"
     const val PRONOUNCE_ROMAJI = "romaji"
 
-    private val persistence by lazy { DesktopPersistence() }
+    private val persistence get() = DesktopPersistence.shared
+    private var activeStore: DesktopPersistence = DesktopPersistence.shared
+    private var isWindowsProvider: () -> Boolean = { DesktopPlatform.isWindows }
+    private var protectFn: (ByteArray) -> ByteArray? = DesktopWindowsCrypto::protect
+    private var unprotectFn: (ByteArray) -> ByteArray? = DesktopWindowsCrypto::unprotect
 
     private val _claudeTranslation = MutableStateFlow(false)
     val claudeTranslation: StateFlow<Boolean> get() = _claudeTranslation
 
     private val _claudeApiKey = MutableStateFlow("")
     val claudeApiKey: StateFlow<String> get() = _claudeApiKey
+
+    private val _keyPersistError = MutableStateFlow<String?>(null)
+
+    /** Non-null when saving the Claude API key failed (for example, Windows DPAPI returned null). */
+    val keyPersistError: StateFlow<String?> get() = _keyPersistError
 
     private val _claudeModel = MutableStateFlow(LyricsTranslation.CLAUDE_HAIKU)
     val claudeModel: StateFlow<String> get() = _claudeModel
@@ -57,7 +66,18 @@ internal object DesktopLyricsSettings {
         get() = _claudeTranslation.value && LyricsTranslation.claudeKeyUsable && !LyricsTranslation.claudeOverBudget()
 
     /** Reads what was chosen and hands it to the shared lyric code. Once, at start. */
-    fun install(store: DesktopPersistence = persistence) {
+    fun install(
+        store: DesktopPersistence = persistence,
+        isWindows: Boolean = DesktopPlatform.isWindows,
+        protect: (ByteArray) -> ByteArray? = DesktopWindowsCrypto::protect,
+        unprotect: (ByteArray) -> ByteArray? = DesktopWindowsCrypto::unprotect,
+    ) {
+        activeStore = store
+        isWindowsProvider = { isWindows }
+        protectFn = protect
+        unprotectFn = unprotect
+        _keyPersistError.value = null
+
         _claudeApiKey.value = readKey(store)
         _claudeTranslation.value = store.boolean(KEY_CLAUDE, false)
         _claudeModel.value = store.string(KEY_MODEL, LyricsTranslation.CLAUDE_HAIKU)
@@ -87,76 +107,97 @@ internal object DesktopLyricsSettings {
 
     fun setClaudeTranslation(on: Boolean) {
         _claudeTranslation.value = on
-        persistence.saveBoolean(KEY_CLAUDE, on)
+        activeStore.saveBoolean(KEY_CLAUDE, on)
         LyricsTranslation.claudeEnabled = on
     }
 
-    /** Stores [value] as the key (blank clears it). Never logged. */
-    fun setClaudeApiKey(value: String) {
+    /**
+     * Stores [value] as the key (blank clears it). Never logged. Returns `false` and preserves
+     * any previously saved key if Windows DPAPI protection fails.
+     */
+    fun setClaudeApiKey(value: String): Boolean {
         val normalized = value.trim()
+        if (!writeKey(normalized)) {
+            return false
+        }
         _claudeApiKey.value = normalized
-        writeKey(normalized)
         LyricsTranslation.claudeApiKey = normalized
+        return true
     }
 
     fun setClaudeModel(value: String) {
         _claudeModel.value = value
-        persistence.saveString(KEY_MODEL, value)
+        activeStore.saveString(KEY_MODEL, value)
         LyricsTranslation.claudeModel = value
     }
 
     fun setAutoClaudeTranslation(on: Boolean) {
         _autoClaudeTranslation.value = on
-        persistence.saveBoolean(KEY_AUTO, on)
+        activeStore.saveBoolean(KEY_AUTO, on)
     }
 
     fun setPronunciationMode(value: String) {
         _pronunciationMode.value = value
-        persistence.saveString(KEY_PRONOUNCE, value)
+        activeStore.saveString(KEY_PRONOUNCE, value)
         LyricsTranslation.claudeReadingEnabled = value == PRONOUNCE_CLAUDE
     }
 
     fun setFuriganaHangul(on: Boolean) {
         _furiganaHangul.value = on
-        persistence.saveBoolean(KEY_FURIGANA_HANGUL, on)
+        activeStore.saveBoolean(KEY_FURIGANA_HANGUL, on)
     }
 
     fun setSongBackground(on: Boolean) {
         _songBackground.value = on
-        persistence.saveBoolean(KEY_SONG_BACKGROUND, on)
+        activeStore.saveBoolean(KEY_SONG_BACKGROUND, on)
         SongBackgrounds.enabled = on
     }
 
     fun setLyricsSubLineSize(value: Int) {
         val clamped = value.coerceIn(0, 2)
         _lyricsSubLineSize.value = clamped
-        persistence.saveInt(KEY_SUB_SIZE, clamped)
+        activeStore.saveInt(KEY_SUB_SIZE, clamped)
     }
 
     fun markLyricsHintSeen(key: String) {
         val seen = _lyricsHintsSeen.value + key
         if (seen == _lyricsHintsSeen.value) return
         _lyricsHintsSeen.value = seen
-        persistence.saveString(KEY_HINTS, seen.joinToString("\n"))
+        activeStore.saveString(KEY_HINTS, seen.joinToString("\n"))
     }
 
     private fun readKey(store: DesktopPersistence): String {
         val stored = store.string(KEY_API_KEY, "").takeIf(String::isNotBlank) ?: return ""
-        if (!DesktopPlatform.isWindows) return stored
-        return runCatching { Base64.getDecoder().decode(stored) }.getOrNull()
-            ?.let(DesktopWindowsCrypto::unprotect)
+        if (!isWindowsProvider()) return stored
+        val payload = stored.removePrefix(DesktopSecretStore.DPAPI_PREFIX)
+        return runCatching { Base64.getDecoder().decode(payload) }.getOrNull()
+            ?.let(unprotectFn)
             ?.toString(StandardCharsets.UTF_8)
             .orEmpty()
     }
 
-    private fun writeKey(key: String) {
-        val sealed = when {
-            key.isEmpty() -> ""
-            !DesktopPlatform.isWindows -> key
-            else -> DesktopWindowsCrypto.protect(key.toByteArray(StandardCharsets.UTF_8))
-                ?.let(Base64.getEncoder()::encodeToString).orEmpty()
+    private fun writeKey(key: String): Boolean {
+        if (key.isEmpty()) {
+            activeStore.removeString(KEY_API_KEY)
+            _keyPersistError.value = null
+            return true
         }
-        persistence.saveString(KEY_API_KEY, sealed)
+        if (!isWindowsProvider()) {
+            activeStore.saveString(KEY_API_KEY, key)
+            _keyPersistError.value = null
+            return true
+        }
+        val sealed = protectFn(key.toByteArray(StandardCharsets.UTF_8))
+            ?.let(Base64.getEncoder()::encodeToString)
+        if (sealed == null) {
+            val message = "lyrics: Windows DPAPI protect failed for Claude API key; existing key preserved"
+            DesktopTrackLog.log(message)
+            _keyPersistError.value = message
+            return false
+        }
+        activeStore.saveString(KEY_API_KEY, sealed)
+        _keyPersistError.value = null
+        return true
     }
 
     private fun keepDir(): java.io.File {

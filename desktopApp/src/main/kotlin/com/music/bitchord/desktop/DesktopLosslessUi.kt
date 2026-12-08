@@ -17,11 +17,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import com.music.bitchord.data.runCatchingCancellable
 import com.music.bitchord.data.sources.lossless.LosslessProvider
 import com.music.bitchord.data.sources.lossless.ZarzException
 import kotlinx.coroutines.CancellationException
@@ -339,6 +341,7 @@ internal fun DesktopLosslessHost(
     }
 
     val latestConfigs = rememberUpdatedConfigs(sourceConfigs)
+    val currentOnSwitchOff by rememberUpdatedState(onSwitchOff)
     LaunchedEffect(Unit) {
         LosslessProvider.all.forEach { provider ->
             launch {
@@ -346,7 +349,7 @@ internal fun DesktopLosslessHost(
                     val kind = DesktopLossless.kindOf(provider)
                     val config = latestConfigs.value.firstOrNull { it.kind == kind && it.enabled } ?: return@collect
                     if (DesktopLossless.autoVerify.value) return@collect
-                    onSwitchOff(config)
+                    currentOnSwitchOff(config)
                     DesktopPlayerHost.showMessage(
                         DesktopStrings.format(
                             "lossless_verify_expired_notice",
@@ -358,7 +361,7 @@ internal fun DesktopLosslessHost(
             }
         }
         while (true) {
-            LosslessProvider.all.forEach { runCatching { it.session.renewOrCheck() } }
+            LosslessProvider.all.forEach { runCatchingCancellable { it.session.renewOrCheck() } }
             delay(CHECK_EVERY_MS)
         }
     }
@@ -452,7 +455,7 @@ internal fun DesktopLosslessHost(
                         val cancelled = DesktopLosslessVerifier.dismiss(suppressAutoVerify = true)
                         if (!DesktopLossless.autoVerify.value) {
                             cancelled.filter { !DesktopLossless.verified(it) }.forEach { k ->
-                                latestConfigs.value.firstOrNull { it.kind == k && it.enabled }?.let(onSwitchOff)
+                                latestConfigs.value.firstOrNull { it.kind == k && it.enabled }?.let { currentOnSwitchOff(it) }
                             }
                         }
                     },

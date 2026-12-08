@@ -6,8 +6,10 @@ import java.net.URI
 /** The kinds of source this build knows how to talk to. */
 @Serializable
 internal enum class DesktopSourceKind(
-    val label: String,
-    val detail: String,
+    private val labelKey: String?,
+    private val labelFallback: String,
+    private val detailKey: String,
+    private val detailFallback: String,
     val labels: List<String>,
     val needsServer: Boolean,
     val supportsLossless: Boolean,
@@ -15,12 +17,11 @@ internal enum class DesktopSourceKind(
 ) {
     /** An addon server the user pointed at themselves. */
     ADDON(
-        label = DesktopStrings["d_addon", "Addon"],
-        detail = DesktopStrings[
-            "d_src_detail_addon",
-            "An addon server you host or were given a link to. Searched and streamed over " +
-                "plain HTTP — no code is downloaded or run.",
-        ],
+        labelKey = "d_addon",
+        labelFallback = "Addon",
+        detailKey = "d_src_detail_addon",
+        detailFallback = "An addon server you host or were given a link to. Searched and streamed over " +
+            "plain HTTP — no code is downloaded or run.",
         labels = listOf("FLAC", "Lossless", "Hi-Res"),
         needsServer = true,
         supportsLossless = true,
@@ -29,8 +30,10 @@ internal enum class DesktopSourceKind(
 
     /** A module index the user pointed at themselves. */
     CUSTOM_MODULE(
-        label = DesktopStrings["d_custom_module", "Custom module"],
-        detail = DesktopStrings["d_src_detail_custom_module", "Your own compatible module index. Tried before the built-in one."],
+        labelKey = "d_custom_module",
+        labelFallback = "Custom module",
+        detailKey = "d_src_detail_custom_module",
+        detailFallback = "Your own compatible module index. Tried before the built-in one.",
         labels = listOf("FLAC", "Lossless", "Hi-Res", "Plugins"),
         needsServer = true,
         supportsLossless = true,
@@ -39,8 +42,10 @@ internal enum class DesktopSourceKind(
 
     /** A module index seeded from a build-time URL. */
     MODULE(
-        label = DesktopStrings["d_module_source", "Module source"],
-        detail = DesktopStrings["d_src_detail_module", "JavaScript modules for FLAC, lossless, Hi-Res and more."],
+        labelKey = "d_module_source",
+        labelFallback = "Module source",
+        detailKey = "d_src_detail_module",
+        detailFallback = "JavaScript modules for FLAC, lossless, Hi-Res and more.",
         labels = listOf("FLAC", "Lossless", "Hi-Res", "Plugins"),
         needsServer = true,
         supportsLossless = true,
@@ -48,47 +53,70 @@ internal enum class DesktopSourceKind(
     ),
     /** KO: built-in Tidal through the SpotiFLAC extensions' broker, as on the phone; see [DesktopLossless]. */
     TIDAL(
-        label = "Tidal",
-        detail = DesktopStrings["d_src_detail_tidal", "Lossless FLAC from Tidal"],
+        labelKey = null,
+        labelFallback = "Tidal",
+        detailKey = "d_src_detail_tidal",
+        detailFallback = "Lossless FLAC from Tidal",
         labels = listOf("FLAC", "Lossless"),
         needsServer = false,
         supportsLossless = true,
         rank = 1,
     ),
     QOBUZ(
-        label = "Qobuz",
-        detail = DesktopStrings["d_src_detail_qobuz", "Lossless and Hi-Res FLAC from Qobuz"],
+        labelKey = null,
+        labelFallback = "Qobuz",
+        detailKey = "d_src_detail_qobuz",
+        detailFallback = "Lossless and Hi-Res FLAC from Qobuz",
         labels = listOf("FLAC", "Lossless", "Hi-Res"),
         needsServer = false,
         supportsLossless = true,
         rank = 1,
     ),
     YOUTUBE(
-        label = "YouTube Music",
-        detail = DesktopStrings["d_src_detail_youtube", "Lossy · Full catalogue · Radio"],
+        labelKey = null,
+        labelFallback = "YouTube Music",
+        detailKey = "d_src_detail_youtube",
+        detailFallback = "Lossy · Full catalogue · Radio",
         labels = listOf("Lossy", "Full catalogue", "Radio"),
         needsServer = false,
         supportsLossless = false,
         rank = 2,
     ),
+    ;
+
+    val label: String
+        get() = labelKey?.let { DesktopStrings[it, labelFallback] } ?: labelFallback
+
+    val detail: String
+        get() = DesktopStrings[detailKey, detailFallback]
 }
 
 /** The stream ceiling in force, as the rungs the settings sheet offers. */
 internal enum class DesktopAudioQuality(
     /** Ceiling for the YouTube ladder. */
     val maxKbps: Int,
-    val label: String,
-    val detail: String,
+    private val labelKey: String,
+    private val labelFallback: String,
+    private val detailKey: String,
+    private val detailFallback: String,
 ) {
-    LOW(64, DesktopStrings["low", "Low"], DesktopStrings["d_quality_low_detail", "~64 kbps · smallest download"]),
-    MEDIUM(Int.MAX_VALUE, DesktopStrings["medium", "Medium"], DesktopStrings["d_quality_medium_detail", "Best available · ~171 kbps Opus"]),
-    HIGH(Int.MAX_VALUE, DesktopStrings["high", "High"], DesktopStrings["d_quality_high_detail", "Best lossy audio · YouTube up to 256kbps"]),
+    LOW(64, "low", "Low", "d_quality_low_detail", "~64 kbps · smallest download"),
+    MEDIUM(Int.MAX_VALUE, "medium", "Medium", "d_quality_medium_detail", "Best available · ~171 kbps Opus"),
+    HIGH(Int.MAX_VALUE, "high", "High", "d_quality_high_detail", "Best lossy audio · YouTube up to 256kbps"),
     LOSSLESS(
         Int.MAX_VALUE,
-        DesktopStrings["lossless", "Lossless"],
-        DesktopStrings["d_quality_lossless_detail", "Tidal, Qobuz & your addons, bit-exact where available"],
+        "lossless",
+        "Lossless",
+        "d_quality_lossless_detail",
+        "Tidal, Qobuz & your addons, bit-exact where available",
     ),
     ;
+
+    val label: String
+        get() = DesktopStrings[labelKey, labelFallback]
+
+    val detail: String
+        get() = DesktopStrings[detailKey, detailFallback]
 
     /** Whether a stream started under this ceiling may be served by [kind]. */
     fun permits(kind: DesktopSourceKind): Boolean = when (this) {
@@ -103,9 +131,10 @@ internal enum class DesktopAudioQuality(
         /** The stored rung, migrating what older builds wrote. */
         fun stored(raw: String?, hasFourRungs: Boolean): DesktopAudioQuality {
             val value = raw?.trim()?.uppercase()?.takeIf { it.isNotBlank() } ?: return LOSSLESS
-            val parsed = entries.firstOrNull { it.name == value }
-                ?: if (value == "STANDARD") MEDIUM else null
-                ?: return LOSSLESS
+            val parsed = when (value) {
+                "STANDARD" -> MEDIUM
+                else -> entries.firstOrNull { it.name == value } ?: return LOSSLESS
+            }
             return if (!hasFourRungs && parsed == HIGH) LOSSLESS else parsed
         }
     }

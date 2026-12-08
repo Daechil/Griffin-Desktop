@@ -122,24 +122,29 @@ internal object DesktopDiscordRpc {
     private val _enabled = MutableStateFlow(DesktopPersistence().boolean(KEY_ENABLED, false))
     val enabled: StateFlow<Boolean> = _enabled
 
-    private val _token = MutableStateFlow(DesktopPersistence().string(KEY_TOKEN, ""))
+    private val _token = MutableStateFlow(DesktopPersistence().readSecret(KEY_TOKEN).orEmpty())
     val token: StateFlow<String> = _token
 
     /** Checks a token by asking Discord who it belongs to, then keeps it. */
     suspend fun signIn(candidate: String): Result<UserInfo> =
         KizzyRPC.getUserInfo(candidate, USER_AGENT, superProperties())
-            .onSuccess { user ->
-                DesktopPersistence().saveString(KEY_TOKEN, candidate)
-                DesktopPersistence().saveString(KEY_USERNAME, user.name)
+            .mapCatching { user ->
+                val persistence = DesktopPersistence()
+                if (!persistence.saveSecret(KEY_TOKEN, candidate)) {
+                    throw IllegalStateException("Could not protect Discord token with Windows DPAPI")
+                }
+                persistence.saveString(KEY_USERNAME, user.name)
                 _token.value = candidate
                 _username.value = user.name
                 setEnabled(true)
+                user
             }
 
     fun signOut() {
         setEnabled(false)
-        DesktopPersistence().saveString(KEY_TOKEN, "")
-        DesktopPersistence().saveString(KEY_USERNAME, "")
+        val persistence = DesktopPersistence()
+        persistence.saveSecret(KEY_TOKEN, "")
+        persistence.saveString(KEY_USERNAME, "")
         _token.value = ""
         _username.value = ""
     }

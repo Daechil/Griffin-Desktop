@@ -110,20 +110,30 @@ internal actual fun DrawScope.clipShiftedDown(
         return
     }
     val canvas = drawContext.canvas.nativeCanvas
-    val paint = Paint().apply {
-        imageFilter = ImageFilter.makeMatrixTransform(
-            Matrix33.makeTranslate(0f, fraction),
-            subPixelSampling,
-            null,
-        )
+    val filter = ImageFilter.makeMatrixTransform(
+        Matrix33.makeTranslate(0f, fraction),
+        subPixelSampling,
+        null,
+    )
+    val paint = try {
+        Paint().apply { imageFilter = filter }
+    } catch (t: Throwable) {
+        filter.close()
+        throw t
     }
-    // Room for the pixel the fraction reaches into below the clip.
-    canvas.saveLayer(SkRect.makeLTRB(left, top - 1f, right, bottom + 1f), paint)
-    // Clipped where it will be *before* the layer moves it, so it lands
-    // exactly on the rectangle asked for.
-    clipRect(left = left, top = top - fraction, right = right, bottom = bottom - fraction) {
-        translate(top = whole) { block() }
+    var saved = false
+    try {
+        // Room for the pixel the fraction reaches into below the clip.
+        canvas.saveLayer(SkRect.makeLTRB(left, top - 1f, right, bottom + 1f), paint)
+        saved = true
+        // Clipped where it will be *before* the layer moves it, so it lands
+        // exactly on the rectangle asked for.
+        clipRect(left = left, top = top - fraction, right = right, bottom = bottom - fraction) {
+            translate(top = whole) { block() }
+        }
+    } finally {
+        if (saved) canvas.restore()
+        paint.close()
+        filter.close()
     }
-    canvas.restore()
-    paint.close()
 }

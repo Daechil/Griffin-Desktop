@@ -341,10 +341,11 @@ internal object DesktopSpotifyToken {
     @Volatile private var session: Pair<String, String>? = null
 
     /** The listener's `sp_dc` cookie. Nothing here works without it. */
-    fun cookie(): String = DesktopPersistence().string(KEY_SPDC).trim()
+    fun cookie(): String = DesktopPersistence().readSecret(KEY_SPDC).orEmpty().trim()
 
     fun setCookie(value: String) {
-        DesktopPersistence().saveString(KEY_SPDC, value.trim())
+        val trimmed = value.trim()
+        if (!DesktopPersistence().saveSecret(KEY_SPDC, trimmed)) return
         cachedAccessToken = null
         accessTokenExpiresAtMs = 0L
         retryAfterMs = 0L
@@ -358,14 +359,15 @@ internal object DesktopSpotifyToken {
         if (now < retryAfterMs) return null
 
         val secret = TOTP_SECRETS.maxByOrNull { it.key }
-        val code = secret?.let { totp(it.value, now / 1000) }
         val query = buildList {
             add("reason" to "init")
             add("productType" to "web-player")
-            if (code != null && secret != null) {
-                add("totp" to code)
-                add("totpServer" to code)
-                add("totpVer" to secret.key.toString())
+            if (secret != null) {
+                totp(secret.value, now / 1000)?.let { code ->
+                    add("totp" to code)
+                    add("totpServer" to code)
+                    add("totpVer" to secret.key.toString())
+                }
             }
         }.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, StandardCharsets.UTF_8)}" }
 

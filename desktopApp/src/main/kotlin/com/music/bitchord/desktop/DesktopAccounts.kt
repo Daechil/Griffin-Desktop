@@ -3,7 +3,6 @@ package com.music.bitchord.desktop
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.model.AccountChannel
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -46,11 +45,11 @@ internal object DesktopAccounts {
     private const val KEY_ACTIVE_ACCOUNT = "active_google_account_v1"
     private const val KEY_ACTIVE_PROFILE = "active_google_profile_v1"
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val persistence get() = DesktopPersistence()
+    private val json get() = DesktopPersistence.sharedJson
+    private val persistence get() = DesktopPersistence.shared
 
     fun accounts(): List<DesktopGoogleAccount> {
-        val raw = DesktopPreferenceChunks.read(persistence.preferences, KEY_ACCOUNTS) ?: return emptyList()
+        val raw = persistence.string(KEY_ACCOUNTS).takeIf { it.isNotEmpty() } ?: return emptyList()
         return runCatching { json.decodeFromString<List<DesktopGoogleAccount>>(raw) }.getOrDefault(emptyList())
     }
 
@@ -288,7 +287,7 @@ internal object DesktopAccounts {
 
     fun remove(accountId: String) {
         DesktopSecretStore.remove(attributesFor(accountId))
-        persistence.saveString(cookieFallbackKey(accountId), "")
+        persistence.saveSecret(cookieFallbackKey(accountId), "")
         val remaining = accounts().filterNot { it.accountId == accountId }
         write(remaining)
         val next = remaining.firstOrNull()
@@ -298,7 +297,10 @@ internal object DesktopAccounts {
     }
 
     private fun write(value: List<DesktopGoogleAccount>) {
-        DesktopPreferenceChunks.write(persistence.preferences, KEY_ACCOUNTS, json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DesktopGoogleAccount.serializer()), value))
+        persistence.saveString(
+            KEY_ACCOUNTS,
+            json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DesktopGoogleAccount.serializer()), value),
+        )
     }
 
     // ---- Where the credential itself lives ---------------------------------
@@ -306,7 +308,7 @@ internal object DesktopAccounts {
     private fun attributesFor(accountId: String) =
         mapOf("application" to "bitchord", "account" to accountId)
 
-    /** The keyring first, and a preference only when there is no keyring. */
+    /** The keyring first; on Windows seals via DPAPI before saving in preferences. */
     private fun writeCookie(accountId: String, cookie: String) {
         val stored = DesktopSecretStore.store(
             label = DesktopStrings["d_bitchord_youtube_music_session", "BitChord — YouTube Music session"],
@@ -314,16 +316,20 @@ internal object DesktopAccounts {
             secret = cookie.toByteArray(Charsets.UTF_8),
         )
         if (stored) {
-            persistence.saveString(cookieFallbackKey(accountId), "")
+            persistence.saveSecret(cookieFallbackKey(accountId), "")
         } else {
-            DesktopTrackLog.log("no keyring available; keeping the session in preferences instead")
-            DesktopPreferenceChunks.write(persistence.preferences, cookieFallbackKey(accountId), cookie)
+            if (!DesktopPlatform.isWindows) {
+                DesktopTrackLog.log("no keyring available; keeping the session in preferences instead")
+            }
+            if (!persistence.saveSecret(cookieFallbackKey(accountId), cookie)) {
+                DesktopTrackLog.log("could not protect session cookie; keeping previously stored credential")
+            }
         }
     }
 
     fun cookieOf(accountId: String): String? =
         DesktopSecretStore.lookup(attributesFor(accountId))?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
-            ?: DesktopPreferenceChunks.read(persistence.preferences, cookieFallbackKey(accountId))
+            ?: persistence.readSecret(cookieFallbackKey(accountId))
                 ?.takeIf { it.isNotBlank() }
 
     private fun cookieFallbackKey(accountId: String) = "google_cookie_$accountId"

@@ -245,7 +245,7 @@ class DesktopLosslessTest {
     }
 
     @Test
-    fun `createLoopbackServer uses preferred port when free and falls back when busy`() {
+    fun `createLoopbackServer uses preferred port when free and falls back when busy`() = runBlocking {
         val freePort = ServerSocket(0).use { it.localPort }
         val first = DesktopLossless.createLoopbackServer(freePort)
         var second: com.sun.net.httpserver.HttpServer? = null
@@ -257,6 +257,44 @@ class DesktopLosslessTest {
         } finally {
             second?.stop(0)
             first.stop(0)
+        }
+    }
+
+    @Test
+    fun `manifestFile maintains bounded LRU cache and cleanupStaleManifests drops aged files`() {
+        val dir = java.nio.file.Files.createTempDirectory("griffin-manifest-lru").toFile()
+        try {
+            // Write 25 manifests with limit 20 -> only 20 most recent should remain.
+            repeat(25) { index ->
+                val path = DesktopLossless.manifestFile("tidal-$index.mpd", "<MPD>$index</MPD>", dir = dir, maxEntries = 20)
+                assertNotNull(path)
+            }
+            val remaining = dir.listFiles()?.filter { it.name.endsWith(".mpd") }.orEmpty().map { it.name }.toSet()
+            assertEquals(20, remaining.size)
+            assertFalse("tidal-0.mpd" in remaining)
+            assertFalse("tidal-4.mpd" in remaining)
+            assertTrue("tidal-5.mpd" in remaining)
+            assertTrue("tidal-24.mpd" in remaining)
+
+            // Re-writing tidal-5 bumps it to most recent, so adding tidal-25 evicts tidal-6 instead.
+            assertNotNull(DesktopLossless.manifestFile("tidal-5.mpd", "<MPD>5-refreshed</MPD>", dir = dir, maxEntries = 20))
+            assertNotNull(DesktopLossless.manifestFile("tidal-25.mpd", "<MPD>25</MPD>", dir = dir, maxEntries = 20))
+            val afterTouch = dir.listFiles()?.filter { it.name.endsWith(".mpd") }.orEmpty().map { it.name }.toSet()
+            assertEquals(20, afterTouch.size)
+            assertTrue("tidal-5.mpd" in afterTouch)
+            assertFalse("tidal-6.mpd" in afterTouch)
+            assertTrue("tidal-25.mpd" in afterTouch)
+
+            // Startup stale cleanup removes manifests older than maxAgeMs while keeping fresh ones.
+            val staleFile = java.io.File(dir, "tidal-stale.mpd").apply {
+                writeText("<MPD>old</MPD>")
+                setLastModified(1_000L)
+            }
+            val nowMs = 1_000L + DesktopLossless.MANIFEST_MAX_AGE_MS + 60_000L
+            DesktopLossless.cleanupStaleManifests(dir = dir, maxAgeMs = DesktopLossless.MANIFEST_MAX_AGE_MS, maxEntries = 20, nowMs = nowMs)
+            assertFalse(staleFile.exists(), "aged manifest should be deleted on startup cleanup")
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

@@ -19,8 +19,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.music.bitchord.data.canvas.CanvasArtwork
@@ -33,8 +33,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
-import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import kotlin.math.roundToInt
 
@@ -52,6 +52,7 @@ import kotlin.math.roundToInt
 internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
     val canvas = spec.canvas
     var frame by remember(canvas) { mutableStateOf<ImageBitmap?>(null) }
+    val bufferRef = remember(canvas) { CanvasFrameBufferRef() }
     val rendered = frame != null
     val running by rememberUpdatedState(spec.isPlaying && !spec.pausedForTransition)
     val reportAspect by rememberUpdatedState(spec.onAspectRatioChanged)
@@ -64,68 +65,98 @@ internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
         // Round and round for as long as the clip is mounted: a canvas is a few
         // seconds long, and the decoder cannot be relied on to rewind an HLS
         // manifest itself, so each pass reopens it.
-        while (isActive) {
-            val decoder = DesktopCanvasDecoder()
-            val opened = withContext(Dispatchers.IO) {
-                var last: Result<Unit> = Result.failure(IllegalStateException("the clip could not be fetched"))
-                for (candidate in listOfNotNull(canvas.url, canvas.fallbackUrl)) {
-                    val source = if (isManifest(candidate)) {
-                        candidate
-                    } else {
-                        DesktopCanvasCache.fileFor(candidate)?.toAbsolutePath()?.toString() ?: continue
+        var buffers: CanvasFrameBuffers? = null
+        var pixels = ByteArray(0)
+        try {
+            while (isActive) {
+                val decoder = DesktopCanvasDecoder()
+                val opened = withContext(Dispatchers.IO) {
+                    var last: Result<Unit> = Result.failure(IllegalStateException("the clip could not be fetched"))
+                    for (candidate in listOfNotNull(canvas.url, canvas.fallbackUrl)) {
+                        val source = if (isManifest(candidate)) {
+                            candidate
+                        } else {
+                            DesktopCanvasCache.fileFor(candidate)?.toAbsolutePath()?.toString() ?: continue
+                        }
+                        last = decoder.open(source)
+                        if (last.isSuccess) break
                     }
-                    last = decoder.open(source)
-                    if (last.isSuccess) break
+                    last
                 }
-                last
-            }
-            if (opened.isFailure) {
-                DesktopTrackLog.log("canvas: ${opened.exceptionOrNull()?.message}")
-                withContext(Dispatchers.IO) { decoder.close() }
-                return@LaunchedEffect
-            }
-            reportAspect(decoder.width.toFloat() / decoder.height.coerceAtLeast(1))
-            var shown = 0
-            try {
-                val pixels = ByteArray(decoder.width * decoder.height * 4)
-                val info = ImageInfo.makeN32(decoder.width, decoder.height, ColorAlphaType.OPAQUE)
-                while (isActive) {
-                    // Paused with the track, or for the length of the sleeve's
-                    // collapse: the last frame stays up, nothing is decoded.
-                    snapshotFlow { running }.first { it }
-                    val started = System.currentTimeMillis()
-                    val decoded = withContext(Dispatchers.IO) { decoder.nextFrame(pixels) }
-                    if (!decoded) break
-                    shown++
-                    // Handed to Skia rather than copied, so the next frame
-                    // cannot be decoded into the same array.
-                    frame = Image.makeRaster(info, pixels.copyOf(), decoder.width * 4).toComposeImageBitmap()
-                    val spent = System.currentTimeMillis() - started
-                    delay((decoder.frameIntervalMillis - spent).coerceAtLeast(0L))
+                if (opened.isFailure) {
+                    DesktopTrackLog.log("canvas: ${opened.exceptionOrNull()?.message}")
+                    withContext(NonCancellable + Dispatchers.IO) { decoder.close() }
+                    return@LaunchedEffect
                 }
-            } finally {
-                withContext(NonCancellable + Dispatchers.IO) { decoder.close() }
+                val width = decoder.width
+                val height = decoder.height
+                if (width <= 0 || height <= 0) {
+                    withContext(NonCancellable + Dispatchers.IO) { decoder.close() }
+                    return@LaunchedEffect
+                }
+                reportAspect(width.toFloat() / height)
+                val currentBuffers = buffers
+                val activeBuffers = if (currentBuffers != null &&
+                    currentBuffers.width == width &&
+                    currentBuffers.height == height
+                ) {
+                    currentBuffers
+                } else {
+                    frame = null
+                    bufferRef.current = null
+                    currentBuffers?.close()
+                    pixels = ByteArray(width * height * 4)
+                    CanvasFrameBuffers(width, height).also {
+                        buffers = it
+                        bufferRef.current = it
+                    }
+                }
+                var shown = 0
+                try {
+                    while (isActive) {
+                        // Paused with the track, or for the length of the sleeve's
+                        // collapse: the last frame stays up, nothing is decoded.
+                        snapshotFlow { running }.first { it }
+                        val started = System.currentTimeMillis()
+                        val nextSlot = activeBuffers.nextSlot()
+                        val uploaded = withContext(Dispatchers.IO) {
+                            decoder.nextFrame(pixels) && activeBuffers.upload(nextSlot, pixels)
+                        }
+                        if (!uploaded) break
+                        shown++
+                        frame = activeBuffers.commit(nextSlot)
+                        val spent = System.currentTimeMillis() - started
+                        delay((decoder.frameIntervalMillis - spent).coerceAtLeast(0L))
+                    }
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { decoder.close() }
+                }
+                // A pass that drew nothing would spin: reopening cannot fix a clip
+                // with no frames in it.
+                if (shown == 0) {
+                    DesktopTrackLog.log("canvas: the clip decoded no frames; not looping it")
+                    return@LaunchedEffect
+                }
             }
-            // A pass that drew nothing would spin: reopening cannot fix a clip
-            // with no frames in it.
-            if (shown == 0) {
-                DesktopTrackLog.log("canvas: the clip decoded no frames; not looping it")
-                return@LaunchedEffect
-            }
+        } finally {
+            frame = null
+            bufferRef.current = null
+            buffers?.close()
         }
     }
 
     LaunchedEffect(rendered) { reportRendered(rendered) }
 
     // One frame once there is one, and then — for a caller re-tinting off the
-    // clip — another every so often.
+    // clip — another every so often. Snapshot into an independent bitmap so the
+    // backdrop's background readback never touches the recycled display buffers.
     LaunchedEffect(rendered, spec.refreshFrameEveryMs) {
         if (!rendered) return@LaunchedEffect
-        frame?.let(reportFrame)
+        bufferRef.current?.snapshotActive()?.let(reportFrame)
         val interval = spec.refreshFrameEveryMs ?: return@LaunchedEffect
         while (isActive) {
             delay(interval)
-            frame?.let(reportFrame)
+            bufferRef.current?.snapshotActive()?.let(reportFrame)
         }
     }
 
@@ -146,6 +177,27 @@ internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
 
     val bottomFade = spec.bottomFade
     val bottomFadeEndPx = spec.bottomFadeEndPx
+    val bottomFadeBrushForHeight = remember(bottomFade, bottomFadeEndPx) {
+        var cachedHeight = Float.NaN
+        var cachedBrush: Brush? = null
+        { height: Float ->
+            val existing = cachedBrush
+            if (existing != null && cachedHeight == height) {
+                existing
+            } else {
+                val endY = bottomFadeEndPx?.coerceIn(0f, height) ?: height
+                Brush.verticalGradient(
+                    0f to Color.Black,
+                    1f to Color.Transparent,
+                    startY = endY * (1f - bottomFade.coerceAtMost(1f)),
+                    endY = endY,
+                ).also {
+                    cachedHeight = height
+                    cachedBrush = it
+                }
+            }
+        }
+    }
     Canvas(
         modifier = modifier.graphicsLayer {
             this.alpha = alpha * presentationAlpha()
@@ -173,18 +225,71 @@ internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
             dstSize = IntSize(drawWidth.roundToInt(), drawHeight.roundToInt()),
         )
         if (bottomFade > 0.001f) {
-            val endY = bottomFadeEndPx?.coerceIn(0f, size.height) ?: size.height
             drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Black,
-                    1f to Color.Transparent,
-                    startY = endY * (1f - bottomFade.coerceAtMost(1f)),
-                    endY = endY,
-                ),
+                brush = bottomFadeBrushForHeight(size.height),
                 topLeft = Offset.Zero,
                 size = size,
                 blendMode = BlendMode.DstIn,
             )
+        }
+    }
+}
+
+private class CanvasFrameBufferRef {
+    var current: CanvasFrameBuffers? = null
+}
+
+/**
+ * Reusable double-buffered Skia [Bitmap] pair for Canvas video playback.
+ *
+ * The decoder uploads into the inactive slot on [Dispatchers.IO] without copying the JVM pixel
+ * array, then swaps the active [ImageBitmap] reference on the UI thread so Compose redraws without
+ * allocating a new native `SkImage`/`SkBitmap` each frame.
+ */
+private class CanvasFrameBuffers(
+    val width: Int,
+    val height: Int,
+) {
+    private val info = ImageInfo.makeN32(width, height, ColorAlphaType.OPAQUE)
+    private val rowBytes = width * 4
+    private val bitmaps = Array(2) { Bitmap().apply { allocPixels(info) } }
+    private val images = Array(2) { bitmaps[it].asComposeImageBitmap() }
+    private var activeSlot = -1
+
+    fun nextSlot(): Int = if (activeSlot == 0) 1 else 0
+
+    fun upload(slot: Int, pixels: ByteArray): Boolean {
+        val target = bitmaps[slot]
+        if (target.isClosed) return false
+        if (!target.installPixels(info, pixels, rowBytes)) return false
+        target.notifyPixelsChanged()
+        return true
+    }
+
+    fun commit(slot: Int): ImageBitmap {
+        activeSlot = slot
+        return images[slot]
+    }
+
+    fun snapshotActive(): ImageBitmap? {
+        val slot = activeSlot
+        if (slot < 0) return null
+        val source = bitmaps[slot]
+        if (source.isClosed || source.isEmpty) return null
+        val bytes = source.readPixels(info, rowBytes, 0, 0) ?: return null
+        val copy = Bitmap()
+        if (!copy.allocPixels(info) || !copy.installPixels(info, bytes, rowBytes)) {
+            copy.close()
+            return null
+        }
+        copy.setImmutable()
+        return copy.asComposeImageBitmap()
+    }
+
+    fun close() {
+        activeSlot = -1
+        for (bitmap in bitmaps) {
+            if (!bitmap.isClosed) bitmap.close()
         }
     }
 }
