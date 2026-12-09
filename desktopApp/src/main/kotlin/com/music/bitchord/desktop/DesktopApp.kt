@@ -7603,6 +7603,14 @@ private fun DesktopSettingsScreen(
                             kind = DesktopSourceKind.ADDON,
                         )
                     }
+                    if (sourceConfigs.any { DesktopLossless.isLossless(it.kind) || it.isUserAdded }) {
+                        SettingsFooter(
+                            DesktopStrings[
+                                "d_lossless_switch_notice",
+                                "When lossless (FLAC) sources are on, playback starts right away in Opus and switches to FLAC once ready. You may hear a brief cut at the moment it switches.",
+                            ],
+                        )
+                    }
                 }
             }
             if (section == DesktopSettingsSection.ACCOUNT) item(key = section.name) {

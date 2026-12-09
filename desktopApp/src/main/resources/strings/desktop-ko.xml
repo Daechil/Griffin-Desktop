@@ -394,6 +394,7 @@
     <string name="d_lossless_renew_failed_toast">%1$s 세션 연장에 실패했어요. 다시 인증해 주세요.</string>
     <string name="d_lossless_verify_all">Tidal · Qobuz 한 번에 인증</string>
     <string name="d_lossless_verify_all_sub">두 무손실 소스를 켜고 순서대로 인증해요</string>
+    <string name="d_lossless_switch_notice">무손실(FLAC) 소스를 켜면 노래를 바로 시작하기 위해 먼저 일반 음원(Opus)으로 재생한 뒤, FLAC 음원이 준비되면 자동으로 바꿔요. 교체되는 순간에 소리가 잠깐 끊기듯이 들릴 수 있어요.</string>
     <string name="d_player_back">돌아가기</string>
     <string name="d_close_player_shortcut">플레이어 닫기 (Esc)</string>
     <string name="d_fullscreen_shortcut">전체화면 (F11)</string>
