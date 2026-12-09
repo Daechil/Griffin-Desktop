@@ -23,6 +23,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** A Spotify playlist's page id in the detail stack: this plus the playlist id (or [SpotifyLibrary.LIKED_ID]). */
 const val SPOTIFY_PAGE_PREFIX = "spotify:playlist:"
@@ -91,7 +92,7 @@ object SpotifyLibrary {
     }
     private val coverCache = ConcurrentHashMap<String, Cached<String>>()
     /** Bumped by [clearCache], so a fetch that started before it (another account's) is not stored after it. */
-    @Volatile private var generation = 0
+    private val generation = AtomicInteger(0)
 
     // Test seams; production uses the network and the wall clock.
     internal var clock: () -> Long = System::currentTimeMillis
@@ -104,7 +105,7 @@ object SpotifyLibrary {
 
     /** Drops every cached playlist list, track list and cover — on sign-out or an account change. */
     fun clearCache() {
-        generation++
+        generation.incrementAndGet()
         playlistsCache = null
         synchronized(tracksCache) { tracksCache.clear() }
         coverCache.clear()
@@ -113,9 +114,9 @@ object SpotifyLibrary {
     /** Every playlist in the library, however many pages it takes; cached for [CACHE_TTL_MS]. */
     suspend fun playlists(forceRefresh: Boolean = false): List<SpotifyPlaylist> {
         if (!forceRefresh) playlistsCache?.fresh()?.let { return it }
-        val gen = generation
+        val gen = generation.get()
         val result = playlistsSource()
-        if (result.isNotEmpty() && gen == generation) playlistsCache = Cached(result, clock())
+        if (result.isNotEmpty() && gen == generation.get()) playlistsCache = Cached(result, clock())
         return result
     }
 
@@ -135,9 +136,9 @@ object SpotifyLibrary {
                 return cached
             }
         }
-        val gen = generation
+        val gen = generation.get()
         val result = tracksSource(playlistId, onPage)
-        if (result.isNotEmpty() && gen == generation) {
+        if (result.isNotEmpty() && gen == generation.get()) {
             synchronized(tracksCache) { tracksCache[playlistId] = Cached(result, clock()) }
         }
         return result
@@ -150,9 +151,9 @@ object SpotifyLibrary {
      */
     suspend fun cover(playlistId: String, forceRefresh: Boolean = false): String? {
         if (!forceRefresh) coverCache[playlistId]?.fresh()?.let { return it }
-        val gen = generation
+        val gen = generation.get()
         val result = coverSource(playlistId)
-        if (result != null && gen == generation) coverCache[playlistId] = Cached(result, clock())
+        if (result != null && gen == generation.get()) coverCache[playlistId] = Cached(result, clock())
         return result
     }
 
