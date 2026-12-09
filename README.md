@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > 안드로이드 앱 [**Griffin**](https://github.com/Daechil/Griffin)의 Windows 데스크톱판이에요. [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1**을 바탕으로 만든 **비공식 한국어 포크**예요.
 > 원작자와는 관련이 없고, YouTube·Google·Anthropic·Tidal·Qobuz와도 관련이 없어요.
-> 현재 **2.0 정식 릴리스**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases/latest)에 올라와 있어요.
+> 현재 **2.1 정식 릴리스(v2.1.1)**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases/latest)에 올라와 있어요.
 
 ---
 
@@ -29,11 +29,12 @@
 
 | | |
 |---|---|
-| **플레이어 & Windows 창** | 넓은 창에 맞춘 플레이어·2열 설정·Pretendard 글꼴, Windows 기본 창 프레임(Mica/Acrylic), SMTC 미디어 제어와 WASAPI 오디오 브리지를 지원해요. |
+| **플레이어 & Windows 창** | 넓은 창에 맞춘 플레이어·2열 설정·Pretendard 글꼴, 통일된 다크 UI와 데스크톱 호버·클릭 피드백, Windows 기본 창 프레임(Mica/Acrylic), SMTC 미디어 제어와 WASAPI 오디오 브리지를 지원해요. |
+| **다크 시스템 트레이 팝업** | 시스템 트레이 아이콘을 우클릭하면 Griffin 다크 테마의 플로팅 팝업이 열려 현재 곡의 앨범 커버와 이전·재생/일시중지·다음 버튼을 바로 조작할 수 있어요. |
 | **브라우저 로그인** | 내장 창 대신 PC에 설치된 Chrome·Edge·Brave·Vivaldi로 YouTube Music에 로그인하고(패스키/Windows Hello 가능), 클립보드(cURL·fetch·Cookie) 붙여넣기로도 바로 로그인할 수 있어요. |
 | **Claude 가사 번역 & 해석** | Claude(내 API 키) 또는 Google 번역으로 번역해요. 번역 버튼을 길게 누르면 다시 번역하고, 곡 해설도 볼 수 있어요. |
 | **발음 & 후리가나** | 무료 한글 발음, Claude 발음, 로마자 중에서 골라요. 일본어 곡은 `ふ` 버튼으로 후리가나(히라가나·한글)를 달아요. |
-| **무손실 재생** | Tidal·Qobuz FLAC 재생을 지원해요. 기본 브라우저에서 Cloudflare 확인을 마친 뒤 인증 정보는 Windows DPAPI로 안전하게 암호화해 저장해요. |
+| **무손실 재생** | Tidal·Qobuz FLAC 재생을 지원해요. 빠른 시작을 위해 먼저 일반 음원(Opus)으로 재생한 뒤 FLAC으로 자동 교체되며(전환 순간 잠깐 끊기듯이 들릴 수 있어요), 기본 브라우저에서 Cloudflare 확인을 마친 뒤 인증 정보는 Windows DPAPI로 안전하게 암호화해 저장해요. |
 | **함께 듣기** | 휴대폰 Griffin과 같은 서울 서버(`griffin-music.party`)에서 실시간으로 같이 들을 수 있어요. |
 | **자동 업데이트** | 새 버전이 나오면 백그라운드에서 `.msi` 설치 파일을 받아 **SHA-256 검증** 후 자동으로 설치·재실행해요. **베타 버전 받기** 채널도 설정에서 바로 켜고 끌 수 있어요. |
 
