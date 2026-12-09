@@ -118,11 +118,20 @@ internal object DesktopListenTogether {
         isLenient = true
     }
 
-    /** Where the party server lives, injected at build time like the other endpoints. */
-    private val DEFAULT_SERVER: String by lazy {
-        normalizeServerUrl(System.getProperty("bitchord.listentogether.server").orEmpty())
+    private val ABSOLUTE_URL = Regex("""(?:https?|wss?)://[^\s,;)\]}'"]+""", RegexOption.IGNORE_CASE)
+    // Must be initialized before DEFAULT_SERVER / effectiveIdleServerBase runs in <clinit>.
+    private val VALID_HOST_LABEL = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+
+    internal const val GRIFFIN_DEFAULT_SERVER = "https://griffin-music.party"
+
+    internal fun resolveDefaultServer(configured: String?): String =
+        normalizeServerUrl(configured?.takeIf { it.isNotBlank() } ?: GRIFFIN_DEFAULT_SERVER)
             .getOrNull()
             .orEmpty()
+
+    /** Where the party server lives, injected at build time like the other endpoints. */
+    private val DEFAULT_SERVER: String by lazy {
+        resolveDefaultServer(System.getProperty("bitchord.listentogether.server"))
     }
 
     private val http by lazy {
@@ -882,7 +891,4 @@ internal object DesktopListenTogether {
     private const val KICK_BLOCK_MS = 24L * 60 * 60 * 1000
     private const val HEALTH_OK = "\"ok\":true"
     const val CODE_LENGTH = 6
-
-    private val ABSOLUTE_URL = Regex("""(?:https?|wss?)://[^\s,;)\]}'"]+""", RegexOption.IGNORE_CASE)
-    private val VALID_HOST_LABEL = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 }

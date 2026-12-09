@@ -56,4 +56,21 @@ class DesktopListenTogetherTest {
         assertEquals(null, DesktopListenTogether.inviteCode("https://griffin-music.party/invite/ABC12"))
         assertEquals(null, DesktopListenTogether.inviteCode("https://griffin-music.party/invite/ABC1234"))
     }
+
+    @Test
+    fun `default party server falls back to griffin server when unset`() {
+        assertEquals(
+            DesktopListenTogether.GRIFFIN_DEFAULT_SERVER,
+            DesktopListenTogether.resolveDefaultServer(null),
+        )
+        assertEquals(
+            DesktopListenTogether.GRIFFIN_DEFAULT_SERVER,
+            DesktopListenTogether.resolveDefaultServer("  "),
+        )
+        assertEquals(
+            "https://custom.example.com",
+            DesktopListenTogether.resolveDefaultServer(" https://custom.example.com/ "),
+        )
+        assertTrue(DesktopListenTogether.hasServer)
+    }
 }

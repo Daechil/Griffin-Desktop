@@ -2777,11 +2777,6 @@ fun BitChordDesktopApp() {
             delay(500)
         }
     }
-    DesktopUpdateDialog(
-        onApplyNow = { DesktopSelfUpdater.applyReady(::shutdownAndExit) },
-        isPlaying = playback.isPlaying || playback.isLoading,
-        windowMinimized = windowMinimized,
-    )
     LaunchedEffect(tray) {
         DesktopTrayMenu.bind(
             onPlayPause = { if (selectedSong != null) togglePlayPauseFromUser() },
@@ -3445,6 +3440,15 @@ fun BitChordDesktopApp() {
                         // One layer at a time, innermost first: the player's own side panel, then
                         // the player.
                         event.key == Key.Escape -> when {
+                            DesktopSelfUpdater.dialogOpen.value -> {
+                                when (val current = DesktopSelfUpdater.state.value) {
+                                    is DesktopSelfUpdater.State.Available -> DesktopSelfUpdater.later(current.info.version)
+                                    is DesktopSelfUpdater.State.Ready -> DesktopSelfUpdater.later(current.info.version)
+                                    is DesktopSelfUpdater.State.Applying -> Unit
+                                    else -> DesktopSelfUpdater.hideDialog()
+                                }
+                                true
+                            }
                             // The player's own layers first — the lyrics, the queue, a
                             // drawer — in the order Android's back reaches them.
                             overlays.nowPlaying && PlayerBack.dispatch() -> true
@@ -4000,6 +4004,11 @@ fun BitChordDesktopApp() {
                             onDismiss = { overlays.pipeline = false },
                         )
                     }
+                    DesktopUpdateDialog(
+                        onApplyNow = { DesktopSelfUpdater.applyReady(::shutdownAndExit) },
+                        isPlaying = playback.isPlaying || playback.isLoading,
+                        windowMinimized = windowMinimized,
+                    )
                     val notice by DesktopPlayerHost.notices.collectAsState()
                     LaunchedEffect(notice?.id) {
                         val active = notice ?: return@LaunchedEffect
