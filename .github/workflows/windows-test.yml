@@ -62,12 +62,15 @@ jobs:
         run: |
           .\gradlew.bat :desktopApp:packageMsi :desktopApp:packageExe :desktopApp:createDistributable "-Pbitchord.version=${{ steps.version.outputs.value }}" "-Pbitchord.desktopBuild=${{ github.run_number }}"
 
-      - name: The analyser, models, media controls and window bridge are in the jar
+      - name: Verify native DLLs and confirm no bundled ONNX models
         shell: bash
         run: |
           jar=$(ls desktopApp/build/compose/binaries/main/app/Griffin/app/desktopApp*.jar)
           jar tf "$jar" | grep -q 'native/bitchord_analysis.dll'
-          jar tf "$jar" | grep -q 'models/.*\.onnx'
+          if jar tf "$jar" | grep -q 'models/.*\.onnx'; then
+            echo "::error::ONNX models must not be bundled inside desktopApp.jar (downloaded on demand)."
+            exit 1
+          fi
           # WinRT, so only MSVC can build it and only this job ever does.
           jar tf "$jar" | grep -q 'native/bitchord_smtc.dll'
           jar tf "$jar" | grep -q 'native/bitchord_window.dll'

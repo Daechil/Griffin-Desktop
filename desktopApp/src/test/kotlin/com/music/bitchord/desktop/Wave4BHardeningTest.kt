@@ -283,7 +283,7 @@ class Wave4BHardeningTest {
     }
 
     @Test
-    fun `DesktopHttp derived clients share the single CIO engine`() {
+    fun `DesktopHttp derived clients share the single HTTP engine`() {
         val derived = DesktopHttp.derived {
             install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
         }

@@ -43,6 +43,10 @@ internal object DesktopMediaCache {
     val lyricsCacheDir: Path
         get() = subdir(SUBDIR_LYRICS_CACHE)
 
+    /** Cached track/album artwork for Coil disk cache, isolated from playback clips. */
+    val imageCacheDir: Path
+        get() = subdir(SUBDIR_IMAGES)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -189,6 +193,7 @@ internal object DesktopMediaCache {
     internal const val SUBDIR_CANVAS = "canvas"
     internal const val SUBDIR_INNERTUBEX = "innertubex"
     internal const val SUBDIR_LYRICS_CACHE = "lyrics-cache"
+    internal const val SUBDIR_IMAGES = "images"
 
     internal const val KEY_CACHE_LIMIT_MB = "media_cache_limit_mb"
 

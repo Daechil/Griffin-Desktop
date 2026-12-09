@@ -870,4 +870,12 @@
     <string name="listen_together_open_count">Listening together · %1$d</string>
     <string name="miscellaneous_footer">When enabled, closing the app from the recent apps screen will also stop music playback.</string>
     <string name="translate">Translate</string>
+    <string name="automix_models_downloading">Downloading Automix (%1$d MB)… %2$d%%. Songs crossfade normally until it finishes.</string>
+    <string name="automix_model">Automix model</string>
+    <string name="automix_model_missing">Not downloaded. Automix fetches it when you turn it on, or download it now.</string>
+    <string name="automix_model_download">Download (%1$d MB)</string>
+    <string name="automix_model_ready">Downloaded, using %1$d MB on this device.</string>
+    <string name="automix_models_failed">Couldn\'t download the model. Check your connection and retry.</string>
+    <string name="automix_model_delete_title">Delete Automix model?</string>
+    <string name="automix_model_delete_warning">This frees %1$d MB and turns Automix off. Turning Automix on again downloads the model again.</string>
 </resources>

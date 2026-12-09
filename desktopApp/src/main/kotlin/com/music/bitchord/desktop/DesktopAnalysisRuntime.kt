@@ -69,8 +69,13 @@ internal object DesktopAnalysisRuntime {
         System.load(unpack("/native/$fileName", fileName).toString())
     }
 
-    /** The absolute path of a model, unpacked on first use. */
-    fun modelPath(asset: String): String = unpack("/models/$asset", asset).toString()
+    /** The absolute path of a model, downloaded on demand for [BeatTracker.MODEL_ASSET]. */
+    fun modelPath(asset: String): String =
+        if (asset == com.music.bitchord.playback.smart.BeatTracker.MODEL_ASSET) {
+            DesktopAutomixModels.path(asset)
+        } else {
+            unpack("/models/$asset", asset).toString()
+        }
 
     /**
      * Copies a classpath resource to [name] under [home], skipping the copy when the file already

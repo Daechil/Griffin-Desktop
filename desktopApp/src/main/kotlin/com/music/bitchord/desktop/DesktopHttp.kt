@@ -1,18 +1,18 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.data.Http
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared Ktor CIO HTTP client for desktop callers.
+ * Shared Ktor HTTP client for desktop callers backed by `:shared`'s [Http.transportClient].
  *
- * Keeps a single CIO engine (selector, worker threads, and connection pool) across update checks,
- * add-ons, Listen Together, scrobbling, and YouTube session fetches, and closes every derived
- * client along with the shared engine when the JVM exits.
+ * Keeps one OkHttp connection pool, DNS, and dispatcher across `:shared`, Coil, update checks,
+ * add-ons, Listen Together, scrobbling, and YouTube session fetches, and closes derived clients on exit.
  */
 internal object DesktopHttp {
     private const val DEFAULT_CONNECT_TIMEOUT_MS = 15_000L
@@ -27,7 +27,10 @@ internal object DesktopHttp {
     val client: HttpClient by lazy {
         initialized = true
         registerShutdownHook()
-        HttpClient(CIO) {
+        HttpClient(OkHttp) {
+            engine {
+                preconfigured = Http.transportClient
+            }
             install(HttpTimeout) {
                 connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
                 requestTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MS

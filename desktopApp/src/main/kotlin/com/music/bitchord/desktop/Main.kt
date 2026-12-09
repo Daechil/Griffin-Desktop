@@ -1,6 +1,14 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.music.bitchord.data.Http
+import okio.Path.Companion.toOkioPath
 import com.music.bitchord.ui.player.PlayerPlatform
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.TrackLog
@@ -45,6 +53,24 @@ fun main() {
         DesktopTrackLog.log("$tag/$level: $message" + (error?.let { " (${it.message})" } ?: ""))
     }
     LyricsTranslation.cacheDir = DesktopMediaCache.lyricsCacheDir.toFile()
+    SingletonImageLoader.setSafe { context ->
+        ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = { Http.transportClient }))
+            }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizeBytes(COIL_MEMORY_CACHE_BYTES)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(DesktopMediaCache.imageCacheDir.toOkioPath())
+                    .maxSizeBytes(COIL_DISK_CACHE_BYTES)
+                    .build()
+            }
+            .build()
+    }
     // KO: Tidal/Qobuz sessions (sealed with DPAPI on Windows), before the sources are built.
     DesktopLossless.install()
     // KO: Claude translation, pronunciation and furigana choices (the key sealed with DPAPI on Windows).
@@ -87,6 +113,8 @@ private fun desktopMain() = application {
     LaunchedEffect(visible) {
         if (visible && state.isMinimized) {
             state.isMinimized = false
+        } else if (!visible) {
+            SingletonImageLoader.get(PlatformContext.INSTANCE).memoryCache?.trimToSize(COIL_TRAY_MEMORY_TRIM_BYTES)
         }
     }
     // Hoisted so the player can fill the screen and the caption buttons can maximize — see
@@ -223,3 +251,6 @@ private fun desktopMain() = application {
 
 private const val MIN_WINDOW_WIDTH_DP = 900.0
 private const val MIN_WINDOW_HEIGHT_DP = 600.0
+private const val COIL_MEMORY_CACHE_BYTES = 48L * 1024L * 1024L
+private const val COIL_DISK_CACHE_BYTES = 128L * 1024L * 1024L
+private const val COIL_TRAY_MEMORY_TRIM_BYTES = 8L * 1024L * 1024L

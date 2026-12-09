@@ -127,7 +127,10 @@ jobs:
           grep -q 'native/bitchord_analysis.dll' "$entries"
           grep -q 'native/bitchord_smtc.dll' "$entries"
           grep -q 'native/bitchord_window.dll' "$entries"
-          grep -q 'models/.*\.onnx' "$entries"
+          if grep -q 'models/.*\.onnx' "$entries"; then
+            echo "::error::ONNX models must not be bundled inside desktopApp.jar (downloaded on demand)."
+            exit 1
+          fi
 
       - name: Run unit tests
         run: |
@@ -153,6 +156,7 @@ jobs:
           7z a -tzip -mx=5 $zip Griffin | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "7z failed: $LASTEXITCODE" }
           Pop-Location
+          Copy-Item "app/src/main/assets/beat_this_final0_q8.onnx" "dist/model_beat_this_final0_q8.onnx"
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: Extract changelog notes and publish GitHub Release

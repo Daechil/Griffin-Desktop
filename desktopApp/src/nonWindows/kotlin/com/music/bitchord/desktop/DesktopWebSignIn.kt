@@ -47,6 +47,9 @@ internal object DesktopWebSignIn {
         ),
     }
 
+    /** Dedicated embedded JavaFX sign-in window distinct from external Chromium sign-in. */
+    const val isSeparateInAppWindow: Boolean = true
+
     /** Whether a sign-in window can be shown at all: it needs the JavaFX toolkit. */
     val available: Boolean get() = DesktopPoTokenWebView.available
 

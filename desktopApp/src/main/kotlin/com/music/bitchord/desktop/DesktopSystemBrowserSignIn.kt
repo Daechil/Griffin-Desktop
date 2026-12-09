@@ -55,6 +55,13 @@ internal object DesktopSystemBrowserSignIn {
 
     private const val YOUTUBE_MUSIC_PREFIX = "https://music.youtube.com"
 
+    private const val SPOTIFY_SIGN_IN_URL =
+        "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+
+    private const val SPOTIFY_OPEN_PREFIX = "https://open.spotify.com"
+
+    private const val SPOTIFY_COOKIE_NAME = "sp_dc"
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private val httpClient: HttpClient by lazy {
@@ -120,7 +127,36 @@ internal object DesktopSystemBrowserSignIn {
      * returning the resulting `Cookie` header. Throws [CancellationException] if the window is
      * closed before signing in.
      */
-    suspend fun captureYouTube(browser: SystemBrowser? = detected): String = withContext(Dispatchers.IO) {
+    suspend fun captureYouTube(browser: SystemBrowser? = detected): String = captureViaCdp(
+        browser = browser,
+        startUrl = YOUTUBE_SIGN_IN_URL,
+        targetUrlPrefix = YOUTUBE_MUSIC_PREFIX,
+        serviceLabel = "YouTube Music",
+    ) { cookies ->
+        buildCookieHeader(cookies)
+            .takeIf { it.isNotBlank() && DesktopBrowserCookies.hasSigningSecret(it) }
+    }
+
+    /**
+     * Launches [browser] in app mode and suspends until the user signs into Spotify, returning the
+     * resulting `sp_dc` cookie value. Throws [CancellationException] if the window is closed early.
+     */
+    suspend fun captureSpotify(browser: SystemBrowser? = detected): String = captureViaCdp(
+        browser = browser,
+        startUrl = SPOTIFY_SIGN_IN_URL,
+        targetUrlPrefix = SPOTIFY_OPEN_PREFIX,
+        serviceLabel = "Spotify",
+    ) { cookies ->
+        buildSpotifyCookie(cookies)
+    }
+
+    private suspend fun captureViaCdp(
+        browser: SystemBrowser?,
+        startUrl: String,
+        targetUrlPrefix: String,
+        serviceLabel: String,
+        extractSession: (JsonArray) -> String?,
+    ): String = withContext(Dispatchers.IO) {
         val target = browser ?: error(
             DesktopStrings["d_no_browser_profile_was_found_on_this_machine", "No compatible browser was found on this machine."],
         )
@@ -128,7 +164,7 @@ internal object DesktopSystemBrowserSignIn {
         Files.createDirectories(profileDir)
 
         val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        DesktopTrackLog.log("sign-in: launching ${target.name} app window on local CDP port $port")
+        DesktopTrackLog.log("sign-in: launching ${target.name} app window ($serviceLabel) on local CDP port $port")
 
         val process = ProcessBuilder(
             listOf(
@@ -139,7 +175,7 @@ internal object DesktopSystemBrowserSignIn {
                 "--no-default-browser-check",
                 "--disable-default-apps",
                 "--window-size=540,780",
-                "--app=$YOUTUBE_SIGN_IN_URL",
+                "--app=$startUrl",
             ),
         )
             // No --remote-allow-origins: the JDK WebSocket sends no Origin, so only web pages are refused.
@@ -157,16 +193,16 @@ internal object DesktopSystemBrowserSignIn {
                 val targets = fetchTargets(port)
                 if (targets != null) {
                     cdpSeen = true
-                    val musicTarget = targets.firstOrNull { entry ->
-                        entry.type == "page" && entry.url.startsWith(YOUTUBE_MUSIC_PREFIX)
+                    val matchingTarget = targets.firstOrNull { entry ->
+                        entry.type == "page" && entry.url.startsWith(targetUrlPrefix)
                     }
-                    if (musicTarget?.webSocketUrl != null) {
-                        // Give music.youtube.com a brief moment to finish setting session cookies.
+                    if (matchingTarget?.webSocketUrl != null) {
+                        // Give the destination page a brief moment to finish setting session cookies.
                         delay(800)
-                        val cookie = fetchYouTubeCookies(musicTarget.webSocketUrl)
-                        if (cookie != null && DesktopBrowserCookies.hasSigningSecret(cookie)) {
-                            DesktopTrackLog.log("sign-in: captured YouTube Music session from ${target.name}")
-                            return@withContext cookie
+                        val session = fetchCdpCookies(matchingTarget.webSocketUrl)?.let(extractSession)
+                        if (session != null) {
+                            DesktopTrackLog.log("sign-in: captured $serviceLabel session from ${target.name}")
+                            return@withContext session
                         }
                     }
                 } else {
@@ -192,6 +228,27 @@ internal object DesktopSystemBrowserSignIn {
                 closeBrowserQuietly(port, process)
             }
         }
+    }
+
+    /**
+     * Extracts the `sp_dc` cookie from a CDP `Network.getAllCookies` / `Storage.getCookies` array,
+     * preferring `open.spotify.com` entries over broader `.spotify.com` entries.
+     */
+    internal fun buildSpotifyCookie(cookies: JsonArray): String? {
+        var broad: String? = null
+        var openSpecific: String? = null
+        for (element in cookies) {
+            val obj = element as? JsonObject ?: continue
+            val domain = obj["domain"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val value = obj["value"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (name != SPOTIFY_COOKIE_NAME || value.isEmpty()) continue
+            when (domain) {
+                "open.spotify.com", ".open.spotify.com" -> openSpecific = value
+                "spotify.com", ".spotify.com" -> broad = value
+            }
+        }
+        return (openSpecific ?: broad)?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -246,16 +303,14 @@ internal object DesktopSystemBrowserSignIn {
         }
     }.getOrNull()
 
-    private fun fetchYouTubeCookies(wsUrl: String): String? {
+    private fun fetchCdpCookies(wsUrl: String): JsonArray? {
         val networkResult = cdpCommand(wsUrl, """{"id":1,"method":"Network.getAllCookies"}""", 1)
-        val cookies = networkResult
+        return networkResult
             ?.get("result")?.jsonObject
             ?.get("cookies")?.jsonArray
             ?: cdpCommand(wsUrl, """{"id":2,"method":"Storage.getCookies"}""", 2)
                 ?.get("result")?.jsonObject
                 ?.get("cookies")?.jsonArray
-            ?: return null
-        return buildCookieHeader(cookies).takeIf { it.isNotBlank() }
     }
 
     private suspend fun closeBrowserQuietly(port: Int, process: Process) = withContext(NonCancellable + Dispatchers.IO) {

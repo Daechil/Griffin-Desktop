@@ -25,11 +25,11 @@ class DesktopMprisTest {
                 "CanPause" to false,
                 "CanSeek" to false,
             ),
-            tracker.changed(empty, force = true).mapValues { it.value.value },
+            tracker.changed(empty, force = true),
         )
 
         val playing = DesktopPlaybackState(song = song, isPlaying = true)
-        val loadedChanges = tracker.changed(playing).mapValues { it.value.value }
+        val loadedChanges = tracker.changed(playing)
         assertEquals(
             mapOf(
                 "CanGoNext" to true,
@@ -39,14 +39,14 @@ class DesktopMprisTest {
             ),
             loadedChanges,
         )
-        assertEquals(MprisCapabilities.from(playing).asProperties()["CanPause"]?.value, loadedChanges["CanPause"])
+        assertEquals(MprisCapabilities.from(playing).asProperties()["CanPause"], loadedChanges["CanPause"])
         assertEquals(emptyMap(), tracker.changed(playing))
 
         val paused = playing.copy(isPlaying = false)
         assertTrue(MprisCapabilities.from(paused).canPause)
         assertEquals(emptyMap(), tracker.changed(paused))
 
-        val clearedChanges = tracker.changed(empty).mapValues { it.value.value }
+        val clearedChanges = tracker.changed(empty)
         assertEquals(loadedChanges.mapValues { false }, clearedChanges)
         assertEquals(emptyMap(), tracker.changed(empty))
     }
@@ -58,10 +58,10 @@ class DesktopMprisTest {
         tracker.changed(playing, force = true)
 
         val withDuration = playing.copy(durationMs = 120_000L)
-        assertEquals(mapOf("CanSeek" to true), tracker.changed(withDuration).mapValues { it.value.value })
+        assertEquals(mapOf("CanSeek" to true), tracker.changed(withDuration))
 
         val failed = withDuration.copy(isPlaying = false, error = "Playback failed")
-        assertEquals(mapOf("CanPlay" to false), tracker.changed(failed).mapValues { it.value.value })
+        assertEquals(mapOf("CanPlay" to false), tracker.changed(failed))
         assertEquals(emptyMap(), tracker.changed(failed))
     }
 }

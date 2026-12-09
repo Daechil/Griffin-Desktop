@@ -155,6 +155,7 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -192,8 +193,10 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Slider
@@ -292,7 +295,6 @@ import bitchord.desktopapp.generated.resources.Res
 import bitchord.desktopapp.generated.resources.logo
 import bitchord.desktopapp.generated.resources.logo_mark
 import bitchord.desktopapp.generated.resources.pretendard_bold
-import bitchord.desktopapp.generated.resources.pretendard_extrabold
 import bitchord.desktopapp.generated.resources.pretendard_medium
 import bitchord.desktopapp.generated.resources.pretendard_regular
 import bitchord.desktopapp.generated.resources.pretendard_semibold
@@ -349,6 +351,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
@@ -575,9 +578,9 @@ internal fun desktopColorScheme() = darkColorScheme(
 
 /**
  * Bundled Pretendard (SIL OFL 1.1) static TrueType family across all desktop platforms.
- * Covers Latin, 11,172 modern Hangul syllables, and Kana, shifted one cut lighter across W500..W900
+ * Covers Latin, 11,172 modern Hangul syllables, and Kana, shifted one cut lighter across W500..W800
  * to mirror Android's Apple Music weight ladder (W500->Regular, W600->Medium, W700->SemiBold,
- * W800->Bold, W900->ExtraBold) so headlines and lyrics stay crisp and airy on PC displays.
+ * W800/W900->Bold) so headlines and lyrics stay crisp and airy on PC displays.
  */
 @Composable
 internal fun desktopTypography(): Typography {
@@ -588,7 +591,7 @@ internal fun desktopTypography(): Typography {
         composeFont(Res.font.pretendard_medium, FontWeight.W600),
         composeFont(Res.font.pretendard_semibold, FontWeight.W700),
         composeFont(Res.font.pretendard_bold, FontWeight.W800),
-        composeFont(Res.font.pretendard_extrabold, FontWeight.W900),
+        composeFont(Res.font.pretendard_bold, FontWeight.W900),
     )
     return defaults.copy(
         displayLarge = defaults.displayLarge.copy(fontFamily = pretendard, fontWeight = FontWeight.W800, fontSize = 32.sp, letterSpacing = 0.sp),
@@ -1934,6 +1937,7 @@ fun BitChordDesktopApp() {
     val inParty = partyState.inParty
     LaunchedEffect(automix, automixOnSkip, automixPhraseBars, crossfadeSeconds, inParty, audioQuality, selectedSong?.videoId, queue, liveQueue.index, shuffle, repeatMode) {
         playbackEngine.setAutomixEnabled(automix && !inParty)
+        DesktopAutomixModels.syncAutomixEnabled(automix && !inParty)
         playbackEngine.setAutomixPhraseBars(if (automix && !inParty) automixPhraseBars else 0)
         playbackEngine.setCrossfadeSeconds(if (inParty) 0 else crossfadeSeconds)
         // A party mixes only with the plain transition, so a skip there cuts like it always did.
@@ -1986,7 +1990,8 @@ fun BitChordDesktopApp() {
             loadAutoplaySongs()
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(sleepTimerMinutes) {
+        if (sleepTimerMinutes == null) return@LaunchedEffect
         while (currentCoroutineContext().isActive) {
             delay(1_000L)
             if (DesktopSleepTimer.isExpired()) {
@@ -2768,13 +2773,28 @@ fun BitChordDesktopApp() {
             exitProcess(0)
         }
     }
-    // The WindowState lives in Main.kt, so ask AWT; it has no flow to collect.
-    var windowMinimized by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            windowMinimized = java.awt.Frame.getFrames()
-                .any { it.isShowing && it.extendedState and java.awt.Frame.ICONIFIED != 0 }
-            delay(500)
+    // Observe window iconify events via WindowStateListener instead of polling AWT every 500ms.
+    val windowScope = LocalDesktopWindowScope.current
+    var windowMinimized by remember(windowScope) {
+        val win = windowScope?.window
+        mutableStateOf(
+            win is java.awt.Frame && (win.extendedState and java.awt.Frame.ICONIFIED != 0),
+        )
+    }
+    DisposableEffect(windowScope) {
+        val win = windowScope?.window
+        if (win == null) {
+            onDispose {}
+        } else {
+            fun syncMinimized(state: Int) {
+                windowMinimized = (state and java.awt.Frame.ICONIFIED) != 0
+            }
+            if (win is java.awt.Frame) syncMinimized(win.extendedState)
+            val listener = java.awt.event.WindowStateListener { event ->
+                syncMinimized(event.newState)
+            }
+            win.addWindowStateListener(listener)
+            onDispose { win.removeWindowStateListener(listener) }
         }
     }
     LaunchedEffect(tray) {
@@ -2806,14 +2826,18 @@ fun BitChordDesktopApp() {
     }
 
     LaunchedEffect(Unit) {
-        // Unpacks the analyser and its models on first run.
-        DesktopAnalysisRuntime.ensureStarted()
         DesktopHorizontalScroll.install()
-        localSongs = withContext(Dispatchers.IO) { DesktopLocalMusic.scan() }
-        // A download record is a claim about a folder this app does not own, so it can outlive the
-        // file it names. Checked once at startup rather than trusted: a stale entry showed the
-        // track as downloaded, refused to fetch it again, and then would not play.
-        val onDisk = withContext(Dispatchers.IO) { DesktopDownloadManager.verified(downloads) }
+        loadHome()
+        // Run analyser unpacking, local library scan, and download verification concurrently off the home critical path.
+        val analysisJob = launch(Dispatchers.IO) {
+            DesktopAnalysisRuntime.ensureStarted()
+            DesktopAutomixModels.install()
+        }
+        val localDeferred = async(Dispatchers.IO) { DesktopLocalMusic.scan() }
+        val verifiedDeferred = async(Dispatchers.IO) { DesktopDownloadManager.verified(downloads) }
+        analysisJob.join()
+        localSongs = localDeferred.await()
+        val onDisk = verifiedDeferred.await()
         if (onDisk.size != downloads.size) {
             DesktopTrackLog.log(
                 "downloads: ${downloads.size - onDisk.size} recorded file(s) are gone; forgetting them",
@@ -2821,7 +2845,6 @@ fun BitChordDesktopApp() {
             downloads = onDisk
             persistence.saveDownloads(onDisk)
         }
-        loadHome()
     }
 
     // The feed is the account's: signing in, out or across to another channel is a different Home,
@@ -3866,7 +3889,7 @@ fun BitChordDesktopApp() {
                                     }
                                 }
                             },
-                            webSignIn = DesktopWebSignIn.available,
+                            webSignIn = DesktopWebSignIn.available && DesktopWebSignIn.isSeparateInAppWindow,
                             onWebSignIn = {
                                 webSignInJob?.cancel()
                                 webSignInJob = scope.launch {
@@ -6849,6 +6872,124 @@ private fun DesktopSettingsScreen(
                         automix,
                         onAutomixChange,
                     )
+                    val automixModelState by DesktopAutomixModels.state.collectAsState()
+                    var confirmDeleteAutomixModel by remember { mutableStateOf(false) }
+                    val modelMb = (DesktopAutomixModels.totalBytes / 1_000_000L).toInt()
+                    val modelTitle = DesktopStrings["automix_model", "Automix model"]
+                    val modelSubtitle = when (val model = automixModelState) {
+                        is DesktopAutomixModels.State.Downloading -> DesktopStrings.format(
+                            "automix_models_downloading",
+                            modelMb,
+                            (model.fraction * 100f).toInt(),
+                            fallback = "Downloading Automix (%1\$d MB)… %2\$d%%. Songs crossfade normally until it finishes.",
+                        )
+                        DesktopAutomixModels.State.Failed -> DesktopStrings[
+                            "automix_models_failed",
+                            "Couldn't download the model. Check your connection and retry.",
+                        ]
+                        DesktopAutomixModels.State.Ready -> DesktopStrings.format(
+                            "automix_model_ready",
+                            modelMb,
+                            fallback = "Downloaded, using %1\$d MB on this device.",
+                        )
+                        DesktopAutomixModels.State.Missing -> DesktopStrings[
+                            "automix_model_missing",
+                            "Not downloaded. Automix fetches it when you turn it on, or download it now.",
+                        ]
+                    }
+                    if (settingsRowVisible(modelTitle, modelSubtitle)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(34.dp).clip(RoundedCornerShape(DesktopRadiusSm)).background(Color.White.copy(alpha = 0.08f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (automixModelState == DesktopAutomixModels.State.Ready) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                        null,
+                                        tint = DesktopAccent,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(modelTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(modelSubtitle, color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
+                                }
+                                when (automixModelState) {
+                                    DesktopAutomixModels.State.Missing -> {
+                                        Spacer(Modifier.width(10.dp))
+                                        OutlinedButton(
+                                            onClick = DesktopAutomixModels::download,
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                        ) {
+                                            Text(DesktopStrings.format("automix_model_download", modelMb, fallback = "Download (%1\$d MB)"))
+                                        }
+                                    }
+                                    DesktopAutomixModels.State.Failed -> {
+                                        Spacer(Modifier.width(10.dp))
+                                        TextButton(
+                                            onClick = DesktopAutomixModels::download,
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                        ) {
+                                            Text(DesktopStrings["retry", "Retry"], color = DesktopAccent)
+                                        }
+                                    }
+                                    DesktopAutomixModels.State.Ready -> {
+                                        Spacer(Modifier.width(10.dp))
+                                        TextButton(
+                                            onClick = { confirmDeleteAutomixModel = true },
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                        ) {
+                                            Text(DesktopStrings["delete", "Delete"], color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    is DesktopAutomixModels.State.Downloading -> Unit
+                                }
+                            }
+                            (automixModelState as? DesktopAutomixModels.State.Downloading)?.let { downloading ->
+                                Spacer(Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { downloading.fraction },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = DesktopAccent,
+                                    trackColor = Color.White.copy(alpha = 0.12f),
+                                )
+                            }
+                        }
+                    }
+                    if (confirmDeleteAutomixModel) {
+                        AlertDialog(
+                            onDismissRequest = { confirmDeleteAutomixModel = false },
+                            title = { Text(DesktopStrings["automix_model_delete_title", "Delete Automix model?"]) },
+                            text = {
+                                Text(
+                                    DesktopStrings.format(
+                                        "automix_model_delete_warning",
+                                        modelMb,
+                                        fallback = "This frees %1\$d MB and turns Automix off. Turning Automix on again downloads the model again.",
+                                    ),
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        confirmDeleteAutomixModel = false
+                                        onAutomixChange(false)
+                                        DesktopAutomixModels.delete()
+                                    },
+                                ) {
+                                    Text(DesktopStrings["delete", "Delete"], color = MaterialTheme.colorScheme.error)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmDeleteAutomixModel = false }) {
+                                    Text(DesktopStrings["cancel", "Cancel"])
+                                }
+                            },
+                        )
+                    }
                     SettingsToggle(
                         DesktopStrings["automix_on_skip", "Automix on skip"],
                         DesktopStrings[

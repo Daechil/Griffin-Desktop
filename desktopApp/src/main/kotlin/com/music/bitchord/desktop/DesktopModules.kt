@@ -10,8 +10,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.function
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -20,10 +26,6 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import org.graalvm.polyglot.Context
-import org.graalvm.polyglot.HostAccess
-import org.graalvm.polyglot.io.IOAccess
-import org.graalvm.polyglot.proxy.ProxyExecutable
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -31,6 +33,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
@@ -148,122 +151,128 @@ internal object DesktopModuleHttp {
     }
 }
 
-/** JVM host for the same module shape used by Android's Spine/Ricky sources. */
+/** JVM host for the same module shape used by Android's Spine/Ricky sources (backed by QuickJS). */
 internal class DesktopModuleEngine(
     private val jsCode: String,
     private val baseUrl: String,
 ) : DesktopModuleRuntime {
-    private val context = Context.newBuilder("js")
-        .allowHostAccess(HostAccess.NONE)
-        .allowHostClassLookup { false }
-        .allowIO(IOAccess.NONE)
-        .allowNativeAccess(false)
-        .allowCreateThread(false)
-        .build()
+    private val json = Json
+    private val dispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bitchord-quickjs").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val quickJs: QuickJs = QuickJs.create(dispatcher).apply {
+        memoryLimit = ENGINE_MEMORY_LIMIT_BYTES
+        maxStackSize = ENGINE_STACK_SIZE_BYTES
+        evaluationTimeoutMillis = CALL_TIMEOUT_MS
+    }
 
     init {
-        val bindings = context.getBindings("js")
-        bindings.putMember("__spine_fetch", ProxyExecutable { args ->
-            val url = args.getOrNull(0)?.asString() ?: error("fetch requires a URL")
-            val method = args.getOrNull(1)?.asString() ?: "GET"
-            val headers = args.getOrNull(2)?.asString()?.let(::parseHeaders).orEmpty()
-            val body = args.getOrNull(3)?.asString()
-            val response = DesktopModuleHttp.request(resolveUrl(url), method, headers, body)
-            buildJsonObject {
-                put("status", response.status)
-                put("ok", response.status in 200..299)
-                put("body", response.body)
-                put("headers", buildJsonObject {
-                    response.headers.forEach { (key, value) -> put(key, value) }
-                })
-            }.toString()
-        })
-        bindings.putMember("__spine_log", ProxyExecutable { args ->
-            // Module console output is intentionally ignored.
-            null
-        })
+        try {
+            quickJs.function<String>("__spine_fetch") { args ->
+                val url = args.getOrNull(0)?.toString() ?: error("fetch requires a URL")
+                val method = args.getOrNull(1)?.toString() ?: "GET"
+                val headers = args.getOrNull(2)?.toString()?.let(::parseHeaders).orEmpty()
+                val body = args.getOrNull(3)?.toString()
+                val response = DesktopModuleHttp.request(resolveUrl(url), method, headers, body)
+                buildJsonObject {
+                    put("status", response.status)
+                    put("ok", response.status in 200..299)
+                    put("body", response.body)
+                    put("headers", buildJsonObject {
+                        response.headers.forEach { (key, value) -> put(key, value) }
+                    })
+                }.toString()
+            }
+            quickJs.function<Unit>("__spine_log") {
+                // Module console output is intentionally ignored.
+            }
 
-        context.eval("js", POLYFILLS)
-        val cleanCode = preprocessModuleCode(jsCode)
-        context.eval(
-            "js",
-            """
-            var __spine_iife_error = null;
-            globalThis.__spine_mod = (function() {
-                try {
-                    var module = { exports: {} };
-                    var exports = module.exports;
-                    var self = {};
-                    $cleanCode
-                    if (module.exports && (module.exports.searchTracks || module.exports.getTrackStreamUrl)) {
-                        return module.exports;
-                    }
-                    var named = {};
-                    if (typeof searchTracks === 'function') named.searchTracks = searchTracks;
-                    if (typeof getTrackStreamUrl === 'function') named.getTrackStreamUrl = getTrackStreamUrl;
-                    return named;
-                } catch (e) {
-                    __spine_iife_error = e && e.message ? e.message : String(e);
-                    return {};
+            val cleanCode = preprocessModuleCode(jsCode)
+            runBlocking(dispatcher) {
+                quickJs.evaluate<Any?>(POLYFILLS)
+                quickJs.evaluate<Any?>(
+                    """
+                    var __spine_iife_error = null;
+                    globalThis.__spine_mod = (function() {
+                        try {
+                            var module = { exports: {} };
+                            var exports = module.exports;
+                            var self = {};
+                            $cleanCode
+                            if (module.exports && (module.exports.searchTracks || module.exports.getTrackStreamUrl)) {
+                                return module.exports;
+                            }
+                            var named = {};
+                            if (typeof searchTracks === 'function') named.searchTracks = searchTracks;
+                            if (typeof getTrackStreamUrl === 'function') named.getTrackStreamUrl = getTrackStreamUrl;
+                            return named;
+                        } catch (e) {
+                            __spine_iife_error = e && e.message ? e.message : String(e);
+                            return {};
+                        }
+                    })();
+                    """.trimIndent(),
+                )
+                val error = quickJs.evaluate<String>("String(__spine_iife_error || '')")
+                check(error.isBlank()) { "Module init error: $error" }
+                val exports = quickJs.evaluate<String>("Object.keys(__spine_mod).join(', ')")
+                check("searchTracks" in exports || "getTrackStreamUrl" in exports) {
+                    "Module has no supported exports"
                 }
-            })();
-            """.trimIndent(),
-        )
-        val error = context.eval("js", "String(__spine_iife_error || '')").asString()
-        check(error.isBlank()) { "Module init error: $error" }
-        val exports = context.eval("js", "Object.keys(__spine_mod).join(', ')").asString()
-        check("searchTracks" in exports || "getTrackStreamUrl" in exports) {
-            "Module has no supported exports"
+            }
+        } catch (t: Throwable) {
+            close()
+            throw t
         }
     }
 
     override fun call(functionName: String, args: List<Any?>): String {
-        val function = context.getBindings("js").getMember("__spine_mod")
-            ?.getMember(functionName)
-        check(function != null && function.canExecute()) {
-            "$functionName is not a function"
-        }
-        val guestArgs = args.map { argument ->
-            if (argument is DesktopJsJson) context.eval("js", "(${argument.value})") else argument
-        }
-        val result = function.execute(*guestArgs.toTypedArray())
-        val bindings = context.getBindings("js")
-        bindings.putMember("__spine_call_result", result)
-        context.eval(
-            "js",
-            """
+        val fnLiteral = json.encodeToString(functionName)
+        val encodedArgs = args.joinToString(", ") { argument -> encodeJsArg(argument) }
+        val script = """
             globalThis.__spine_call_done = false;
             globalThis.__spine_call_output = '';
             globalThis.__spine_call_error = '';
-            Promise.resolve(globalThis.__spine_call_result).then(
-                function(value) {
-                    globalThis.__spine_call_output = value === undefined
+            (async function() {
+                try {
+                    var __mod = globalThis.__spine_mod;
+                    var __fn = __mod && __mod[$fnLiteral];
+                    if (typeof __fn !== 'function') {
+                        throw new Error($fnLiteral + ' is not a function');
+                    }
+                    var __val = await Promise.resolve(__fn.apply(__mod, [$encodedArgs]));
+                    globalThis.__spine_call_output = __val === undefined
                         ? 'null'
-                        : (typeof value === 'string' ? value : JSON.stringify(value));
-                    globalThis.__spine_call_done = true;
-                },
-                function(error) {
-                    globalThis.__spine_call_error = error && error.message
-                        ? error.message : String(error);
+                        : (typeof __val === 'string' ? __val : JSON.stringify(__val));
+                } catch (e) {
+                    globalThis.__spine_call_error = e && e.message ? e.message : String(e);
+                } finally {
                     globalThis.__spine_call_done = true;
                 }
-            );
-            """.trimIndent(),
-        )
-        val deadline = System.nanoTime() + CALL_TIMEOUT_NS
-        while (!context.eval("js", "Boolean(__spine_call_done)").asBoolean()) {
-            check(System.nanoTime() < deadline) { "Timed out waiting for $functionName" }
-            if (Thread.interrupted()) throw InterruptedException("Module call interrupted")
-            // Evaluating a no-op gives Graal's promise queue a chance to run.
-            context.eval("js", "void 0")
+            })()
+        """.trimIndent()
+        return runBlocking(dispatcher) {
+            quickJs.evaluate<Any?>(script)
+            val done = quickJs.evaluate<Boolean>("Boolean(globalThis.__spine_call_done)")
+            check(done) { "Module call did not settle: $functionName" }
+            val error = quickJs.evaluate<String>("String(globalThis.__spine_call_error || '')")
+            check(error.isBlank()) { error }
+            quickJs.evaluate<String>("String(globalThis.__spine_call_output || '')")
         }
-        val error = bindings.getMember("__spine_call_error").asString()
-        check(error.isBlank()) { error }
-        return bindings.getMember("__spine_call_output").asString()
     }
 
     override fun close() {
-        context.close(true)
+        runCatching { quickJs.close() }
+        runCatching { dispatcher.close() }
+    }
+
+    private fun encodeJsArg(argument: Any?): String = when (argument) {
+        null -> "null"
+        is DesktopJsJson -> "(${argument.value})"
+        is Boolean, is Byte, is Short, is Int, is Long -> argument.toString()
+        is Double -> if (argument.isFinite()) argument.toString() else "null"
+        is Float -> if (argument.isFinite()) argument.toString() else "null"
+        else -> json.encodeToString(argument.toString())
     }
 
     private fun resolveUrl(url: String): String {
@@ -280,7 +289,9 @@ internal class DesktopModuleEngine(
     }.getOrDefault(emptyMap())
 
     private companion object {
-        const val CALL_TIMEOUT_NS = 45_000_000_000L
+        const val CALL_TIMEOUT_MS = 45_000L
+        const val ENGINE_MEMORY_LIMIT_BYTES = 32L * 1024L * 1024L
+        const val ENGINE_STACK_SIZE_BYTES = 1024L * 1024L
         val EXPORT_TEMPLATE_REGEX = Regex("""^export\s+const\s+\w+\s*=\s*`""")
         val EXPORT_DEFAULT_REGEX = Regex("""\bexport\s+default\s+(?=function|class|const|let|var|async)""")
         val EXPORT_DECL_REGEX = Regex("""\bexport\s+(const|let|var|function|class|async)\b""")
@@ -320,14 +331,14 @@ internal class DesktopModuleEngine(
             if (typeof atob === 'undefined') {
                 var atob = function(input) {
                     var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
-                    var str = String(input);
+                    var str = String(input).replace(/=+$/, '');
+                    if (str.length % 4 === 1) throw new Error('Invalid base64 string');
                     var output = '';
-                    for (var bc = 0, bs, buffer, index = 0; buffer = str.charAt(index++); ) {
+                    for (var bc = 0, bs = 0, buffer, index = 0; (buffer = str.charAt(index++)); ) {
                         buffer = chars.indexOf(buffer);
                         if (buffer < 0) continue;
                         bs = bc % 4 ? bs * 64 + buffer : buffer;
-                        bc++;
-                        if (bc % 4) output += String.fromCharCode(255 & bs >> (-2 * bc & 6));
+                        if (bc++ % 4) output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6)));
                     }
                     return output;
                 };
