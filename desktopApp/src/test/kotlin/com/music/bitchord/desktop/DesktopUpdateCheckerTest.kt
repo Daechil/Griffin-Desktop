@@ -66,14 +66,20 @@ class DesktopUpdateCheckerTest {
     }
 
     @Test
-    fun onlyGitHubHttpsDownloadsAreAllowed() {
+    fun onlyThisReposReleaseDownloadsAreAllowed() {
         listOf(
-            "https://github.com/a/b",
+            "https://github.com/Daechil/Griffin-Desktop/releases/download/v1/a.msi",
+            "https://github.com/daechil/griffin-desktop/releases/tag/v1",
             "https://objects.githubusercontent.com/x",
             "https://release-assets.githubusercontent.com/x",
         ).forEach { assertTrue(DesktopUpdateChecker.isAllowedDownloadUrl(it), it) }
         listOf(
-            "http://github.com/a",
+            "http://github.com/Daechil/Griffin-Desktop/releases/download/v1/a.msi",
+            "https://github.com/a/b",
+            "https://github.com/Daechil/Griffin/releases/download/v1/a.msi",
+            "https://github.com/Daechil/Griffin-Desktop/releases/../../../a/b",
+            "https://github.com/Daechil/Griffin-Desktop/releases/%2e%2e/x",
+            "https://raw.githubusercontent.com/a/b/main/a.msi",
             "https://evil-github.com/a",
             "https://github.com.attacker.com/a",
             "https://evilgithubusercontent.com/a",

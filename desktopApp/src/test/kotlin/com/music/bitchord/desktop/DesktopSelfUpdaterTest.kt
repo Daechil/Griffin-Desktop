@@ -29,9 +29,12 @@ class DesktopSelfUpdaterTest {
             file: String = "Griffin-2.msi",
             windows: Boolean = true,
             jpackage: String? = "2.0.1",
-            exe: String? = "C:\\App\\griffin.EXE",
+            exe: String? = "C:\\Users\\a\\AppData\\Local\\Griffin\\griffin.EXE",
             exists: Boolean = true,
-        ) = DesktopSelfUpdater.detectInstallMode(file, windows, jpackage, exe) { exists }
+            sha: String? = "a".repeat(64),
+        ) = DesktopSelfUpdater.detectInstallMode(
+            file, sha, windows, jpackage, exe, "c:/users/a/appdata/local/",
+        ) { exists }
 
         assertEquals(DesktopSelfUpdater.InstallMode.WINDOWS_MSI, mode())
         val external = DesktopSelfUpdater.InstallMode.WINDOWS_EXTERNAL
@@ -39,18 +42,50 @@ class DesktopSelfUpdaterTest {
         assertEquals(external, mode(exe = "C:\\jdk\\bin\\java.exe"))
         assertEquals(external, mode(exists = false))
         assertEquals(external, mode(file = "Griffin-2.exe"))
-        assertEquals(DesktopSelfUpdater.InstallMode.BROWSER_ONLY, mode(windows = false))
+        val browser = DesktopSelfUpdater.InstallMode.BROWSER_ONLY
+        assertEquals(browser, mode(windows = false))
+        // Portable copies, wherever they sit.
+        assertEquals(browser, mode(exe = "C:\\App\\Griffin.exe"))
+        assertEquals(browser, mode(exe = "C:\\Users\\a\\AppData\\Local\\Griffin-portable\\Griffin.exe"))
+        // No published hash, nothing to run.
+        assertEquals(browser, mode(sha = null))
+        assertEquals(browser, mode(file = "Griffin-2.exe", sha = null))
+    }
+
+    @Test
+    fun onlyAFailedInstallOfANewerVersionIsReported() {
+        val directory = Files.createTempDirectory("griffin-result")
+        try {
+            val old = directory.resolve("apply-result-2.0.0.txt")
+            Files.writeString(old, "2.0.0|1603\r\n")
+            assertFalse(runBlocking { DesktopSelfUpdater.reportFailedApply("2.0.0", directory) })
+            assertFalse(Files.exists(old))
+            Files.writeString(directory.resolve("apply-result-3.0.0.txt"), "3.0.0|timeout\r\n")
+            assertTrue(runBlocking { DesktopSelfUpdater.reportFailedApply("2.0.0", directory) })
+            assertTrue(DesktopSelfUpdater.state.value is DesktopSelfUpdater.State.Failed)
+            assertEquals(emptyList(), directory.toFile().list().orEmpty().toList())
+        } finally {
+            DesktopSelfUpdater.resetStateForTest()
+            directory.toFile().deleteRecursively()
+        }
     }
 
     @Test
     fun applyScriptWaitsInstallsAndRelaunches() {
         val script = DesktopSelfUpdater.buildWindowsApplyScript(
-            111, 222, "C:\\t\\a.msi", "C:\\t\\a.log", "C:\\g\\Griffin.exe",
+            111, 222, "C:\\t\\a.msi", "C:\\t\\a.log", "C:\\g\\Griffin.exe", "C:\\t\\r.txt", "2.0.0",
         )
         assertTrue(script.contains("chcp 65001"))
         assertTrue(script.contains("PID eq 111") && script.contains("PID eq 222"))
         assertTrue(script.contains("if %tries% geq 30 goto timeout"))
         assertTrue(script.contains(":timeout") && script.substringAfter(":timeout").contains("goto end").not())
+        listOf("tasklist.exe", "findstr.exe", "ping.exe", "msiexec.exe").forEach {
+            assertTrue(script.contains("%SystemRoot%\\System32\\$it "), it)
+        }
+        val timeout = script.substringAfter("\r\n:timeout")
+        assertTrue(timeout.contains(">\"C:\\t\\r.txt\" echo 2.0.0^|timeout"))
+        assertTrue(timeout.contains("start \"\" \"C:\\g\\Griffin.exe\""))
+        assertTrue(script.contains(">\"C:\\t\\r.txt\" echo 2.0.0^|%code%"))
         assertTrue(script.contains("msiexec.exe /i \"C:\\t\\a.msi\" /passive /norestart"))
         assertTrue(script.contains("==\"0\" goto success") && script.contains("==\"3010\" goto success"))
         // Cancel (1602) falls through: relaunch, and the installer is deleted only after :success.
@@ -59,7 +94,7 @@ class DesktopSelfUpdaterTest {
         assertFalse(failure.contains("del "))
         val successBlock = script.substringAfter("\r\n:success").substringBefore(":timeout")
         assertTrue(successBlock.contains("del \"C:\\t\\a.msi\"") && successBlock.contains("goto end"))
-        assertFalse(DesktopSelfUpdater.buildWindowsApplyScript(111, 0, "m", "l", "e").contains("PID eq 0"))
+        assertFalse(DesktopSelfUpdater.buildWindowsApplyScript(111, 0, "m", "l", "e", "r", "v").contains("PID eq 0"))
     }
 
     @Test

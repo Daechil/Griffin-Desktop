@@ -23,7 +23,11 @@ private const val AUTO_APPLY_SECONDS = 5
 
 /** Follows [DesktopSelfUpdater]; draws nothing while it is closed or has nothing to say. */
 @Composable
-internal fun DesktopUpdateDialog(onApplyNow: () -> Unit) {
+internal fun DesktopUpdateDialog(
+    onApplyNow: () -> Unit,
+    isPlaying: Boolean = false,
+    windowMinimized: Boolean = false,
+) {
     val open by DesktopSelfUpdater.dialogOpen.collectAsState()
     val state by DesktopSelfUpdater.state.collectAsState()
     val deferred by DesktopSelfUpdater.deferredVersion.collectAsState()
@@ -37,7 +41,7 @@ internal fun DesktopUpdateDialog(onApplyNow: () -> Unit) {
                 title = DesktopStrings["d_update_available", "Update available"],
                 body = summary(info),
                 onDismiss = { DesktopSelfUpdater.later(info.version) },
-                confirm = if (DesktopPlatform.isWindows) {
+                confirm = if (DesktopSelfUpdater.installModeFor(info) != DesktopSelfUpdater.InstallMode.BROWSER_ONLY) {
                     DesktopStrings["d_update_download_apply", "Download and install"]
                 } else {
                     DesktopStrings["d_download", "Download"]
@@ -77,7 +81,9 @@ internal fun DesktopUpdateDialog(onApplyNow: () -> Unit) {
         is DesktopSelfUpdater.State.Ready -> {
             val info = current.info
             val msi = current.installMode == DesktopSelfUpdater.InstallMode.WINDOWS_MSI
-            val countingDown = windowVisible && msi && current.autoApplyEligible && deferred != info.version
+            // Never restart under music, or out of sight.
+            val countingDown = windowVisible && !windowMinimized && !isPlaying && msi &&
+                current.autoApplyEligible && deferred != info.version
             var secondsLeft by remember(current.file) { mutableStateOf(AUTO_APPLY_SECONDS) }
             if (countingDown) {
                 LaunchedEffect(current.file, countingDown) {
@@ -138,10 +144,7 @@ internal fun DesktopUpdateDialog(onApplyNow: () -> Unit) {
                             }
                         }) { Text(DesktopStrings["d_update_retry", "Try again"]) }
                         TextButton(onClick = {
-                            DesktopExternalLinks.open(
-                                info?.downloadUrl ?: info?.releaseUrl
-                                    ?: "https://github.com/Daechil/Griffin-Desktop/releases",
-                            )
+                            DesktopSelfUpdater.openInBrowser(info)
                             DesktopSelfUpdater.hideDialog()
                         }) { Text(DesktopStrings["d_update_browser", "Get it in the browser"]) }
                     }
@@ -154,8 +157,23 @@ internal fun DesktopUpdateDialog(onApplyNow: () -> Unit) {
             )
         }
 
+        DesktopSelfUpdater.State.Checking -> AlertDialog(
+            onDismissRequest = DesktopSelfUpdater::hideDialog,
+            title = { Text(DesktopStrings["d_update_check", "Check for updates"]) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(DesktopStrings["d_update_checking", "Checking..."])
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = DesktopSelfUpdater::hideDialog) {
+                    Text(DesktopStrings["close", "Close"])
+                }
+            },
+        )
+
         DesktopSelfUpdater.State.Idle,
-        DesktopSelfUpdater.State.Checking,
         is DesktopSelfUpdater.State.UpToDate,
         -> Unit
     }

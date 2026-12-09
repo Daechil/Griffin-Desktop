@@ -650,7 +650,10 @@ fun BitChordDesktopApp() {
     val persistence = remember { DesktopPersistence() }
     LaunchedEffect(Unit) {
         DesktopSelfUpdater.cleanupStaleInstallers()
-        DesktopSelfUpdater.checkAndAutoDownload(manual = false)
+        // A check now would replace the failure notice with the same installer again.
+        if (!DesktopSelfUpdater.reportFailedApply()) {
+            DesktopSelfUpdater.checkAndAutoDownload(manual = false)
+        }
     }
     var destination by remember { mutableStateOf(DesktopDestination.LISTEN_NOW) }
     var query by remember { mutableStateOf("") }
@@ -2754,13 +2757,29 @@ fun BitChordDesktopApp() {
     fun shutdownAndExit() {
         // Native work first: the audio thread and the media controls are inside FFmpeg,
         // WASAPI and WinRT, and exitProcess would unload those libraries under them.
-        playbackEngine.shutdown()
-        DesktopWindowsMedia.stop()
-        DesktopPersistence.flushAllNow()
-        DesktopClaudeUsage.flush()
-        exitProcess(0)
+        try {
+            playbackEngine.shutdown()
+            DesktopWindowsMedia.stop()
+            DesktopPersistence.flushAllNow()
+            DesktopClaudeUsage.flush()
+        } finally {
+            exitProcess(0)
+        }
     }
-    DesktopUpdateDialog(onApplyNow = { DesktopSelfUpdater.applyReady(::shutdownAndExit) })
+    // The WindowState lives in Main.kt, so ask AWT; it has no flow to collect.
+    var windowMinimized by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            windowMinimized = java.awt.Frame.getFrames()
+                .any { it.isShowing && it.extendedState and java.awt.Frame.ICONIFIED != 0 }
+            delay(500)
+        }
+    }
+    DesktopUpdateDialog(
+        onApplyNow = { DesktopSelfUpdater.applyReady(::shutdownAndExit) },
+        isPlaying = playback.isPlaying || playback.isLoading,
+        windowMinimized = windowMinimized,
+    )
     LaunchedEffect(tray) {
         DesktopTrayMenu.bind(
             onPlayPause = { if (selectedSong != null) togglePlayPauseFromUser() },

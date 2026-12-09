@@ -96,7 +96,6 @@ object OriginalNames {
         // original stands; a "none" is asked once more, under the wider question.
         entry(key)?.takeIf { it.aiChecked && (it.aiTitle != null || it.aiVersion >= AI_VERSION) }?.let { return it.ai() }
         claudeFailedAt[key]?.let { at -> if (System.currentTimeMillis() - at < CLAUDE_RETRY_MS) return null }
-        val asked = LyricsTranslation.claudeEnabled && LyricsTranslation.claudeKeyUsable
         return when (val answer = LyricsTranslation.nativeName(title, artist)) {
             is LyricsTranslation.NativeNameResult.Found -> {
                 val name = Name(answer.title, answer.artist)
@@ -107,9 +106,10 @@ object OriginalNames {
                 update(key) { it.copy(aiChecked = true, aiTitle = null, aiArtist = null, aiVersion = AI_VERSION) }
                 null
             }
-            LyricsTranslation.NativeNameResult.Unavailable -> {
-                // A request that went out and failed, not one never made, is held off for a day.
-                if (asked) claudeFailedAt[key] = System.currentTimeMillis()
+            is LyricsTranslation.NativeNameResult.Unavailable -> {
+                // Only a sent request whose answer won't change today is held off for a day:
+                // one never sent (budget, cooldown, key) or a passing failure is asked again.
+                if (!answer.retryLater) claudeFailedAt[key] = System.currentTimeMillis()
                 null
             }
         }
@@ -159,7 +159,7 @@ object OriginalNames {
      */
     internal fun englishName(foundTitle: String, foundArtist: String, title: String, artist: String): Name? {
         val tidyTitle = foundTitle
-            .replace(Regex("""\s*[(\[（【]([^)\]）】]*)[)\]）】]""")) { if (hasHangul(it.groupValues[1])) "" else it.value }
+            .replace(BRACKET_ASIDE) { if (hasHangul(it.groupValues[1])) "" else it.value }
             .trim()
             .ifEmpty { foundTitle.trim() }
         // The first named artist, as written: TrackMatcher's own primary artist is lower-cased.
@@ -169,12 +169,18 @@ object OriginalNames {
         return Name(tidyTitle, tidyArtist.ifEmpty { artist })
     }
 
-    private val ARTIST_JOINS = Regex("""\s*(,|&|\bx\b|\bfeat\.?|\bft\.?)\s*""", RegexOption.IGNORE_CASE)
+    private val BRACKET_ASIDE = Regex("""\s*[(\[（【]([^)\]）】]*)[)\]）】]""")
+
+    // (?!\w): "FTISLAND" and "Feather" are names, not a feat. credit.
+    private val ARTIST_JOINS = Regex("""\s*(,|&|\bx\b|\bfeat\.?(?!\w)|\bft\.?(?!\w))\s*""", RegexOption.IGNORE_CASE)
 
     // ---- Apple Music (US) ---------------------------------------------------------
 
     /** How far an Apple Music row's length may stray and still be this recording. */
     private const val APPLE_DRIFT_SECONDS = 5
+
+    /** The tighter bar for the one row taken without a shared artist (a romanised credit). */
+    private const val APPLE_TOP_ROW_DRIFT_SECONDS = 2
 
     private val appleClient by lazy {
         Http.transportClient.newBuilder()
@@ -295,11 +301,17 @@ object OriginalNames {
         }
         val picked = if (durationSec != null && durationSec > 0) {
             sameSong
-                .filter { queriedWithArtist || TrackMatcher.sharesArtist(artist, it.artist) }
+                .filter { TrackMatcher.sharesArtist(artist, it.artist) }
                 .mapNotNull { row -> row.durationSec?.let { row to abs(it - durationSec) } }
                 .filter { it.second <= APPLE_DRIFT_SECONDS }
                 .minByOrNull { it.second }
                 ?.first
+                // A romanised artist shares no letters: only the top row of this take, and only
+                // to within two seconds. A lower row or a looser length is another song.
+                ?: candidates.firstOrNull { takes(it.title, it.artist) == wanted }?.takeIf { top ->
+                    queriedWithArtist && worthTrying(title, artist) && top in sameSong &&
+                        top.durationSec?.let { abs(it - durationSec) <= APPLE_TOP_ROW_DRIFT_SECONDS } == true
+                }
         } else if (queriedWithArtist) {
             val latin = sameSong.filter { row ->
                 englishName(row.title, row.artist, title, artist)?.let { !hasHangul(it.title) } == true
@@ -513,10 +525,12 @@ object OriginalNames {
 
     /** Lower case, letters and digits only: "발묘 (Cover)" and "발묘" are one song. */
     private fun compact(text: String): String =
-        text.replace(Regex("""[(\[（【].*?[)\]）】]"""), "")
+        text.replace(ANY_ASIDE, "")
             .lowercase()
             .filter { it.isLetterOrDigit() }
             .ifEmpty { text.lowercase().trim() }
+
+    private val ANY_ASIDE = Regex("""[(\[（【].*?[)\]）】]""")
 
     internal fun hasHangul(text: String): Boolean = text.any {
         Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HANGUL

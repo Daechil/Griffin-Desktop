@@ -3449,8 +3449,12 @@ object LyricsTranslation {
         data class Found(val title: String, val artist: String) : NativeNameResult
         /** Claude answered: the song is Korean, or it does not know it. Worth remembering. */
         data object NotForeign : NativeNameResult
-        /** No key, no credit, no network: nothing learned, worth asking again later. */
-        data object Unavailable : NativeNameResult
+        /**
+         * Nothing learned. [retryLater]: never sent (switched off, budget, cooldown, key) or a
+         * passing failure (network, timeout, 429/529/5xx), so worth asking again soon. False only
+         * for a sent request whose answer will not change today (bad answer, refusal, bad request).
+         */
+        data class Unavailable(val retryLater: Boolean = true) : NativeNameResult
     }
 
     @Serializable
@@ -3469,12 +3473,12 @@ object LyricsTranslation {
      */
     suspend fun nativeName(title: String, artist: String): NativeNameResult {
         // Claude switched off means no Claude requests, this one included.
-        if (!claudeEnabled || !claudeKeyUsable) return NativeNameResult.Unavailable
+        if (!claudeEnabled || !claudeKeyUsable) return NativeNameResult.Unavailable()
         val input = buildJsonObject {
             put("title", title)
             put("artist", artist)
         }
-        val answer = try {
+        val result = try {
             askClaude(
                 purpose = ClaudeDiagnostics.PURPOSE_ORIGINAL_NAME,
                 system = NATIVE_NAME_INSTRUCTION,
@@ -3485,12 +3489,14 @@ object LyricsTranslation {
             ) { text ->
                 runCatching { json.decodeFromString<NativeNameAnswer>(text) }.getOrNull()?.let { Parsed<NativeNameAnswer>(it) }
                     ?: Parsed<NativeNameAnswer>(null, ClaudeFailure.BAD_ANSWER, detail = "not the expected JSON: ${text.take(80)}")
-            }.value
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
-        } ?: return NativeNameResult.Unavailable
+            return NativeNameResult.Unavailable()
+        }
+        val answer = result.value
+            ?: return NativeNameResult.Unavailable(retryLater = nativeNameRetrySoon(result.failure))
         val foundTitle = answer.title.trim()
         val foundArtist = answer.artist.trim()
         if (!answer.found || foundTitle.isEmpty()) return NativeNameResult.NotForeign
@@ -3500,6 +3506,15 @@ object LyricsTranslation {
         }
         return NativeNameResult.Found(foundTitle, foundArtist.ifEmpty { artist })
     }
+
+    /** Whether a failed name request was never sent or fails only for now: not held off for a day. */
+    internal fun nativeNameRetrySoon(failure: ClaudeFailure?): Boolean = failure == null || failure in RETRY_SOON
+
+    private val RETRY_SOON = setOf(
+        ClaudeFailure.COOLDOWN, ClaudeFailure.BUDGET, ClaudeFailure.DAILY_BUDGET, ClaudeFailure.KEY_REJECTED,
+        ClaudeFailure.RATE_LIMIT, ClaudeFailure.OVERLOADED, ClaudeFailure.SERVER_ERROR,
+        ClaudeFailure.TIMEOUT, ClaudeFailure.NETWORK,
+    )
 
     private val NATIVE_NAME_SCHEMA: JsonObject by lazy {
         buildJsonObject {

@@ -182,9 +182,10 @@ object TrackMatcher {
      * to [SourceResolver], which knows what was asked for. Confidence orders
      * what it is given; it does not get to spend it.
      */
-    fun ranked(candidates: List<Song>, target: Target): List<Song> =
-        candidates
-            .mapNotNull { candidate -> score(candidate, target)?.let { candidate to it } }
+    fun ranked(candidates: List<Song>, target: Target): List<Song> {
+        val wanted = parseTitle(target.title, target.artist)
+        return candidates
+            .mapNotNull { candidate -> score(candidate, target, wanted)?.let { candidate to it } }
             // A runtime-identical cover is only a last-resort explanation for
             // catalogues crediting the same master differently. If this search
             // also returned anything carrying the requested artist, there is
@@ -199,6 +200,7 @@ object TrackMatcher {
             }
             .sortedByDescending { it.second }
             .map { it.first }
+    }
 
     /**
      * How confident this is the same recording, or null when it is not one.
@@ -207,8 +209,11 @@ object TrackMatcher {
      * and the next source — ultimately YouTube, which by definition has the
      * track — still plays what the user asked for.
      */
-    fun score(candidate: Song, target: Target): Int? {
-        val wanted = parseTitle(target.title, target.artist)
+    fun score(candidate: Song, target: Target): Int? =
+        score(candidate, target, parseTitle(target.title, target.artist))
+
+    /** [score] with [target]'s title already parsed into [wanted]. */
+    private fun score(candidate: Song, target: Target, wanted: TitleParts): Int? {
         val got = parseTitle(candidate.title, candidate.artist)
         if (wanted.core.isBlank() || got.core.isBlank()) return null
         // Same word, different script: katakana vs romaji is bridged by
@@ -462,13 +467,13 @@ object TrackMatcher {
             val last = words.last()
             if (last in TRAILING_NOISE) words = words.dropLast(1)
             else if (last in TRAILING_TAKES) {
-                versions += last
+                versions += VERSION_ALIASES[last] ?: last
                 words = words.dropLast(1)
             } else break
         }
 
         val coreString = if (containsCJK) {
-            text.replace(Regex("""[\s\p{Punct}・～〜ー-]+"""), "")
+            text.replace(CJK_CORE_PUNCT, "")
         } else {
             foldLatin(words.joinToString(""))
         }
@@ -504,7 +509,7 @@ object TrackMatcher {
         if (words.joinToString("") in NEUTRAL_SEGMENTS) return
         val marks = words.filter { it in VERSION_WORDS }
         if (marks.isNotEmpty()) {
-            versions += marks
+            versions += marks.map { VERSION_ALIASES[it] ?: it }
             return
         }
         // A single CJK syllable is a whole title: the length gate exists
@@ -734,7 +739,7 @@ object TrackMatcher {
     /** How many artists the credit names; an alias is not another one, a bracketed guest is. */
     private fun creditedArtistCount(value: String): Int {
         val (credit, asides) = splitAsides(value)
-        return namesIn(listOf(credit) + asides.filter { FEATURING.matches(it.trim()) }).size
+        return namesIn(listOf(credit) + asides.filter { GUEST_ASIDE.matches(it.trim()) }).size
     }
 
     /** The credit with its trailing brackets taken out, and what was in them. */
@@ -754,9 +759,8 @@ object TrackMatcher {
     private fun namesIn(credits: List<String>): Set<List<String>> = credits
         .flatMap { it.split(ARTIST_SEPARATORS) }
         .map { name ->
-            name.split(WORD_SPLIT)
-                .map { it.replace(NON_ALNUM, "") }
-                .filter { it.length > 1 || containsCJKChar(it) }
+            val words = name.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
+            words.filter { it.length > 1 || containsCJKChar(it) }.ifEmpty { words }
         }
         .filter { it.isNotEmpty() }
         .toSet()
@@ -913,7 +917,10 @@ object TrackMatcher {
 
     private val BRACKETED = Regex("""[(\[]([^()\[\]]*)[)\]]""")
     private val DASH = Regex("""\s+[-–—|]+\s+""")
-    private val FEATURING = Regex("""\b(feat|ft|featuring|with)\b.*""")
+    private val FEATURING = Regex("""\b(feat|ft|featuring)\b.*""")
+    /** A bracketed guest credit, `(with X)` included, for counting credited artists. */
+    private val GUEST_ASIDE = Regex("""\b(feat|ft|featuring|with)\b.*""")
+    private val CJK_CORE_PUNCT = Regex("""[\s\p{Punct}・～〜ー-]+""")
     /**
      * The Portuguese spelling of the same credit, see [parseTitle]. Only the
      * dotted form and an explicit `part esp.` count: an undotted `part` is
@@ -998,7 +1005,21 @@ object TrackMatcher {
         "カバー", "カラオケ", "リミックス", "ライブ", "アコースティック",
         "インスト", "バージョン", "歌ってみた", "踊ってみた", "弾いてみた",
         "翻唱", "现场", "混音",
-        "커버", "라이브", "리믹스",
+        "커버", "라이브", "리믹스", "어쿠스틱",
+        // "(Inst.)" and its Korean spellings: the backing track, not the vocal.
+        "inst", "인스트", "반주",
+    )
+
+    /**
+     * The English name each spelling of a take is filed under, so "(Inst.)", "(인스트)" and
+     * "(Instrumental)" are one take on both sides of a comparison.
+     */
+    private val VERSION_ALIASES = mapOf(
+        "inst" to "instrumental", "인스트" to "instrumental", "반주" to "instrumental", "インスト" to "instrumental",
+        "어쿠스틱" to "acoustic", "アコースティック" to "acoustic",
+        "커버" to "cover", "カバー" to "cover", "翻唱" to "cover",
+        "라이브" to "live", "ライブ" to "live", "现场" to "live",
+        "리믹스" to "remix", "リミックス" to "remix", "混音" to "remix",
     )
 
     /**
@@ -1010,6 +1031,7 @@ object TrackMatcher {
      */
     private val TRAILING_TAKES = setOf(
         "instrumental", "karaoke", "acapella", "acappella", "remix", "rmx", "nightcore",
+        "inst", "인스트", "반주",
     )
 
     /**

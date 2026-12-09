@@ -3,7 +3,9 @@ package com.music.bitchord.data.lyrics
 import com.music.bitchord.data.lyrics.OriginalNames.AppleCandidate
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
 class EnglishNameTest {
@@ -31,13 +33,73 @@ class EnglishNameTest {
         OriginalNames.pickAppleMatch(rows, title, artist, seconds, queriedWithArtist = true)
 
     @Test
-    fun `the Apple row nearest in length is taken, within five seconds`() {
+    fun `a romanised artist's top row is taken, within two seconds`() {
         val rows = listOf(
-            AppleCandidate("Wild Flower (Remastered)", "Someone Else", 317),
             AppleCandidate("Wild Flower", "Park Hyo Shin", 314),
+            AppleCandidate("Wild Flower (Remastered)", "Someone Else", 317),
         )
         assertEquals(OriginalNames.Name("Wild Flower", "Park Hyo Shin"), pick(rows, "야생화", "박효신", 312))
         assertNull(pick(rows, "야생화", "박효신", 306))
+    }
+
+    @Test
+    fun `without a shared artist a lower row or a looser length is another song`() {
+        // The romanised original is second: another singer's row is on top.
+        val second = listOf(
+            AppleCandidate("Wild Flower (Remastered)", "Someone Else", 317),
+            AppleCandidate("Wild Flower", "Park Hyo Shin", 314),
+        )
+        assertNull(pick(second, "야생화", "박효신", 312))
+        // On top, but three to five seconds off.
+        assertNull(pick(listOf(AppleCandidate("Wild Flower", "Somebody", 316)), "야생화", "박효신", 312))
+        // A shared artist keeps the five-second bar, on any row.
+        val credited = listOf(
+            AppleCandidate("Through the Night", "Somebody", 300),
+            AppleCandidate("Through the Night", "IU", 258),
+        )
+        assertEquals(OriginalNames.Name("Through the Night", "IU"), pick(credited, "밤편지", "아이유(IU)", 253))
+    }
+
+    @Test
+    fun `FTISLAND and Feather are names, not a feat credit`() {
+        assertEquals("FTISLAND", OriginalNames.englishName("Severely", "FTISLAND", "지독하게", "FT아일랜드")?.artist)
+        assertEquals("Feather", OriginalNames.englishName("Song", "Feather", "노래", "페더")?.artist)
+        assertEquals("IU", OriginalNames.englishName("Song", "IU feat. SUGA", "노래", "아이유")?.artist)
+        assertEquals("IU", OriginalNames.englishName("Song", "IU ft. SUGA", "노래", "아이유")?.artist)
+    }
+
+    @Test
+    fun `a Claude request never sent or failing for now is not held off for a day`() = runBlocking {
+        for (failure in listOf(
+            ClaudeFailure.COOLDOWN, ClaudeFailure.BUDGET, ClaudeFailure.DAILY_BUDGET, ClaudeFailure.KEY_REJECTED,
+            ClaudeFailure.RATE_LIMIT, ClaudeFailure.OVERLOADED, ClaudeFailure.SERVER_ERROR,
+            ClaudeFailure.NETWORK, ClaudeFailure.TIMEOUT,
+        )) {
+            assertTrue(LyricsTranslation.nativeNameRetrySoon(failure), failure.name)
+        }
+        assertFalse(LyricsTranslation.nativeNameRetrySoon(ClaudeFailure.BAD_ANSWER))
+        assertFalse(LyricsTranslation.nativeNameRetrySoon(ClaudeFailure.REFUSAL))
+        val enabled = LyricsTranslation.claudeEnabled
+        try {
+            LyricsTranslation.claudeEnabled = false
+            assertEquals(LyricsTranslation.NativeNameResult.Unavailable(retryLater = true), LyricsTranslation.nativeName("밤편지", "아이유"))
+        } finally {
+            LyricsTranslation.claudeEnabled = enabled
+        }
+    }
+
+    @Test
+    fun `a live lookup leaves Claude out of the stages`() {
+        val enabled = LyricsTranslation.claudeEnabled
+        val key = LyricsTranslation.claudeApiKey
+        try {
+            LyricsTranslation.claudeEnabled = true
+            LyricsTranslation.claudeApiKey = "test-key"
+            assertEquals(2, OriginalNames.crossCatalogueStages(null, "밤편지", "아이유", 253, allowClaude = false).size)
+        } finally {
+            LyricsTranslation.claudeEnabled = enabled
+            LyricsTranslation.claudeApiKey = key
+        }
     }
 
     @Test

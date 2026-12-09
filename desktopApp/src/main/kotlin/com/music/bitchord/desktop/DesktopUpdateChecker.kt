@@ -155,12 +155,18 @@ internal object DesktopUpdateChecker {
 
     internal fun isPreReleaseVersion(version: String): Boolean = parse(version)?.preRelease?.isNotEmpty() == true
 
-    /** HTTPS to GitHub's own hosts only. */
+    /** HTTPS to this repo's releases, or to the hosts GitHub serves release files from. */
     internal fun isAllowedDownloadUrl(url: String): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         val host = uri.host?.lowercase() ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) && uri.userInfo == null &&
-            (host == "github.com" || host.endsWith(".githubusercontent.com"))
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
+        return when (host) {
+            "github.com" -> uri.path.orEmpty().let { path ->
+                path.startsWith("/Daechil/Griffin-Desktop/releases/", ignoreCase = true) && ".." !in path.split('/')
+            }
+            "objects.githubusercontent.com", "release-assets.githubusercontent.com" -> true
+            else -> false
+        }
     }
 
     private data class Parsed(

@@ -202,9 +202,10 @@ internal object DesktopLossless {
     /**
      * [song]'s copies in [kind]'s catalogue, most confident first; none while unverified. A catalogue
      * that answered and had nothing is asked again under the song's other-language names, taking only
-     * rows within [FALLBACK_LENGTH_SEC] of a known runtime.
+     * rows within [FALLBACK_LENGTH_SEC] of a known runtime. [allowClaude] false keeps that to the
+     * free lookups, for a listener waiting on the first note.
      */
-    suspend fun matches(kind: DesktopSourceKind, song: Song): List<Song> {
+    suspend fun matches(kind: DesktopSourceKind, song: Song, allowClaude: Boolean = true): List<Song> {
         val provider = provider(kind)
         if (!provider.session.verified.value || song.title.isBlank() || song.isVideo) return emptyList()
         return matchRows(
@@ -212,26 +213,30 @@ internal object DesktopLossless {
             song = song,
             search = { search(kind, it, 10) },
             stillVerified = { provider.session.verified.value },
+            allowClaude = allowClaude,
         )
     }
 
     /** Where a missed song's other-language names come from; replaced in tests. */
     @Volatile
-    internal var otherNames: suspend (Song, suspend (OriginalNames.Name) -> Boolean) -> Unit = { song, onCandidate ->
-        OriginalNames.forCrossCatalogue(
-            song.videoId,
-            song.title,
-            song.artist,
-            TrackMatcher.secondsOf(song.durationText),
-            onCandidate = onCandidate,
-        )
-    }
+    internal var otherNames: suspend (Song, Boolean, suspend (OriginalNames.Name) -> Boolean) -> Unit =
+        { song, allowClaude, onCandidate ->
+            OriginalNames.forCrossCatalogue(
+                song.videoId,
+                song.title,
+                song.artist,
+                TrackMatcher.secondsOf(song.durationText),
+                allowClaude = allowClaude,
+                onCandidate = onCandidate,
+            )
+        }
 
     internal suspend fun matchRows(
         label: String,
         song: Song,
         search: suspend (String) -> List<Song>,
         stillVerified: () -> Boolean = { true },
+        allowClaude: Boolean = true,
     ): List<Song> {
         var failed = false
         suspend fun lookUp(asked: Song, accept: (Song) -> Boolean = { true }): List<Song> {
@@ -250,9 +255,11 @@ internal object DesktopLossless {
         var found = lookUp(song)
         if (found.isNotEmpty() || failed || !stillVerified()) return found
         val timed = TrackMatcher.secondsOf(song.durationText) != null
-        otherNames(song) { alt ->
+        otherNames(song, allowClaude) { alt ->
             found = lookUp(song.copy(title = alt.title, artist = alt.artist)) {
-                !timed || DesktopTrackMatcher.withinSeconds(it, song, FALLBACK_LENGTH_SEC)
+                // No runtime to check the other name against: the row has to credit the queued artist.
+                if (timed) DesktopTrackMatcher.withinSeconds(it, song, FALLBACK_LENGTH_SEC)
+                else TrackMatcher.sharesArtist(song.artist, it.artist)
             }
             if (found.isNotEmpty()) {
                 DesktopTrackLog.log("$label: '${song.title}' -> '${alt.title}' / '${alt.artist}' matched")

@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.model.Song
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -75,5 +76,33 @@ class TrackMatcherAccentsTest {
         val latin = TrackMatcher.parseTitle("Tōkyō")
         assertTrue(TrackMatcher.isTranslationMatch(cjk, latin))
         assertTrue(TrackMatcher.isTranslationMatch(latin, cjk))
+    }
+
+    @Test
+    fun aBackingTrackInAnySpellingIsNotTheVocal() {
+        for (title in listOf("밤편지 (Inst.)", "밤편지 (인스트)", "밤편지 (반주)", "밤편지 (어쿠스틱)")) {
+            assertFalse(TrackMatcher.matches(song(title, "IU"), "밤편지", "IU"), title)
+        }
+        assertFalse(TrackMatcher.matches(song("Song Inst", "IU"), "Song", "IU"))
+        // One take, two spellings.
+        assertTrue(TrackMatcher.matches(song("밤편지 (Instrumental)", "IU"), "밤편지 (Inst.)", "IU"))
+        assertTrue(TrackMatcher.matches(song("Song (Live)", "IU"), "Song (라이브)", "IU"))
+        assertEquals(setOf("instrumental"), TrackMatcher.parseTitle("밤편지 (Inst.)").versions)
+    }
+
+    @Test
+    fun aOneLetterArtistIsStillAName() {
+        assertTrue(TrackMatcher.sharesArtist("V", "V"))
+        assertFalse(TrackMatcher.sharesArtist("V", "Somebody"))
+        // Initials next to a full name still go.
+        assertTrue(TrackMatcher.sharesArtist("A. R. Rahman", "AR Rahman"))
+    }
+
+    @Test
+    fun withInATitleIsPartOfIt() {
+        assertEquals("staywithme", TrackMatcher.parseTitle("Stay With Me").core)
+        assertEquals("withyou", TrackMatcher.parseTitle("With You").core)
+        // A bracketed guest is still packaging.
+        assertEquals("song", TrackMatcher.parseTitle("Song (with Someone)").core)
     }
 }

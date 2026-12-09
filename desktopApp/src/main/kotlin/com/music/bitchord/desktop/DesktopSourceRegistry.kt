@@ -46,10 +46,13 @@ internal object DesktopSourceRegistry {
         suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?>
         /** [resolve] for a row this source owns, played as itself rather than as a match. */
         suspend fun resolveOwned(song: Song, quality: String?): Result<DesktopStream?> = resolve(song, quality)
-        /** Every copy this source holds of [song], most confident first. */
-        suspend fun matches(song: Song): List<Song> = emptyList()
+        /**
+         * Every copy this source holds of [song], most confident first. [allowClaude] false on a
+         * live-playback path: Claude's name answer can take a minute and a half.
+         */
+        suspend fun matches(song: Song, allowClaude: Boolean = true): List<Song> = emptyList()
 
-        suspend fun match(song: Song): Song? = matches(song).firstOrNull()
+        suspend fun match(song: Song, allowClaude: Boolean = true): Song? = matches(song, allowClaude).firstOrNull()
         fun owns(song: Song): Boolean = false
     }
 
@@ -68,7 +71,7 @@ internal object DesktopSourceRegistry {
         override suspend fun resolveOwned(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopAddonSource.stream(config, song, quality, picked = true)
 
-        override suspend fun matches(song: Song): List<Song> = DesktopAddonSource.matches(config, song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> = DesktopAddonSource.matches(config, song)
     }
 
     private class ModuleAdapter(
@@ -85,7 +88,7 @@ internal object DesktopSourceRegistry {
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopModuleSource.stream(config, song, quality)
 
-        override suspend fun matches(song: Song): List<Song> = DesktopModuleSource.matches(config, song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> = DesktopModuleSource.matches(config, song)
     }
 
     /** KO: Tidal and Qobuz, built in; see [DesktopLossless]. */
@@ -100,7 +103,8 @@ internal object DesktopSourceRegistry {
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopLossless.stream(config, song)
 
-        override suspend fun matches(song: Song): List<Song> = DesktopLossless.matches(config.kind, song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> =
+            DesktopLossless.matches(config.kind, song, allowClaude)
     }
 
     private class YouTubeAdapter(
@@ -113,7 +117,7 @@ internal object DesktopSourceRegistry {
             DesktopStreamClient.resolve(song, youtubeCeiling(quality)).map { it.copy(sourceId = config.id) }
 
         /** Allows an unavailable module stream to fall back by identity. */
-        override suspend fun matches(song: Song): List<Song> = youTubeMatches(song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> = youTubeMatches(song)
     }
 
     /** YouTube Music's copies of [song], most confident first, found by title and artist. */
@@ -262,7 +266,7 @@ internal object DesktopSourceRegistry {
                 it !== owned && it.config.id != excludedSourceId &&
                     !(addonReference != null && it.config.kind == DesktopSourceKind.YOUTUBE)
             }) {
-                val matched = fallback.match(song) ?: continue
+                val matched = fallback.match(song, allowClaude = forDownload) ?: continue
                 fallback.resolve(matched, quality).getOrNull()
                     ?.takeIf { playableHere(fallback, it) }
                     ?.let {
@@ -283,7 +287,7 @@ internal object DesktopSourceRegistry {
                 it.config.id != excludedSourceId &&
                 !DesktopOriginalVersion.isPinned(song.videoId)
         }) {
-            val matched = source.match(song) ?: continue
+            val matched = source.match(song, allowClaude = forDownload) ?: continue
             source.resolve(matched, quality).getOrNull()
                 ?.takeIf { playableHere(source, it) }
                 ?.let { return@runCatchingCancellable it }
@@ -516,7 +520,8 @@ internal object DesktopSourceRegistry {
         song: Song,
         quality: String?,
     ): DesktopStream? {
-        val matches = source.matches(song)
+        // Live playback and its upgrade race: no Claude wait.
+        val matches = source.matches(song, allowClaude = false)
         if (matches.isEmpty()) {
             // A leg cancelled by a sibling winning the race has not missed anything.
             if (currentCoroutineContext().isActive) {

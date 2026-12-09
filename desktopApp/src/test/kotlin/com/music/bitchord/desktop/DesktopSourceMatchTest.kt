@@ -41,7 +41,7 @@ class DesktopSourceMatchTest {
     @Test
     fun `a lossless miss is retried in English, within three seconds`() = runBlocking {
         val original = DesktopLossless.otherNames
-        DesktopLossless.otherNames = { _, onCandidate -> onCandidate(OriginalNames.Name("Through the Night", "IU")) }
+        DesktopLossless.otherNames = { _, _, onCandidate -> onCandidate(OriginalNames.Name("Through the Night", "IU")) }
         try {
             val korean = song("yt2", "밤편지", "아이유(IU)", "4:13")
             val rows = listOf(
@@ -54,6 +54,38 @@ class DesktopSourceMatchTest {
         } finally {
             DesktopLossless.otherNames = original
         }
+    }
+
+    @Test
+    fun `a live lookup leaves Claude out, and an untimed retry must credit the queued artist`() = runBlocking {
+        val original = DesktopLossless.otherNames
+        var claudeAllowed: Boolean? = null
+        DesktopLossless.otherNames = { _, allowClaude, onCandidate ->
+            claudeAllowed = allowClaude
+            onCandidate(OriginalNames.Name("Through the Night", "IU"))
+        }
+        try {
+            val untimed = song("yt2", "밤편지", "아이유(IU)", "")
+            val uncredited = song("x", "Through the Night", "", "4:13")
+            val credited = song("y", "Through the Night", "IU", "4:13")
+            assertTrue(DesktopLossless.matchRows("Test", untimed, search = { listOf(uncredited) }, allowClaude = false).isEmpty())
+            assertEquals(false, claudeAllowed)
+            assertEquals(
+                listOf("y"),
+                DesktopLossless.matchRows("Test", untimed, search = { listOf(credited) }).map { it.videoId },
+            )
+            assertEquals(true, claudeAllowed)
+        } finally {
+            DesktopLossless.otherNames = original
+        }
+    }
+
+    @Test
+    fun `an Inst take is not the vocal, and a one-letter artist still has to match`() {
+        val vocal = song("yt3", "Song", "V", "3:00")
+        assertNull(DesktopTrackMatcher.best(listOf(song("i", "Song (Inst.)", "V", "3:00")), vocal))
+        assertNull(DesktopTrackMatcher.best(listOf(song("o", "Song", "Somebody", "3:00")), vocal))
+        assertNotNull(DesktopTrackMatcher.best(listOf(song("v", "Song", "V", "3:00")), vocal))
     }
 
     @Test
