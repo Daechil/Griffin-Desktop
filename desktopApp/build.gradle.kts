@@ -1,5 +1,9 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -20,7 +24,7 @@ val appVersion: String = providers.gradleProperty("bitchord.version").orNull
     ?.removePrefix("v")
     ?.takeIf { it.isNotBlank() }
     ?: changelogVersion
-    ?: "2.1.2"
+    ?: "2.2.0"
 
 /** Which platform this build is *for*, which is the host unless told otherwise. */
 val hostIsWindows = System.getProperty("os.name").contains("Windows", ignoreCase = true)
@@ -86,15 +90,16 @@ dependencies {
     implementation(project(":shared"))
     // Its own copy of the player and pages; the phone and TV keep :sharedUi.
     implementation(project(":desktopUi"))
-    // BotGuard, for the PoTokens YouTube's web clients need: the phone runs it in an Android
-    // WebView, the desktop in JavaFX's (WebKit). Per-platform jars carry the natives.
-    val javafxClassifier = when (targetOs) {
-        "windows" -> "win"
-        "macos" -> if (isArm64) "mac-aarch64" else "mac"
-        else -> "linux"
-    }
-    listOf("base", "graphics", "controls", "media", "web").forEach { module ->
-        implementation("org.openjfx:javafx-$module:21.0.10:$javafxClassifier")
+    // BotGuard & embedded login: Windows uses the listener's installed Chromium over CDP, while
+    // macOS and Linux keep JavaFX WebView (WebKit). Per-platform jars carry the natives.
+    if (targetOs != "windows") {
+        val javafxClassifier = when (targetOs) {
+            "macos" -> if (isArm64) "mac-aarch64" else "mac"
+            else -> "linux"
+        }
+        listOf("base", "graphics", "controls", "media", "web").forEach { module ->
+            implementation("org.openjfx:javafx-$module:21.0.10:$javafxClassifier")
+        }
     }
 
     // The shared player loads artwork through Coil, as the phone does.
@@ -120,7 +125,7 @@ dependencies {
     implementation(compose.foundation)
     implementation(compose.material3)
     implementation(compose.components.resources)
-    implementation(compose.materialIconsExtended)
+    // Only the 67 icons used in Griffin-Desktop are vendored in :desktopUi on top of material-icons-core.
     // The Skiko runtime rides in on this, and Skiko is per-platform.
     implementation(
         when (targetOs) {
@@ -131,7 +136,7 @@ dependencies {
     )
 
     implementation("io.ktor:ktor-client-core:3.5.2")
-    implementation("io.ktor:ktor-client-cio:3.5.2")
+    // DesktopHttp shares :shared's OkHttp engine instead of bundling a second CIO selector/thread pool.
     implementation("io.ktor:ktor-client-content-negotiation:3.5.2")
     // Listen Together speaks over a WebSocket; the Discord gateway already uses the same engine.
     implementation("io.ktor:ktor-client-websockets:3.5.2")
@@ -148,16 +153,16 @@ dependencies {
     implementation("net.java.dev.jna:jna-platform:5.19.1")
 
     // Linux desktop media controls use the standard session-bus MPRIS interfaces.
-    implementation("com.github.hypfvieh:dbus-java-core:5.2.0")
-    implementation("com.github.hypfvieh:dbus-java-transport-junixsocket:5.2.0")
+    if (targetOs == "linux") {
+        implementation("com.github.hypfvieh:dbus-java-core:5.2.0")
+        implementation("com.github.hypfvieh:dbus-java-transport-junixsocket:5.2.0")
+    }
 
     // Same URL deobfuscation helper used by Android's StreamResolver.
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.3")
 
-    // JVM equivalent of Android's QuickJS module host.
-    implementation("org.graalvm.polyglot:polyglot:24.1.2")
-    implementation("org.graalvm.polyglot:js:24.1.2")
-    implementation("org.graalvm.js:js-language:24.1.2")
+    // QuickJS sandbox for Android-compatible source modules (already brought in by innertubex).
+    implementation("io.github.dokar3:quickjs-kt:1.0.14")
 
     testImplementation(kotlin("test"))
 }
@@ -173,11 +178,24 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_21)
     }
+    sourceSets.named("main") {
+        kotlin.srcDir(if (targetOs == "windows") "src/windows/kotlin" else "src/nonWindows/kotlin")
+        if (targetOs == "linux") {
+            kotlin.srcDir("src/linux/kotlin")
+        } else {
+            kotlin.srcDir("src/nonLinux/kotlin")
+        }
+    }
 }
 
 java {
     toolchain {
         languageVersion.set(JavaLanguageVersion.of(21))
+    }
+    sourceSets.named("main") {
+        if (targetOs == "linux") {
+            java.srcDir("src/linux/java")
+        }
     }
 }
 
@@ -385,11 +403,6 @@ tasks.named<ProcessResources>("processResources") {
         include("*.dll")
         into("native")
     }
-    // The Automix models, taken from the Android module rather than copied into this one.
-    from(rootProject.file("app/src/main/assets")) {
-        include("*.onnx")
-        into("models")
-    }
 }
 
 // Kotlin 2.4 no longer contributes this JVM target's compiler output to Gradle's plain `jar`
@@ -401,16 +414,181 @@ tasks.named<Jar>("jar") {
     from(kotlinClasses.flatMap { it.destinationDirectory })
 }
 
+/** Directory holding distribution JARs stripped to the current target OS/arch natives only. */
+val strippedJarsDir = layout.buildDirectory.dir("stripped-jars/$targetOs")
+
+fun isStrippedDistributionJar(fileName: String): Boolean =
+    (fileName.startsWith("onnxruntime-") && fileName.endsWith(".jar")) ||
+        (fileName.startsWith("sqlite-jdbc-") && fileName.endsWith(".jar")) ||
+        (fileName.startsWith("quickjs-jvm") && fileName.endsWith(".jar")) ||
+        (fileName.startsWith("jna-") && !fileName.startsWith("jna-platform-") && fileName.endsWith(".jar")) ||
+        (fileName.startsWith("ffmpeg-") && fileName.endsWith("-$nativeClassifier.jar"))
+
+val stripDistributionJars by tasks.registering {
+    group = "distribution"
+    description = "Strips foreign-OS native binaries, macOS .dSYM symbols, and unused FFmpeg video tools from distribution JARs."
+    val runtime = configurations.named("runtimeClasspath")
+    val outDirProvider = strippedJarsDir
+    val osName = targetOs
+    val arm64 = isArm64
+    val classifier = nativeClassifier
+    inputs.files(runtime)
+    inputs.property("targetOs", osName)
+    inputs.property("isArm64", arm64)
+    inputs.property("nativeClassifier", classifier)
+    outputs.dir(outDirProvider)
+    doLast {
+        val outDir = outDirProvider.get().asFile
+        Files.createDirectories(outDir.toPath())
+
+        val onnxKeepPrefix = when (osName) {
+            "windows" -> "ai/onnxruntime/native/win-x64/"
+            "linux" -> if (arm64) "ai/onnxruntime/native/linux-aarch64/" else "ai/onnxruntime/native/linux-x64/"
+            "macos" -> if (arm64) "ai/onnxruntime/native/osx-aarch64/" else "ai/onnxruntime/native/osx-x64/"
+            else -> error("Unsupported targetOs: $osName")
+        }
+        val sqliteKeepPrefix = when (osName) {
+            "windows" -> "org/sqlite/native/Windows/x86_64/"
+            "linux" -> if (arm64) "org/sqlite/native/Linux/aarch64/" else "org/sqlite/native/Linux/x86_64/"
+            "macos" -> if (arm64) "org/sqlite/native/Mac/aarch64/" else "org/sqlite/native/Mac/x86_64/"
+            else -> error("Unsupported targetOs: $osName")
+        }
+        val quickjsKeepPrefix = when (osName) {
+            "windows" -> "jni/windows_x64/"
+            "linux" -> if (arm64) "jni/linux_aarch64/" else "jni/linux_x64/"
+            "macos" -> if (arm64) "jni/macos_aarch64/" else "jni/macos_x64/"
+            else -> error("Unsupported targetOs: $osName")
+        }
+        val jnaKeepPrefix = when (osName) {
+            "windows" -> "com/sun/jna/win32-x86-64/"
+            "linux" -> if (arm64) "com/sun/jna/linux-aarch64/" else "com/sun/jna/linux-x86-64/"
+            "macos" -> if (arm64) "com/sun/jna/darwin-aarch64/" else "com/sun/jna/darwin-x86-64/"
+            else -> error("Unsupported targetOs: $osName")
+        }
+        val jnaJavaDirs = setOf("internal", "ptr", "win32")
+        val ffmpegUnusedSegments = listOf("avfilter", "jniavfilter", "avdevice", "jniavdevice", "postproc", "jnipostproc")
+        val ffmpegUnusedExecutables = setOf("ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe")
+
+        val producedNames = HashSet<String>()
+        var totalBeforeBytes = 0L
+        var totalAfterBytes = 0L
+
+        runtime.get().files
+            .filter { it.isFile && isStrippedDistributionJar(it.name) }
+            .forEach { sourceJar ->
+                val name = sourceJar.name
+                producedNames.add(name)
+                totalBeforeBytes += sourceJar.length()
+                val targetJar = File(outDir, name)
+                val tempJar = File(outDir, "$name.partial")
+
+                var targetNativeCount = 0
+                var hasAvcodec = false
+                var hasAvformat = false
+
+                ZipFile(sourceJar).use { zip ->
+                    ZipOutputStream(tempJar.outputStream().buffered()).use { zos ->
+                        val seen = HashSet<String>()
+                        val entries = zip.entries()
+                        while (entries.hasMoreElements()) {
+                            val entry = entries.nextElement()
+                            val entryName = entry.name
+                            if (!seen.add(entryName)) continue
+
+                            val keep = when {
+                                name.startsWith("onnxruntime-") ->
+                                    !entryName.startsWith("ai/onnxruntime/native/") ||
+                                        (entryName.startsWith(onnxKeepPrefix) && !entryName.contains(".dSYM/"))
+                                name.startsWith("sqlite-jdbc-") ->
+                                    !entryName.startsWith("org/sqlite/native/") || entryName.startsWith(sqliteKeepPrefix)
+                                name.startsWith("quickjs-jvm") ->
+                                    !entryName.startsWith("jni/") || entryName.startsWith(quickjsKeepPrefix)
+                                name.startsWith("jna-") && !name.startsWith("jna-platform-") -> {
+                                    if (!entryName.startsWith("com/sun/jna/")) {
+                                        true
+                                    } else {
+                                        val after = entryName.removePrefix("com/sun/jna/")
+                                        !after.contains('/') ||
+                                            after.substringBefore('/') in jnaJavaDirs ||
+                                            entryName.startsWith(jnaKeepPrefix)
+                                    }
+                                }
+                                name.startsWith("ffmpeg-") && name.endsWith("-$classifier.jar") -> {
+                                    val leaf = entryName.substringAfterLast('/')
+                                    ffmpegUnusedSegments.none { it in entryName } && leaf !in ffmpegUnusedExecutables
+                                }
+                                else -> true
+                            }
+                            if (!keep) continue
+
+                            if (!entry.isDirectory) {
+                                when {
+                                    name.startsWith("onnxruntime-") && entryName.startsWith(onnxKeepPrefix) -> targetNativeCount++
+                                    name.startsWith("sqlite-jdbc-") && entryName.startsWith(sqliteKeepPrefix) -> targetNativeCount++
+                                    name.startsWith("quickjs-jvm") && entryName.startsWith(quickjsKeepPrefix) -> targetNativeCount++
+                                    name.startsWith("jna-") && !name.startsWith("jna-platform-") && entryName.startsWith(jnaKeepPrefix) -> targetNativeCount++
+                                    name.startsWith("ffmpeg-") && !entryName.startsWith("META-INF/") -> {
+                                        if ("avcodec" in entryName) hasAvcodec = true
+                                        if ("avformat" in entryName) hasAvformat = true
+                                    }
+                                }
+                            }
+
+                            val outEntry = ZipEntry(entryName).apply { time = entry.time }
+                            zos.putNextEntry(outEntry)
+                            if (!entry.isDirectory) {
+                                zip.getInputStream(entry).use { it.copyTo(zos) }
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                }
+
+                when {
+                    name.startsWith("onnxruntime-") -> check(targetNativeCount >= 1) {
+                        "stripDistributionJars: no $onnxKeepPrefix binary kept in $name"
+                    }
+                    name.startsWith("sqlite-jdbc-") -> check(targetNativeCount >= 1) {
+                        "stripDistributionJars: no $sqliteKeepPrefix binary kept in $name"
+                    }
+                    name.startsWith("quickjs-jvm") -> check(targetNativeCount >= 1) {
+                        "stripDistributionJars: no $quickjsKeepPrefix binary kept in $name"
+                    }
+                    name.startsWith("jna-") && !name.startsWith("jna-platform-") -> check(targetNativeCount >= 1) {
+                        "stripDistributionJars: no $jnaKeepPrefix binary kept in $name"
+                    }
+                    name.startsWith("ffmpeg-") -> check(hasAvcodec && hasAvformat) {
+                        "stripDistributionJars: missing avcodec or avformat in stripped $name"
+                    }
+                }
+
+                Files.move(tempJar.toPath(), targetJar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                totalAfterBytes += targetJar.length()
+            }
+
+        outDir.listFiles().orEmpty()
+            .filter { it.isFile && it.name !in producedNames }
+            .forEach { it.delete() }
+
+        logger.lifecycle(
+            "stripDistributionJars ($osName): ${producedNames.size} jars stripped " +
+                "${totalBeforeBytes / 1048576} MB -> ${totalAfterBytes / 1048576} MB " +
+                "(saved ${(totalBeforeBytes - totalAfterBytes) / 1048576} MB)",
+        )
+    }
+}
+
 /** A Windows build that can be assembled here, since an installer cannot be. */
 val windowsPortableDir = layout.buildDirectory.dir("windows-portable")
 
 val windowsPortableAssemble by tasks.registering {
     group = "distribution"
     description = "Lays out a Windows-runnable folder: application jars, Windows natives, launcher."
-    dependsOn(tasks.named("jar"))
+    dependsOn(tasks.named("jar"), stripDistributionJars)
     val stage = windowsPortableDir.map { it.dir("BitChord") }
     val appJar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
     val runtime = configurations.named("runtimeClasspath")
+    val strippedOutDir = strippedJarsDir
     val version = appVersion
     val moduleIndex = desktopModuleIndexUrl
     val lastfmKey = lastfmApiKey
@@ -419,6 +597,7 @@ val windowsPortableAssemble by tasks.registering {
     // Declared, not implied.
     inputs.file(appJar)
     inputs.files(runtime)
+    inputs.dir(strippedOutDir)
     inputs.property("version", version)
     inputs.property("moduleIndex", moduleIndex)
     inputs.property("lastfm", lastfmKey.isNotBlank())
@@ -429,13 +608,16 @@ val windowsPortableAssemble by tasks.registering {
         val lib = File(target, "lib")
         lib.deleteRecursively()
         lib.mkdirs()
+        val strippedDirFile = strippedOutDir.get().asFile
 
         // Named by coordinate rather than by file name.
         runtime.get().incoming.artifacts.artifacts.forEach { artifact ->
             val id = artifact.id.componentIdentifier
             val group = (id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier)?.group
             val name = if (group.isNullOrBlank()) artifact.file.name else "$group.${artifact.file.name}"
-            artifact.file.copyTo(File(lib, name), overwrite = true)
+            val stripped = if (isStrippedDistributionJar(artifact.file.name)) File(strippedDirFile, artifact.file.name) else null
+            val source = if (stripped != null && stripped.isFile) stripped else artifact.file
+            source.copyTo(File(lib, name), overwrite = true)
         }
         appJar.get().asFile.copyTo(File(lib, "bitchord-app.jar"), overwrite = true)
 
@@ -552,16 +734,12 @@ compose.desktop {
             vendor = "Griffin (unofficial BitChord fork)"
             copyright = "Copyright © 2026 BitChord contributors"
 
-            modules(
+            val baseModules = mutableListOf(
                 "java.base",
                 "java.desktop",
-                "java.instrument",
                 "java.logging",
-                "java.management",
-                "java.naming",
                 "java.net.http",
                 "java.prefs",
-                "java.scripting",
                 "java.sql",
                 "java.xml",
                 "jdk.crypto.ec",
@@ -569,21 +747,15 @@ compose.desktop {
                 // KO: Tidal/Qobuz verification serves its one-shot page from
                 // com.sun.net.httpserver.HttpServer, which lives here (DesktopLossless.verify).
                 "jdk.httpserver",
-                // KO: Truffle (the GraalJS module runtime) reads it when present; jdeps lists it.
-                "jdk.jfr",
-                // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject.
-                // Without this module the slim production runtime crashes in twkExecuteScript,
-                // while development runs work because the full JDK already contains it.
-                "jdk.jsobject",
                 "jdk.localedata",
-                "jdk.security.auth",
                 "jdk.unsupported",
-                // KO: javafx.web requires it — every page WebEngine loads becomes an HTMLDocumentImpl,
-                // which implements org.w3c.dom.html.HTMLDocument. Without it the installed runtime
-                // fails on the first page the sign-in, PoToken or Canvas web view loads.
-                "jdk.xml.dom",
                 "jdk.zipfs",
             )
+            if (targetOs != "windows") {
+                // JavaFX WebEngine on Linux/macOS requires JSObject and HTMLDocument.
+                baseModules += listOf("jdk.jsobject", "jdk.xml.dom")
+            }
+            modules(*baseModules.toTypedArray())
 
             macOS {
                 iconFile.set(project.file("packaging/icons/AppIcon.icns"))
@@ -617,4 +789,37 @@ compose.desktop {
         }
     }
 
+}
+
+gradle.projectsEvaluated {
+    tasks.withType(org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask::class.java).configureEach {
+        runCatching {
+            val prop = javaClass.getMethod("getCompressionLevel\$compose").invoke(this)
+                as org.gradle.api.provider.Property<Any>
+            val enumClass = Class.forName(
+                "org.jetbrains.compose.desktop.application.internal.RuntimeCompressionLevel",
+                true,
+                javaClass.classLoader,
+            )
+            val zip = enumClass.getField("ZIP").get(null)
+            prop.set(zip)
+        }.onFailure {
+            logger.warn("Could not set jlink ZIP compression: ${it.message}")
+        }
+    }
+    tasks.withType(org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask::class.java).configureEach {
+        dependsOn(stripDistributionJars)
+        val originalFiles = project.files(files.from.toList())
+        val strippedOut = strippedJarsDir
+        files.setFrom(
+            providers.provider {
+                val outDir = strippedOut.get().asFile
+                originalFiles.files.map { file ->
+                    val replacement = if (isStrippedDistributionJar(file.name)) File(outDir, file.name) else null
+                    if (replacement != null && replacement.isFile) replacement else file
+                }
+            },
+        )
+        files.builtBy(originalFiles)
+    }
 }

@@ -10,6 +10,21 @@
 - 릴리스가 없는 번호(11, 12 등)는 빌드가 실패했거나 취소된 번호예요.
 -->
 
+## v2.2.0 · 2026-12-09
+
+> JavaFX WebView·GraalJS·번들 ONNX 모델을 정리하고 QuickJS·시스템 브라우저 CDP·온디맨드 모델 다운로드·런타임 압축을 적용해 설치 용량과 메모리 사용량을 크게 줄인 대규모 경량화 릴리스예요.
+
+### [최적화] 앱 용량과 런타임·네이티브 구성을 대폭 줄였어요
+- **JavaFX WebView 제거 → Chromium CDP 전환 (Windows)**: PC에 설치된 Edge·Chrome·Brave·Vivaldi의 CDP로 YouTube BotGuard PoToken 발급과 YouTube Music·Spotify 로그인을 처리해 JavaFX 웹 번들과 `jfxwebkit.dll` 메모리 점유를 없애고, Win32 Job Object로 백그라운드 브라우저 프로세스가 남지 않도록 정리했어요.
+- **GraalJS → QuickJS (`quickjs-kt`) 교체**: 무거운 GraalJS 엔진 대신 경량 QuickJS 샌드박스를 사용해 용량과 기동 속도를 개선하고, 폴리필의 `atob` Base64 패딩 처리 버그도 함께 고쳤어요.
+- **Automix ONNX 모델 온디맨드 다운로드**: 사용하지 않던 보컬 모델을 빼고 비트 모델(`beat_this_final0_q8.onnx`, 약 23 MB)을 기본 설치판에서 분리했어요. **설정 › 재생 › Automix 모델**에서 필요할 때 SHA-256 검증을 거쳐 직접 다운로드하거나 삭제할 수 있어요.
+- **네이티브·아이콘·글꼴·런타임 슬리밍**: Windows용 배포판에서 미사용 타 OS 네이티브(`onnxruntime`, `sqlite-jdbc`, `quickjs-jvm`, `jna`), Linux 전용 D-Bus(`dbus-java`/`junixsocket`), FFmpeg CLI/미사용 필터 DLL, 여분 글꼴(`pretendard_extrabold`), 불필요한 Material 확장 아이콘·JDK 모듈을 정리하고 `jlink` ZIP 압축을 켰어요.
+
+### [개선] 초기 기동과 메모리 사용 효율을 높였어요
+- 앱 시작 시 홈 피드 로드를 분석기·로컬 음악·다운로드 검사와 병렬로 먼저 실행해 첫 화면 진입이 빨라졌어요.
+- Coil 이미지 캐시에 상한(메모리 48 MB·디스크 128 MB, 트레이로 숨길 때 8 MB 축소)을 두고, Ktor HTTP 스택을 `:shared`의 `OkHttp` 엔진으로 단일화해 중복 스레드·커넥션 풀을 없앴어요.
+- 500ms 창 최소화 폴링 대신 `WindowStateListener` 이벤트를 사용하고, 슬립 타이머가 꺼져 있을 때의 불필요한 1초 주기 코루틴 대기를 제거했어요.
+
 ## v2.1.2 · 2026-12-09
 
 > 함께 듣기 기본 서버(`griffin-music.party`)가 즉시 연결되도록 수정하고, 자동 업데이트 창을 Griffin 다크 디자인으로 통일한 핫픽스예요.
