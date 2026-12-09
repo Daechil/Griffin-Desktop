@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > 안드로이드 앱 [**Griffin**](https://github.com/Daechil/Griffin)의 Windows 데스크톱판이에요. [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1**을 바탕으로 만든 **비공식 한국어 포크**예요.
 > 원작자와는 관련이 없고, YouTube·Google·Anthropic·Tidal·Qobuz와도 관련이 없어요.
-> 현재 **2.1 정식 릴리스(v2.1.1)**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases/latest)에 올라와 있어요.
+> 현재 **2.1 정식 릴리스(v2.1.2)**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases/latest)에 올라와 있어요.
 
 ---
 
