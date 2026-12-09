@@ -22,6 +22,7 @@ import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.ConcurrentHashMap
 
 /** A Spotify playlist's page id in the detail stack: this plus the playlist id (or [SpotifyLibrary.LIKED_ID]). */
 const val SPOTIFY_PAGE_PREFIX = "spotify:playlist:"
@@ -75,8 +76,87 @@ object SpotifyLibrary {
 
     private val NO_OP_ON_PAGE: (List<SpotifyTrack>) -> Unit = {}
 
-    /** Every playlist in the library, however many pages it takes. */
-    suspend fun playlists(): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {
+    // KO: reopening the library or a playlist within this long reuses the last answer
+    // instead of paging Spotify again. Only complete, non-empty successes are kept.
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val MAX_CACHED_PLAYLISTS = 32
+
+    private class Cached<T>(val value: T, val at: Long)
+
+    @Volatile private var playlistsCache: Cached<List<SpotifyPlaylist>>? = null
+    /** Access-ordered, so the least recently opened playlist is the one dropped. Guarded by itself. */
+    private val tracksCache = object : LinkedHashMap<String, Cached<List<SpotifyTrack>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Cached<List<SpotifyTrack>>>) =
+            size > MAX_CACHED_PLAYLISTS
+    }
+    private val coverCache = ConcurrentHashMap<String, Cached<String>>()
+    /** Bumped by [clearCache], so a fetch that started before it (another account's) is not stored after it. */
+    @Volatile private var generation = 0
+
+    // Test seams; production uses the network and the wall clock.
+    internal var clock: () -> Long = System::currentTimeMillis
+    internal var playlistsSource: suspend () -> List<SpotifyPlaylist> = { fetchPlaylists() }
+    internal var tracksSource: suspend (String, (List<SpotifyTrack>) -> Unit) -> List<SpotifyTrack> =
+        { id, onPage -> fetchTracks(id, onPage) }
+    internal var coverSource: suspend (String) -> String? = { fetchCover(it) }
+
+    private fun <T> Cached<T>.fresh(): T? = value.takeIf { clock() - at < CACHE_TTL_MS }
+
+    /** Drops every cached playlist list, track list and cover — on sign-out or an account change. */
+    fun clearCache() {
+        generation++
+        playlistsCache = null
+        synchronized(tracksCache) { tracksCache.clear() }
+        coverCache.clear()
+    }
+
+    /** Every playlist in the library, however many pages it takes; cached for [CACHE_TTL_MS]. */
+    suspend fun playlists(forceRefresh: Boolean = false): List<SpotifyPlaylist> {
+        if (!forceRefresh) playlistsCache?.fresh()?.let { return it }
+        val gen = generation
+        val result = playlistsSource()
+        if (result.isNotEmpty() && gen == generation) playlistsCache = Cached(result, clock())
+        return result
+    }
+
+    /**
+     * Every track of a playlist, however long; cached for [CACHE_TTL_MS]. [onPage] gets the
+     * running list after each page, so a thousand-song playlist fills in as it loads rather
+     * than appearing all at once at the end — and the whole list once on a cache hit.
+     */
+    suspend fun tracks(
+        playlistId: String,
+        forceRefresh: Boolean = false,
+        onPage: (List<SpotifyTrack>) -> Unit = NO_OP_ON_PAGE,
+    ): List<SpotifyTrack> {
+        if (!forceRefresh) {
+            synchronized(tracksCache) { tracksCache[playlistId]?.fresh() }?.let { cached ->
+                if (onPage !== NO_OP_ON_PAGE) onPage(cached)
+                return cached
+            }
+        }
+        val gen = generation
+        val result = tracksSource(playlistId, onPage)
+        if (result.isNotEmpty() && gen == generation) {
+            synchronized(tracksCache) { tracksCache[playlistId] = Cached(result, clock()) }
+        }
+        return result
+    }
+
+    /**
+     * The playlist's cover at its largest; cached for [CACHE_TTL_MS]. The library list only
+     * carries a thumbnail, which looks soft once it fills a playlist page's header, so the
+     * page asks for the real image after it opens.
+     */
+    suspend fun cover(playlistId: String, forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) coverCache[playlistId]?.fresh()?.let { return it }
+        val gen = generation
+        val result = coverSource(playlistId)
+        if (result != null && gen == generation) coverCache[playlistId] = Cached(result, clock())
+        return result
+    }
+
+    private suspend fun fetchPlaylists(): List<SpotifyPlaylist> = withContext(Dispatchers.IO) {
         val headers = authHeaders()
         val collected = mutableListOf<SpotifyPlaylist>()
         var offset = 0
@@ -92,14 +172,9 @@ object SpotifyLibrary {
         listOf(SpotifyPlaylist(id = LIKED_ID, name = "Liked Songs", owner = null, imageUrl = LIKED_COVER)) + collected
     }
 
-    /**
-     * Every track of a playlist, however long. [onPage] gets the running list
-     * after each page, so a thousand-song playlist fills in as it loads
-     * rather than appearing all at once at the end.
-     */
-    suspend fun tracks(
+    private suspend fun fetchTracks(
         playlistId: String,
-        onPage: (List<SpotifyTrack>) -> Unit = NO_OP_ON_PAGE,
+        onPage: (List<SpotifyTrack>) -> Unit,
     ): List<SpotifyTrack> = withContext(Dispatchers.IO) {
         val headers = authHeaders()
         val pages = mutableListOf<List<SpotifyTrack>>()
@@ -169,12 +244,7 @@ object SpotifyLibrary {
         return parseTrackPage(gql("fetchPlaylist", PLAYLIST, variables, headers))
     }
 
-    /**
-     * The playlist's cover at its largest. The library list only carries a
-     * thumbnail, which looks soft once it fills a playlist page's header, so
-     * the page asks for the real image after it opens.
-     */
-    suspend fun cover(playlistId: String): String? = withContext(Dispatchers.IO) {
+    private suspend fun fetchCover(playlistId: String): String? = withContext(Dispatchers.IO) {
         if (playlistId == LIKED_ID) return@withContext LIKED_COVER
         val variables = buildJsonObject {
             put("uri", "spotify:playlist:$playlistId")

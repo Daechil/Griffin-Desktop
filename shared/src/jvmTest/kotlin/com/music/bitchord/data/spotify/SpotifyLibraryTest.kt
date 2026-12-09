@@ -1,5 +1,6 @@
 package com.music.bitchord.data.spotify
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -115,5 +116,85 @@ class SpotifyLibraryTest {
         kotlin.test.assertFalse(isEpisodeUri("spotify:track:t1"))
         kotlin.test.assertFalse(isEpisodeUri("spotify:local:Me:Demo:Mine:212"))
         kotlin.test.assertFalse(isEpisodeUri(null))
+    }
+
+    /** Runs [block] against fake sources that count their calls, restoring the real ones after. */
+    private fun withFakeSources(block: suspend (calls: IntArray, now: LongArray) -> Unit) {
+        val clock = SpotifyLibrary.clock
+        val playlists = SpotifyLibrary.playlistsSource
+        val tracks = SpotifyLibrary.tracksSource
+        val cover = SpotifyLibrary.coverSource
+        val calls = IntArray(3)
+        val now = longArrayOf(0L)
+        try {
+            SpotifyLibrary.clearCache()
+            SpotifyLibrary.clock = { now[0] }
+            SpotifyLibrary.playlistsSource = { calls[0]++; listOf(SpotifyPlaylist("p1", "Road", null, null)) }
+            SpotifyLibrary.tracksSource = { id, onPage ->
+                calls[1]++
+                listOf(SpotifyTrack("t-$id", "Song", "Artist", null, 1000, null)).also(onPage)
+            }
+            SpotifyLibrary.coverSource = { calls[2]++; "https://i.scdn.co/$it" }
+            runBlocking { block(calls, now) }
+        } finally {
+            SpotifyLibrary.clock = clock
+            SpotifyLibrary.playlistsSource = playlists
+            SpotifyLibrary.tracksSource = tracks
+            SpotifyLibrary.coverSource = cover
+            SpotifyLibrary.clearCache()
+        }
+    }
+
+    @Test
+    fun aSecondLookWithinTheTtlIsServedFromTheCache() = withFakeSources { calls, now ->
+        repeat(2) {
+            SpotifyLibrary.playlists()
+            SpotifyLibrary.tracks("p1")
+            SpotifyLibrary.cover("p1")
+        }
+        assertEquals(listOf(1, 1, 1), calls.toList())
+        var pages = 0
+        val cached = SpotifyLibrary.tracks("p1") { pages++ }
+        assertEquals(1, pages)
+        assertEquals("t-p1", cached.single().id)
+        assertEquals(1, calls[1])
+        // Past the TTL, the network is asked again.
+        now[0] = 10 * 60 * 1000L
+        SpotifyLibrary.tracks("p1")
+        assertEquals(2, calls[1])
+    }
+
+    @Test
+    fun clearCacheMakesTheNextLookFetchAgain() = withFakeSources { calls, _ ->
+        SpotifyLibrary.playlists()
+        SpotifyLibrary.tracks("p1")
+        SpotifyLibrary.cover("p1")
+        SpotifyLibrary.clearCache()
+        SpotifyLibrary.playlists()
+        SpotifyLibrary.tracks("p1")
+        SpotifyLibrary.cover("p1")
+        assertEquals(listOf(2, 2, 2), calls.toList())
+    }
+
+    @Test
+    fun forceRefreshSkipsTheCache() = withFakeSources { calls, _ ->
+        SpotifyLibrary.playlists()
+        SpotifyLibrary.tracks("p1")
+        SpotifyLibrary.cover("p1")
+        SpotifyLibrary.playlists(forceRefresh = true)
+        SpotifyLibrary.tracks("p1", forceRefresh = true)
+        SpotifyLibrary.cover("p1", forceRefresh = true)
+        assertEquals(listOf(2, 2, 2), calls.toList())
+    }
+
+    @Test
+    fun anEmptyOrFailedAnswerIsNotCached() = withFakeSources { calls, _ ->
+        SpotifyLibrary.tracksSource = { _, _ -> calls[1]++; emptyList() }
+        SpotifyLibrary.tracks("empty")
+        SpotifyLibrary.tracks("empty")
+        assertEquals(2, calls[1])
+        SpotifyLibrary.playlistsSource = { calls[0]++; error("offline") }
+        repeat(2) { runCatching { SpotifyLibrary.playlists() } }
+        assertEquals(2, calls[0])
     }
 }

@@ -1141,7 +1141,7 @@ object InnertubeParser {
         val parts = lines.flatMap { line ->
             line.joinToString("") { it.s("text").orEmpty() }.split(" • ", " · ").map(String::trim)
         }
-        if (parts.none { it.lowercase(Locale.ROOT) in RELEASE_WORDS }) return Credits()
+        if (parts.none { typeOf(it) in RELEASE_WORDS }) return Credits()
 
         val credits = creditsOf(lines.flatten())
         val creditedArtists = lines.firstNotNullOfOrNull(::artistNamesFromRuns)
@@ -1817,7 +1817,7 @@ object InnertubeParser {
             """hours?|minutes?|seconds?)\b.*""",
         RegexOption.IGNORE_CASE,
     )
-    /** Header words that mark a page as a release, whose rows share its credit. */
+    /** Header words that mark a page as a release, whose rows share its credit; KO: matched via [typeOf], so "앨범"/"アルバム" count too. */
     private val RELEASE_WORDS = setOf("album", "single", "ep")
     private val HEADER_RENDERERS = listOf(
         "musicResponsiveHeaderRenderer",
@@ -1839,7 +1839,7 @@ object InnertubeParser {
         add("video", "video", "동영상", "動画", "vídeo", "vidéo", "वीडियो", "видео", "视频", "影片")
         add("album", "album", "앨범", "アルバム", "álbum", "एल्‍बम", "альбом", "专辑", "專輯", "albüm")
         add("single", "single", "싱글", "シングル", "सिंगल", "сингл", "单曲", "單曲", "singolo")
-        add("ep", "ep", "ईपी", "迷你专辑")
+        add("ep", "ep", "ईपी", "迷你专辑", "미니 앨범")
         add("artist", "artist", "아티스트", "アーティスト", "artista", "artiste", "künstler", "कलाकार", "художник", "音乐人", "藝人", "sanatçı")
         add(
             "playlist", "playlist", "재생목록", "プレイリスト", "lista de reproducción", "lista de reprodução", "प्लेलिस्ट",

@@ -99,4 +99,30 @@ class LocalizedRowTypeTest {
         val songs = parse(row("a1", "Cheer Up", "노래", "TWICE", "3:28"), row("a2", "봄이 좋냐??", "노래", "10cm", "3:33"), row("a3", "Gangnam Style", "노래", "PSY", "3:39"), row("a4", "Mic Drop", "노래", "B.A.P", "3:30"))
         assertEquals(listOf("TWICE", "10cm", "PSY", "B.A.P"), songs.map { it.artist })
     }
+
+    /** KO: an album page in the app's language — its header names the release type in that language. */
+    private fun albumPage(header: String, vararg rows: String): JsonObject = Json.parseToJsonElement(
+        """
+        { "contents": [
+          { "musicResponsiveHeaderRenderer": {
+            "title": { "runs": [ { "text": "Album" } ] },
+            "subtitle": { "runs": [ { "text": "$header" } ] }
+          } },
+          { "musicShelfRenderer": { "contents": [ ${rows.joinToString(",")} ] } }
+        ] }
+        """,
+    ).jsonObject
+
+    @Test
+    fun aKoreanAlbumHeaderCreditsItsBareTracks() {
+        val songs = InnertubeParser.collectSongsDeep(albumPage("앨범 · 아이유 · 2024", row("ko1", "Love wins all"), row("ko2", "Shopper")))
+        assertEquals(listOf("아이유", "아이유"), songs.map { it.artist })
+    }
+
+    @Test
+    fun aJapaneseAlbumHeaderCreditsItsBareTracks() {
+        val song = InnertubeParser.collectSongsDeep(albumPage("アルバム • YUI • 2012", row("ja1", "CHE.R.RY"))).single()
+        assertEquals("YUI", song.artist)
+        assertNotEquals("Unknown artist", song.artist)
+    }
 }

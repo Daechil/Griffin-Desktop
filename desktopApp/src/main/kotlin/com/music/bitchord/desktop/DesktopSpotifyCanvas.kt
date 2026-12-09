@@ -349,6 +349,7 @@ internal object DesktopSpotifyToken {
         cachedAccessToken = null
         accessTokenExpiresAtMs = 0L
         retryAfterMs = 0L
+        com.music.bitchord.data.spotify.SpotifyLibrary.clearCache()
     }
 
     @Synchronized

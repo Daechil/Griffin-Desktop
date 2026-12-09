@@ -105,4 +105,36 @@ class TrackMatcherAccentsTest {
         // A bracketed guest is still packaging.
         assertEquals("song", TrackMatcher.parseTitle("Song (with Someone)").core)
     }
+
+    @Test
+    fun aTitleThatIsAllBracketIsStillTheTitle() {
+        val nice = TrackMatcher.parseTitle("(Nice Dream)")
+        assertEquals("nicedream", nice.core)
+        assertTrue(nice.context.isEmpty())
+        assertEquals("sic", TrackMatcher.parseTitle("(sic)").core)
+        assertEquals("꿈", TrackMatcher.parseTitle("(꿈)").core)
+        assertEquals("nicedream", TrackMatcher.parseTitle("(Nice Dream) (Remastered 2009)").core)
+        val acoustic = TrackMatcher.parseTitle("(Nice Dream) (Acoustic)")
+        assertEquals("nicedream", acoustic.core)
+        assertEquals(setOf("acoustic"), acoustic.versions)
+    }
+
+    @Test
+    fun aTitleThatIsAllBracketHasSomethingToAskAndMatches() {
+        assertTrue("sic" in TrackMatcher.queries(TrackMatcher.Target("(sic)", "Slipknot")))
+        assertTrue(TrackMatcher.queries(TrackMatcher.Target("(Nice Dream)", "Radiohead")).isNotEmpty())
+        assertTrue(TrackMatcher.queries(TrackMatcher.Target("(꿈)", "아이유")).isNotEmpty())
+        assertTrue(TrackMatcher.matches(song("(Nice Dream)", "Radiohead"), "(Nice Dream)", "Radiohead"))
+        assertTrue(TrackMatcher.matches(song("Nice Dream", "Radiohead"), "(Nice Dream)", "Radiohead"))
+        assertTrue(TrackMatcher.matches(song("(sic)", "Slipknot"), "(sic)", "Slipknot"))
+        assertFalse(TrackMatcher.matches(song("(Nice Dream) (Acoustic)", "Radiohead"), "(Nice Dream)", "Radiohead"))
+    }
+
+    @Test
+    fun aPackagingOnlyBracketIsNoTitle() {
+        assertEquals("", TrackMatcher.parseTitle("(Official Video)").core)
+        assertEquals("", TrackMatcher.parseTitle("(feat. IU)").core)
+        assertEquals("", TrackMatcher.parseTitle("(Live)").core)
+        assertTrue(TrackMatcher.queries(TrackMatcher.Target("(Official Video)", "Radiohead")).isEmpty())
+    }
 }

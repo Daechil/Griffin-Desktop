@@ -400,9 +400,12 @@ object TrackMatcher {
 
         // Bracketed asides, innermost first: "(From "Satyamev Jayate")",
         // "[Official Audio]", "(Live at Wembley)".
+        // Asides that read as a title, kept in case nothing else is: "(Nice Dream)".
+        val titleAsides = mutableListOf<String>()
         repeat(BRACKET_PASSES) {
             if (!BRACKETED.containsMatchIn(text)) return@repeat
             text = BRACKETED.replace(text) { match ->
+                titleAside(match.groupValues[1])?.let(titleAsides::add)
                 classify(match.groupValues[1], versions, context)
                 " "
             }
@@ -445,15 +448,20 @@ object TrackMatcher {
         // chooses to print it.
         text = text.replace(FEATURING, " ")
 
+        // A title that is all aside — Radiohead's "(Nice Dream)", "(sic)" — would
+        // otherwise leave an empty core that matches and asks for nothing.
+        if (titleWords(text).isEmpty()) titleAsides.firstOrNull()?.let { aside ->
+            text = aside
+            context -= titleWords(aside).toSet()
+        }
+
         // CJK languages do not use spaces between
         // words. Standard word splitting and non-alphanumeric filtering fragment
         // these titles into empty or broken strings, so CJK titles keep their
         // raw character sequence intact (stripping only punctuation and whitespace).
         val containsCJK = text.any { Character.UnicodeBlock.of(it) in CJK_BLOCKS }
 
-        var words = text.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
-            .filter { it.isNotEmpty() && it !in JOINING_WORDS }
+        var words = titleWords(text)
         // "Paniyon Sa Full Song", "Tum Hi Ho Audio" — an upload's trailing
         // label, printed without brackets to hang it on. The unambiguous take
         // markers get the same treatment ("Kizuna No Kiseki Instrumental"):
@@ -484,6 +492,22 @@ object TrackMatcher {
             versions = versions,
             context = context,
         )
+    }
+
+    private fun titleWords(text: String): List<String> = text.split(WORD_SPLIT)
+        .map { it.replace(NON_ALNUM, "") }
+        .filter { it.isNotEmpty() && it !in JOINING_WORDS }
+
+    /**
+     * [segment] without its feat. credit when it could be the title itself, or null
+     * when it is packaging, a take or a guest credit ("Official Video", "Live", "feat. IU").
+     */
+    private fun titleAside(segment: String): String? {
+        val aside = segment.replace(FEATURING, " ")
+        val words = aside.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.all { it in NOISE_WORDS }) return null
+        if (words.joinToString("") in NEUTRAL_SEGMENTS || words.any { it in VERSION_WORDS }) return null
+        return aside
     }
 
     /**
