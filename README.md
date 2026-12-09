@@ -10,6 +10,7 @@
 
 <br/>
 
+[![Latest release](https://img.shields.io/github/v/release/Daechil/Griffin-Desktop?style=for-the-badge&labelColor=0d1117&label=release)](https://github.com/Daechil/Griffin-Desktop/releases/latest)
 [![Beta](https://img.shields.io/github/v/release/Daechil/Griffin-Desktop?include_prereleases&filter=*-beta*&style=for-the-badge&labelColor=0d1117&label=beta&color=orange)](https://github.com/Daechil/Griffin-Desktop/releases)
 [![Griffin](https://img.shields.io/badge/Android-Griffin-fa233b?style=for-the-badge&labelColor=0d1117)](https://github.com/Daechil/Griffin)
 [![Based on](https://img.shields.io/badge/based%20on-BitChord%201.10.1-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
@@ -20,7 +21,7 @@
 > [!IMPORTANT]
 > 안드로이드 앱 [**Griffin**](https://github.com/Daechil/Griffin)의 Windows 데스크톱판이에요. [BitChord](https://github.com/kushagrasinghx/BitChord) **1.10.1**을 바탕으로 만든 **비공식 한국어 포크**예요.
 > 원작자와는 관련이 없고, YouTube·Google·Anthropic·Tidal·Qobuz와도 관련이 없어요.
-> 현재 **2.0 베타 릴리스**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases)에 올라와 있어요.
+> 현재 **2.0 정식 릴리스**가 [GitHub Releases](https://github.com/Daechil/Griffin-Desktop/releases/latest)에 올라와 있어요.
 
 ---
 
@@ -40,11 +41,11 @@
 
 ## 설치 (Windows x64)
 
-1. [**GitHub Releases**](https://github.com/Daechil/Griffin-Desktop/releases)에서 최신 버전 파일을 받아요.
+1. [**GitHub Releases**](https://github.com/Daechil/Griffin-Desktop/releases/latest)에서 최신 버전 파일을 받아요.
    - `Griffin-<버전>-windows-x64.msi` 또는 `Griffin-<버전>-windows-x64-setup.exe` (**설치판** — 권장: 바탕화면/시작 메뉴 등록 및 자동 업데이트 지원)
    - `Griffin-<버전>-windows-x64-portable.zip` (**무설치판** — 압축을 풀고 `Griffin.exe` 실행)
 2. 코드 서명이 없어서 Windows SmartScreen이 '알 수 없는 게시자' 경고를 띄울 수 있어요. **추가 정보 › 실행**을 누르면 정상 설치돼요.
-3. `v2.0.0-beta.4` 이상 설치판을 쓰면 **설정 › 일반 › 업데이트**에서 다음 베타/정식 버전을 자동으로 내려받고 적용할 수 있어요.
+3. `v2.0.0` 이상 설치판을 쓰면 **설정 › 일반 › 업데이트**에서 다음 정식/베타 버전을 자동으로 내려받고 적용할 수 있어요.
 
 ---
 
