@@ -210,6 +210,32 @@ class DesktopSourceMatchTest {
         assertTrue(DesktopSourceRegistry.hasYouTubeOriginal(target))
     }
 
+    @Test
+    fun `robot by hangul artist skips unrelated tracks and matches spaced lee young ji via lee youngji`() = runBlocking {
+        val original = DesktopLossless.otherNames
+        DesktopLossless.otherNames = { _, _, onCandidate -> onCandidate(OriginalNames.Name("ROBOT", "LEE YOUNGJI")) }
+        try {
+            val robot = song("yt-robot", "ROBOT", "이영지", "3:30")
+            val found = DesktopLossless.matchRows(
+                label = "Tidal",
+                song = robot,
+                search = { query ->
+                    when (query.lowercase()) {
+                        "robot" -> listOf(song("wrong", "Robot", "Trip Lee", "3:30"))
+                        "robot lee youngji" -> listOf(
+                            song("wrong-trip", "Robot", "Trip Lee", "3:30"),
+                            song("right-robot", "ROBOT", "Lee Young Ji", "3:30"),
+                        )
+                        else -> emptyList()
+                    }
+                },
+            )
+            assertEquals(listOf("right-robot"), found.map { it.videoId })
+        } finally {
+            DesktopLossless.otherNames = original
+        }
+    }
+
     private suspend fun withAddon(
         search: String,
         streams: Map<String, Pair<Int, String>>,

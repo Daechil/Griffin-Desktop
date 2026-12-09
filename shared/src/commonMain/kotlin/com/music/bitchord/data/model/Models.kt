@@ -736,6 +736,8 @@ data class ArtistPage(
     val radio: WatchTarget? = null,
     /** The header's Shuffle button: the artist's own catalogue, shuffled. */
     val shuffle: WatchTarget? = null,
+    /** Parameters for the linked top-songs browse request, when present. */
+    val moreSongsParams: String? = null,
 )
 
 /**

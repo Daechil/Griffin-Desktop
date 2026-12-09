@@ -899,9 +899,9 @@ object YtMusicRepository {
      * nobody is watching — the library sync, an artist's back catalogue. For
      * anything a screen is waiting on, use [browseSongs] and [moreSongs].
      */
-    private suspend fun songsPaged(browseId: String): List<Song> {
+    private suspend fun songsPaged(browseId: String, params: String? = null): List<Song> {
         val out = LinkedHashMap<String, Song>()
-        var response = Innertube.browse(browseId)
+        var response = Innertube.browse(browseId, params)
         if (browseId.startsWith("MPREb")) {
             val albumRows = InnertubeParser.collectSongsDeep(response).size
             albumPlaylistOf(response, albumRows)?.let { response = it }
@@ -1174,7 +1174,7 @@ object YtMusicRepository {
         coroutineScope {
             val fullSongsDeferred = async {
                 page.moreSongsBrowseId?.let { playlistId ->
-                    runCatchingCancellable { songsPaged(playlistId) }.getOrNull()
+                    runCatchingCancellable { songsPaged(playlistId, page.moreSongsParams) }.getOrNull()
                 }
             }
             val shelvesDeferred = page.sections.map { shelf ->

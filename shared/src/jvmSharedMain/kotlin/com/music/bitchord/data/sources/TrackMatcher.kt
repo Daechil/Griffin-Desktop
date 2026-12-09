@@ -121,6 +121,9 @@ object TrackMatcher {
                 want.any { w -> have.any { h -> sameArtist(w, h) } }
     }
 
+    /** Whether [artist] contains Latin letters or digits that Western catalogues can index under. */
+    fun hasLatinArtistName(artist: String): Boolean = hasFilingLatin(normalize(artist))
+
     // ── Judging ─────────────────────────────────────────────────────────────
 
     /**
@@ -290,7 +293,9 @@ object TrackMatcher {
         // people. This exact exception is what admitted the 3:30 Lovely
         // track for Yo Yo Honey Singh's 3:31 "Brown Rang" video.
             ?: CREDITS_DISAGREE.takeIf {
-                !target.isVideo && withinSeconds(candidate, target, CREDIT_OVERRIDE_SEC)
+                !target.isVideo &&
+                    withinSeconds(candidate, target, CREDIT_OVERRIDE_SEC) &&
+                    canWaiveArtistCredit(target.artist, candidate.artist, wanted)
             }
             ?: return null
         val explicit = explicitScore(target.isExplicit, candidate.isExplicit) ?: return null
@@ -789,7 +794,25 @@ object TrackMatcher {
         .filter { it.isNotEmpty() }
         .toSet()
 
-    private fun sameArtist(a: List<String>, b: List<String>) = runOf(a, b) || runOf(b, a)
+    private fun sameArtist(a: List<String>, b: List<String>): Boolean {
+        if (runOf(a, b) || runOf(b, a)) return true
+        // Romanised and stylized names often split differently across catalogues
+        // ("LEE YOUNGJI" vs "Lee Young Ji", "BIGBANG" vs "BIG BANG", "NewJeans" vs "New Jeans").
+        val joined = a.joinToString("")
+        return joined.length >= 4 && joined == b.joinToString("")
+    }
+
+    /**
+     * Whether an exact runtime may stand in for a missing credit overlap (e.g. film composer vs singer).
+     *
+     * Refused for single-word titles ("ROBOT", "Home", "Stay") where unrelated tracks routinely land
+     * within ±2 s, and across script boundaries (e.g. "이영지" vs "Trip Lee") so a non-Latin artist
+     * reaches [OriginalNames] instead of matching an unrelated Western row first.
+     */
+    private fun canWaiveArtistCredit(wantedArtist: String, gotArtist: String, wantedTitle: TitleParts): Boolean {
+        if (wantedTitle.words.size < 2) return false
+        return hasFilingLatin(normalize(wantedArtist)) == hasFilingLatin(normalize(gotArtist))
+    }
 
     /** Whether [outer] contains [inner] as a run of whole words. */
     private fun runOf(outer: List<String>, inner: List<String>): Boolean {

@@ -137,4 +137,32 @@ class TrackMatcherAccentsTest {
         assertEquals("", TrackMatcher.parseTitle("(Live)").core)
         assertTrue(TrackMatcher.queries(TrackMatcher.Target("(Official Video)", "Radiohead")).isEmpty())
     }
+
+    @Test
+    fun spacedAndJoinedRomanisedArtistSpellingsMatch() {
+        assertTrue(TrackMatcher.sharesArtist("LEE YOUNGJI", "Lee Young Ji"))
+        assertTrue(TrackMatcher.sharesArtist("Park Hyoshin", "Park Hyo Shin"))
+        assertTrue(TrackMatcher.sharesArtist("Jung Kook", "Jungkook"))
+        assertFalse(TrackMatcher.sharesArtist("LEE YOUNGJI", "Trip Lee"))
+        assertFalse(TrackMatcher.sharesArtist("Queen", "Queens of the Stone Age"))
+        assertFalse(TrackMatcher.sharesArtist("A B", "AB"))
+    }
+
+    @Test
+    fun singleWordOrCrossScriptTitlesNeverWaiveArtistCredit() {
+        val robotHangul = TrackMatcher.Target("ROBOT", "이영지", durationSec = 210)
+        val robotEnglish = TrackMatcher.Target("ROBOT", "Lee Young Ji", durationSec = 210)
+        val unrelated = song("Robot", "Space 92").copy(durationText = "3:30", albumName = "ROBOT")
+        assertNull(TrackMatcher.best(listOf(unrelated), robotHangul))
+        assertNull(TrackMatcher.best(listOf(unrelated), robotEnglish))
+
+        val multiWordCrossScript = TrackMatcher.Target("Stay With Me", "이영지", durationSec = 172)
+        val wrongSinger = song("Stay With Me", "Sam Smith").copy(durationText = "2:52")
+        assertNull(TrackMatcher.best(listOf(wrongSinger), multiWordCrossScript))
+
+        // Existing multi-word Latin composer-vs-singer tolerance remains intact.
+        val pritamTarget = TrackMatcher.Target("Jhak Maar Ke", "Pritam", durationSec = 233)
+        val neeraRow = song("Jhak Maar Ke", "Neeraj Shridhar").copy(durationText = "3:53")
+        assertEquals(neeraRow, TrackMatcher.best(listOf(neeraRow), pritamTarget))
+    }
 }
