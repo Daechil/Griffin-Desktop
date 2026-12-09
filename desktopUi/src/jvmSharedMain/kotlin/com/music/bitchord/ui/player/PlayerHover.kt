@@ -12,6 +12,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 
 /**
  * How far the pointer has settled over a player control, 0 to 1, animated.
@@ -48,6 +50,7 @@ internal fun Modifier.playerHoverDisc(alpha: Float = PLAYER_HOVER_DISC_ALPHA): M
     val hover = rememberPlayerHover(interaction)
     return this
         .hoverable(interaction)
+        .pointerHoverIcon(PointerIcon.Hand)
         .drawBehind {
             val level = hover.value
             if (level <= 0.01f) return@drawBehind

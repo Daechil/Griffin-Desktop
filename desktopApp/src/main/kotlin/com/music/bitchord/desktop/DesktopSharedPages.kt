@@ -1,7 +1,14 @@
 package com.music.bitchord.desktop
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -37,7 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -278,12 +288,35 @@ internal fun DesktopPlayPill(
     iconOnly: Boolean = false,
     size: Dp = 50.dp,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val pillBg by animateColorAsState(
+        targetValue = when {
+            pressed -> Color.White.copy(alpha = 0.84f)
+            hovered -> Color.White.copy(alpha = 0.92f)
+            else -> Color.White
+        },
+        animationSpec = tween(110),
+        label = "desktopPlayPillBg",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = tween(90),
+        label = "desktopPlayPillScale",
+    )
     Row(
         Modifier
             .then(if (iconOnly) Modifier.size(size) else Modifier.height(size))
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
-            .background(Color.White)
-            .clickable(onClick = onClick)
+            .background(pillBg)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .then(if (iconOnly) Modifier else Modifier.padding(horizontal = 32.dp)),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -312,12 +345,35 @@ internal fun DesktopCircleButton(
     onClick: () -> Unit,
     size: Dp = 50.dp,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val circleBg by animateColorAsState(
+        targetValue = when {
+            pressed -> Color.White.copy(alpha = 0.24f)
+            hovered -> Color.White.copy(alpha = 0.18f)
+            else -> Color.White.copy(alpha = 0.12f)
+        },
+        animationSpec = tween(110),
+        label = "desktopCircleButtonBg",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = tween(90),
+        label = "desktopCircleButtonScale",
+    )
     Box(
         Modifier
             .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.12f))
-            .clickable(onClick = onClick),
+            .background(circleBg)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription, tint = Color.White, modifier = Modifier.size(size * 0.44f))

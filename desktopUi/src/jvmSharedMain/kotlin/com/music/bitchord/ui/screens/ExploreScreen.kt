@@ -4,6 +4,7 @@ import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,17 +29,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +62,8 @@ import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShimmerBox
 import com.music.bitchord.ui.components.feedSkeleton
+import com.music.bitchord.ui.components.rememberDesktopHoverFraction
+import com.music.bitchord.ui.components.rememberDesktopMediaHover
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,11 +176,17 @@ private fun MoodGenreCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val (interaction, artworkScale) = rememberDesktopMediaHover(hoverScale = 1.03f)
+    val hoverFraction by rememberDesktopHoverFraction(interaction)
     MoodGenreSleeve(
         item = item,
+        artworkScale = artworkScale.value,
+        hoverFraction = hoverFraction,
         modifier = modifier
             .heightIn(min = minHeight)
             .clip(MOOD_CARD_SHAPE)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick),
     )
 }
@@ -190,9 +204,20 @@ fun MoodGenreSleeve(
     item: MoodGenre,
     modifier: Modifier = Modifier,
     titleStyle: TextStyle = MaterialTheme.typography.titleMedium,
+    artworkScale: Float = 1f,
+    hoverFraction: Float = 0f,
 ) {
     val tone = remember(item.stripeColor, item.title) { moodTone(item) }
-    Box(modifier = modifier.background(tone.stripe)) {
+    Box(
+        modifier = modifier
+            .background(tone.stripe)
+            .drawWithContent {
+                drawContent()
+                if (hoverFraction > 0.005f) {
+                    drawRect(Color.White.copy(alpha = 0.06f * hoverFraction))
+                }
+            },
+    ) {
         Box(Modifier.matchParentSize()) {
             Box(
                 Modifier
@@ -207,7 +232,12 @@ fun MoodGenreSleeve(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         colorFilter = tone.duotone,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = artworkScale
+                                scaleY = artworkScale
+                            },
                     )
                 }
             }

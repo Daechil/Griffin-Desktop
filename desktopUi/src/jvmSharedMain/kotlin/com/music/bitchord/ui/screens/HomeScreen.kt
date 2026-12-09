@@ -12,7 +12,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import com.music.bitchord.ui.components.DesktopUiRadius
+import com.music.bitchord.ui.components.desktopButtonHover
+import com.music.bitchord.ui.components.desktopRowHover
 import com.music.bitchord.ui.components.longPressMenuClickable
+import com.music.bitchord.ui.components.rememberDesktopHoverFraction
+import com.music.bitchord.ui.components.rememberDesktopMediaHover
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -421,6 +432,7 @@ fun CompactTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .desktopRowHover(horizontalInset = 0.dp)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress)
             .padding(vertical = 4.dp),
@@ -550,6 +562,7 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
             }
         }
         if (onShowAll != null) {
+            val showAllInteraction = remember { MutableInteractionSource() }
             Text(
                 text = stringResource(Res.string.show_all),
                 style = MaterialTheme.typography.titleSmall,
@@ -557,8 +570,10 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier
-                    .clickable(onClick = onShowAll)
-                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                    .clip(CircleShape)
+                    .desktopButtonHover(hoverAlpha = 0.10f, interactionSource = showAllInteraction)
+                    .clickable(interactionSource = showAllInteraction, indication = null, onClick = onShowAll)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
     }
@@ -802,8 +817,12 @@ fun VideoShelfCard(
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     placeholderColor: Color = MaterialTheme.colorScheme.surfaceVariant,
 ) {
+    val (interaction, artScale) = rememberDesktopMediaHover(hoverScale = 1.025f)
+    val hoverFraction by rememberDesktopHoverFraction(interaction)
     Column(
         modifier = modifier
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
     ) {
@@ -811,9 +830,15 @@ fun VideoShelfCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(VIDEO_ASPECT)
-                .clip(RoundedCornerShape(12.dp))
-                .thumbnailBorder(RoundedCornerShape(12.dp))
-                .background(placeholderColor),
+                .clip(RoundedCornerShape(DesktopUiRadius.Md))
+                .thumbnailBorder(RoundedCornerShape(DesktopUiRadius.Md))
+                .background(placeholderColor)
+                .drawWithContent {
+                    drawContent()
+                    if (hoverFraction > 0.005f) {
+                        drawRect(Color.White.copy(alpha = 0.06f * hoverFraction))
+                    }
+                },
         ) {
             AsyncImage(
                 // Video stills are not resizable googleusercontent art; the
@@ -821,7 +846,13 @@ fun VideoShelfCard(
                 model = item.thumbnailUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = artScale.value
+                        scaleX = s
+                        scaleY = s
+                    },
             )
             if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
         }
@@ -864,15 +895,26 @@ internal fun NewShelfCard(
     /** A full-colour mark drawn in place of [icon], for a card that stands for a brand. */
     logo: DrawableResource? = null,
 ) {
+    val (interaction, iconScale) = rememberDesktopMediaHover(hoverScale = 1.03f)
+    val hoverFraction by rememberDesktopHoverFraction(interaction)
     Column(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .clip(RoundedCornerShape(DesktopUiRadius.Md))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .drawWithContent {
+                    drawContent()
+                    if (hoverFraction > 0.005f) {
+                        drawRect(Color.White.copy(alpha = 0.06f * hoverFraction))
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             if (logo != null) {
@@ -882,14 +924,26 @@ internal fun NewShelfCard(
                     painter = painterResource(logo),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .graphicsLayer {
+                            val s = iconScale.value
+                            scaleX = s
+                            scaleY = s
+                        },
                 )
             } else {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer {
+                            val s = iconScale.value
+                            scaleX = s
+                            scaleY = s
+                        },
                 )
             }
         }
@@ -953,8 +1007,12 @@ internal fun ShelfCard(
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
 ) {
+    val (interaction, artScale) = rememberDesktopMediaHover(hoverScale = 1.025f)
+    val hoverFraction by rememberDesktopHoverFraction(interaction)
     Column(
         modifier = modifier
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
     ) {
@@ -965,7 +1023,13 @@ internal fun ShelfCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .clip(RoundedCornerShape(DesktopUiRadius.Md))
+                        .drawWithContent {
+                            drawContent()
+                            if (hoverFraction > 0.005f) {
+                                drawRect(Color.White.copy(alpha = 0.06f * hoverFraction))
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     MeshGradientBackground(
@@ -978,7 +1042,13 @@ internal fun ShelfCard(
                         imageVector = BitChordIcons.Download,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .graphicsLayer {
+                                val s = artScale.value
+                                scaleX = s
+                                scaleY = s
+                            },
                     )
                 }
             }
@@ -1007,15 +1077,27 @@ internal fun ShelfCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .thumbnailBorder(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .clip(RoundedCornerShape(DesktopUiRadius.Md))
+                        .thumbnailBorder(RoundedCornerShape(DesktopUiRadius.Md))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .drawWithContent {
+                            drawContent()
+                            if (hoverFraction > 0.005f) {
+                                drawRect(Color.White.copy(alpha = 0.06f * hoverFraction))
+                            }
+                        },
                 ) {
                     AsyncImage(
                         model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
                         contentDescription = null,
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = artScale.value
+                                scaleX = s
+                                scaleY = s
+                            },
                     )
                     if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
                 }

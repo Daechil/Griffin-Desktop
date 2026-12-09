@@ -2,8 +2,14 @@ package com.music.bitchord.ui.components
 
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,11 +31,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 /**
@@ -65,6 +77,22 @@ fun SearchField(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val onSurface = LocalSearchFieldOnSurface.current
+    val fieldInteraction = remember { MutableInteractionSource() }
+    val fieldHovered by fieldInteraction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val light = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val borderBase = if (light) Color.Black else Color.White
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            focused -> borderBase.copy(alpha = if (light) 0.28f else 0.24f)
+            fieldHovered -> borderBase.copy(alpha = if (light) 0.16f else 0.15f)
+            else -> borderBase.copy(alpha = 0.08f)
+        },
+        animationSpec = tween(120),
+        label = "searchFieldBorderColor",
+    )
+    val shape = RoundedCornerShape(11.dp)
     // Both ways of saying "search this" do the same two things, so they're
     // written once here rather than twice.
     val submit = {
@@ -75,13 +103,16 @@ fun SearchField(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (LocalSearchFieldOnSurface.current) {
+                if (onSurface) {
                     Modifier.fillMaxHeight()
                 } else {
                     // Minimum height keeps the pill steady while growing safely at larger font scales.
                     Modifier
                         .heightIn(min = 46.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(11.dp))
+                        .clip(shape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+                        .border(1.dp, borderColor, shape)
+                        .hoverable(fieldInteraction)
                 },
             )
             // Asymmetric: the magnifier and clear controls keep >= 40dp touch
@@ -93,17 +124,28 @@ fun SearchField(
         // text field is the search affordance on every platform — and now that
         // pressing it is the only thing that runs a search, leaving it
         // decorative would mean the keyboard's own key was the single way in.
+        val searchButtonInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .clickable(enabled = query.isNotBlank(), onClick = submit),
+                .desktopButtonHover(
+                    enabled = query.isNotBlank(),
+                    hoverAlpha = 0.10f,
+                    interactionSource = searchButtonInteraction,
+                )
+                .clickable(
+                    interactionSource = searchButtonInteraction,
+                    indication = null,
+                    enabled = query.isNotBlank(),
+                    onClick = submit,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Rounded.Search,
                 contentDescription = stringResource(Res.string.search),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (focused) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -136,17 +178,20 @@ fun SearchField(
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(focusRequester),
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focused = it.isFocused },
             )
         }
         // Emptying the field is also how the recent searches are got back to,
         // so it needs to be one tap rather than a held backspace.
         if (query.isNotEmpty()) {
+            val clearInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable {
+                    .desktopButtonHover(hoverAlpha = 0.12f, interactionSource = clearInteraction)
+                    .clickable(interactionSource = clearInteraction, indication = null) {
                         onQueryChange("")
                         // Clearing is an edit, not a dismissal: leave the user
                         // ready to immediately type their next search.

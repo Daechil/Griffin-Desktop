@@ -5,9 +5,15 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -162,13 +168,29 @@ fun PillSegmentedControl(
                     )
                 }
                 options.forEachIndexed { index, label ->
+                    val interactive = enabled && index !in disabled
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val hoverAlpha by animateFloatAsState(
+                        targetValue = if (interactive && hovered && index != selected) {
+                            if (light) 0.05f else 0.07f
+                        } else {
+                            0f
+                        },
+                        animationSpec = if (reduceAnimation) snap() else tween(120),
+                        label = "segmentHoverAlpha",
+                    )
                     Box(
                         modifier = Modifier
                             .atX(starts[index])
                             .width(with(density) { widths[index].toDp() })
+                            .clip(PillShape)
+                            .background(if (hoverAlpha > 0.001f) labelColor.copy(alpha = hoverAlpha) else Color.Transparent)
+                            .hoverable(interaction, enabled = interactive)
+                            .then(if (interactive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                             .clickable(
-                                enabled = enabled && index !in disabled,
-                                interactionSource = null,
+                                enabled = interactive,
+                                interactionSource = interaction,
                                 indication = null,
                             ) {
                                 if (index != selected) {

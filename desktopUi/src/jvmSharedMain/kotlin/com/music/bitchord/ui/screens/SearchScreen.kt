@@ -10,14 +10,24 @@ import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import com.music.bitchord.ui.components.DesktopUiRadius
 import com.music.bitchord.ui.components.PillSegmentedControl
+import com.music.bitchord.ui.components.desktopButtonHover
+import com.music.bitchord.ui.components.desktopRowHover
 import com.music.bitchord.ui.components.longPressMenuClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +56,7 @@ import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,12 +66,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -527,18 +541,40 @@ private fun TopResultCard(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardHovered by cardInteraction.collectIsHoveredAsState()
+    val cardBorder by animateColorAsState(
+        targetValue = if (cardHovered) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(140),
+        label = "topResultCardBorder",
+    )
+    val cardFill by animateColorAsState(
+        targetValue = if (cardHovered) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(140),
+        label = "topResultCardFill",
+    )
+    val cardShape = RoundedCornerShape(DesktopUiRadius.Md)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 18.dp, bottom = 8.dp)
+            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp)
+            .clip(cardShape)
+            .background(cardFill)
+            .border(1.dp, cardBorder, cardShape)
+            .hoverable(cardInteraction)
+            .pointerHoverIcon(PointerIcon.Hand)
             .longPressMenuClickable(onClick = onPlay, onLongClick = onLongPress)
-            .contextClick(onLongPress),
+            .contextClick(onLongPress)
+            .padding(16.dp),
     ) {
         Text(
             text = stringResource(Res.string.search_top_result),
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -546,7 +582,10 @@ private fun TopResultCard(
                 model = song.thumbnailUrl?.artworkAt(ROW_ART_PX),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.trackArtSize(72.dp, song.isVideo).clip(RoundedCornerShape(10.dp)),
+                modifier = Modifier
+                    .trackArtSize(72.dp, song.isVideo)
+                    .clip(RoundedCornerShape(DesktopUiRadius.Sm))
+                    .thumbnailBorder(RoundedCornerShape(DesktopUiRadius.Sm)),
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -572,11 +611,15 @@ private fun TopResultCard(
                 iconSize = 24.dp,
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
+            Button(
                 onClick = onPlay,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
@@ -584,7 +627,9 @@ private fun TopResultCard(
             }
             OutlinedButton(
                 onClick = onPlaylist,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
@@ -641,6 +686,7 @@ private fun SuggestionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .desktopRowHover(horizontalInset = 8.dp)
             .clickable(onClick = onClick)
             .padding(
                 start = PAGE_GUTTER,
@@ -669,11 +715,13 @@ private fun SuggestionRow(
             modifier = Modifier.weight(1f),
         )
         if (onFill != null) {
+            val fillInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onFill),
+                    .desktopButtonHover(hoverAlpha = 0.12f, interactionSource = fillInteraction)
+                    .clickable(interactionSource = fillInteraction, indication = null, onClick = onFill),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -767,6 +815,7 @@ private fun TypeaheadSongRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.background)
+                .desktopRowHover(horizontalInset = 8.dp)
                 .longPressMenuClickable(
                     onClick = onClick,
                     onLongClick = onLongPress,
@@ -839,13 +888,15 @@ private fun LazyListScope.recentSearches(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
+            val clearInteraction = remember { MutableInteractionSource() }
             Text(
                 text = stringResource(Res.string.clear),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .clickable(onClick = onClear)
+                    .desktopButtonHover(hoverAlpha = 0.10f, interactionSource = clearInteraction)
+                    .clickable(interactionSource = clearInteraction, indication = null, onClick = onClear)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
@@ -887,13 +938,15 @@ private fun LazyListScope.recentAddonSearches(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
+            val clearInteraction = remember { MutableInteractionSource() }
             Text(
                 text = stringResource(Res.string.clear),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .clickable(onClick = onClear)
+                    .desktopButtonHover(hoverAlpha = 0.10f, interactionSource = clearInteraction)
+                    .clickable(interactionSource = clearInteraction, indication = null, onClick = onClear)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
@@ -902,6 +955,7 @@ private fun LazyListScope.recentAddonSearches(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .desktopRowHover(horizontalInset = 8.dp)
                 .clickable { onClick(term) }
                 .padding(start = PAGE_GUTTER, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -921,11 +975,13 @@ private fun LazyListScope.recentAddonSearches(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val removeTermInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable { onRemove(term) },
+                    .desktopButtonHover(hoverAlpha = 0.12f, interactionSource = removeTermInteraction)
+                    .clickable(interactionSource = removeTermInteraction, indication = null) { onRemove(term) },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -963,6 +1019,7 @@ private fun RecentSearchEntityRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.background)
+                .desktopRowHover(horizontalInset = 8.dp)
                 .longPressMenuClickable(
                     onClick = onClick,
                     onLongClick = onLongPress,
@@ -1004,11 +1061,13 @@ private fun RecentSearchEntityRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val removeEntityInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onRemove),
+                    .desktopButtonHover(hoverAlpha = 0.12f, interactionSource = removeEntityInteraction)
+                    .clickable(interactionSource = removeEntityInteraction, indication = null, onClick = onRemove),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1028,6 +1087,7 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .desktopRowHover(horizontalInset = 8.dp)
             .longPressMenuClickable(
                 onClick = onClick,
                 onLongClick = onLongPress,

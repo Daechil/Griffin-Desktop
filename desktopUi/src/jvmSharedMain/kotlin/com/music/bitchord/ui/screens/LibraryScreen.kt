@@ -59,6 +59,7 @@ import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
+import com.music.bitchord.ui.components.desktopRowHover
 import com.music.bitchord.ui.components.libraryGrid
 import com.music.bitchord.ui.components.librarySkeleton
 
@@ -249,6 +250,7 @@ private fun LibraryLinkList(links: List<LibraryLink>, onClick: (ShelfItem) -> Un
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 54.dp)
+                    .desktopRowHover(horizontalInset = 8.dp)
                     .clickable { onClick(link.item) }
                     .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
             ) {
@@ -281,7 +283,7 @@ private fun LibraryLinkList(links: List<LibraryLink>, onClick: (ShelfItem) -> Un
                 Icon(
                     imageVector = BitChordIcons.ChevronRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .78f),
                     modifier = Modifier.size(20.dp),
                 )
             }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,7 +61,7 @@ internal fun DesktopSidePanelColumn(
             fadeOut(tween(SLIDE_MS / 2)),
     ) {
         Row(Modifier.width(SIDE_PANEL_WIDTH).fillMaxHeight()) {
-            Box(Modifier.width(1.dp).fillMaxHeight().background(DesktopDivider))
+            Box(Modifier.width(1.dp).fillMaxHeight().background(desktopChromeDivider()))
             Crossfade(
                 targetState = shown ?: return@Row,
                 animationSpec = tween(CROSSFADE_MS),
@@ -97,6 +98,9 @@ internal fun DesktopSidePanelColumn(
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
+                        }
+                        if (which == DesktopSidePanel.LYRICS) {
+                            HorizontalDivider(thickness = 1.dp, color = desktopChromeDivider())
                         }
                         Box(
                             Modifier

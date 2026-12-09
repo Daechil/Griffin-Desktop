@@ -108,6 +108,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.vectorResource
 import androidx.compose.ui.layout.layout
@@ -201,6 +203,7 @@ internal fun PlaybackOriginCaption(
         textAlign = textAlign,
         modifier = modifier
             .additiveChrome(chrome)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
             .padding(contentPadding),
     )
@@ -368,6 +371,7 @@ private fun MixingLabel(pulse: MixPulse, modifier: Modifier = Modifier) {
             // Opens the mix view. Plain text that takes taps: no padding, no
             // ripple, so it lays out exactly as the label always did and
             // nothing around it moves when it appears.
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1327,6 +1331,7 @@ private fun TransportGlyph(
                     diameter = PLAYER_PRESS_CIRCLE_DIAMETER,
                 ) else Modifier,
             )
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1639,6 +1644,7 @@ private fun PillSegment(
             .additiveChrome(chrome && !vibrant)
             .background(Color.White.copy(alpha = segmentAlpha))
             .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -1885,6 +1891,8 @@ private fun BottomGlyph(
                     Modifier
                 },
             )
+            .then(if (!highlighted) Modifier.playerHoverDisc(0.10f) else Modifier)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1932,7 +1940,7 @@ internal fun Modifier.opensPage(browseId: String?, onOpen: (String) -> Unit): Mo
     if (browseId == null) {
         this
     } else {
-        clip(LinkPressShape).clickable { onOpen(browseId) }
+        clip(LinkPressShape).pointerHoverIcon(PointerIcon.Hand).clickable { onOpen(browseId) }
     }
 
 /**

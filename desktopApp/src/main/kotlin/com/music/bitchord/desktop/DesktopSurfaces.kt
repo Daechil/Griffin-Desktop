@@ -1,9 +1,12 @@
 package com.music.bitchord.desktop
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -34,6 +37,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 // The look every modal card in the app shares.
+
+internal val DesktopRadiusXs = 6.dp
+internal val DesktopRadiusSm = 8.dp
+internal val DesktopRadiusMd = 12.dp
+internal val DesktopRadiusLg = 16.dp
+
+internal val DesktopSettingsCardFill = Color(0xFF18181B)
+internal val DesktopSettingsCardBorder = Color.White.copy(alpha = 0.09f)
+internal val DesktopTextSecondary = Color(0xFFA1A1AA)
 
 /** The card fill. */
 internal val DesktopCardFill = Color(0xFA1A1A1D)
@@ -130,15 +142,33 @@ internal fun panelInset(card: Dp): Dp = if (LocalDesktopPanelIsPage.current) 0.d
 internal fun Modifier.desktopRowClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
     return if (LocalDesktopPanelIsPage.current) {
+        val rowBg by animateColorAsState(
+            targetValue = when {
+                !enabled -> Color.Transparent
+                pressed -> Color.White.copy(alpha = 0.11f)
+                hovered -> Color.White.copy(alpha = 0.075f)
+                else -> Color.Transparent
+            },
+            animationSpec = tween(120),
+            label = "desktopRowBg",
+        )
         this
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (enabled && hovered) Color.White.copy(alpha = 0.05f) else Color.Transparent)
+            .clip(RoundedCornerShape(DesktopRadiusSm))
+            .background(rowBg)
             .hoverable(interaction, enabled = enabled)
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
     } else {
+        val modalHoverBg by animateColorAsState(
+            targetValue = if (enabled && hovered) Color.White.copy(alpha = 0.055f) else Color.Transparent,
+            animationSpec = tween(120),
+            label = "desktopModalRowHover",
+        )
         this
+            .hoverable(interaction, enabled = enabled)
+            .background(modalHoverBg)
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable(enabled = enabled, onClick = onClick)
     }

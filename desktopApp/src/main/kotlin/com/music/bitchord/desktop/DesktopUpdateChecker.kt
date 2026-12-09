@@ -50,7 +50,7 @@ internal object DesktopUpdateChecker {
     private const val KEY_AUTO_UPDATE = "auto_update_enabled"
     private const val KEY_BETA_UPDATES = "beta_updates"
 
-    val currentVersion: String = System.getProperty("bitchord.version") ?: "1.8-beta1"
+    val currentVersion: String = System.getProperty("bitchord.version") ?: "2.1.0"
 
     private val json = Json { ignoreUnknownKeys = true }
 

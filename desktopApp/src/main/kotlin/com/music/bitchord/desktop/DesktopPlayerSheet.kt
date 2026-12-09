@@ -1,7 +1,9 @@
 package com.music.bitchord.desktop
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +14,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -155,15 +158,30 @@ private fun DesktopPlayerTopBar(
     ) {
         val backInteraction = remember { MutableInteractionSource() }
         val backHovered by backInteraction.collectIsHoveredAsState()
+        val backPressed by backInteraction.collectIsPressedAsState()
+        val backBg by animateColorAsState(
+            targetValue = if (backHovered || backPressed) PILL_SURFACE_HOVER else PILL_SURFACE,
+            animationSpec = tween(120),
+            label = "playerBackBg",
+        )
+        val backScale by animateFloatAsState(
+            targetValue = if (backPressed) 0.96f else 1f,
+            animationSpec = tween(90),
+            label = "playerBackScale",
+        )
         DesktopTooltip(DesktopStrings["d_close_player_shortcut", "Close player (Esc)"]) {
             Row(
                 modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = backScale
+                        scaleY = backScale
+                    }
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (backHovered) PILL_SURFACE_HOVER else PILL_SURFACE)
+                    .background(backBg)
                     .border(1.dp, PILL_BORDER, RoundedCornerShape(999.dp))
                     .hoverable(backInteraction)
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(onClick = onDismiss)
+                    .clickable(interactionSource = backInteraction, indication = null, onClick = onDismiss)
                     .padding(horizontal = 13.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -217,6 +235,17 @@ private fun DesktopPlayerTopBar(
 
             val fsInteraction = remember { MutableInteractionSource() }
             val fsHovered by fsInteraction.collectIsHoveredAsState()
+            val fsPressed by fsInteraction.collectIsPressedAsState()
+            val fsBg by animateColorAsState(
+                targetValue = if (fsHovered || fsPressed) PILL_SURFACE_HOVER else PILL_SURFACE,
+                animationSpec = tween(120),
+                label = "playerFsBg",
+            )
+            val fsScale by animateFloatAsState(
+                targetValue = if (fsPressed) 0.96f else 1f,
+                animationSpec = tween(90),
+                label = "playerFsScale",
+            )
             DesktopTooltip(
                 if (fullScreen) {
                     DesktopStrings["d_exit_fullscreen_shortcut", "Exit fullscreen (F11)"]
@@ -227,12 +256,16 @@ private fun DesktopPlayerTopBar(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
+                        .graphicsLayer {
+                            scaleX = fsScale
+                            scaleY = fsScale
+                        }
                         .clip(CircleShape)
-                        .background(if (fsHovered) PILL_SURFACE_HOVER else PILL_SURFACE)
+                        .background(fsBg)
                         .border(1.dp, PILL_BORDER, CircleShape)
                         .hoverable(fsInteraction)
                         .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(onClick = onToggleFullScreen),
+                        .clickable(interactionSource = fsInteraction, indication = null, onClick = onToggleFullScreen),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -260,11 +293,15 @@ private fun PlayerPaneSegment(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val background = when {
-        selected -> Color.White.copy(alpha = 0.22f)
-        hovered -> Color.White.copy(alpha = 0.10f)
-        else -> Color.Transparent
-    }
+    val background by animateColorAsState(
+        targetValue = when {
+            selected -> Color.White.copy(alpha = 0.22f)
+            hovered -> Color.White.copy(alpha = 0.10f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(120),
+        label = "playerSegmentBg",
+    )
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))

@@ -1,10 +1,12 @@
 package com.music.bitchord.desktop
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -12,8 +14,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.unit.dp
 
 /**
@@ -35,15 +40,22 @@ internal fun Modifier.desktopHoverLift(
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
     val lift by animateFloatAsState(
         targetValue = if (hovered) 1f else 0f,
         animationSpec = tween(HOVER_MS),
         label = "hoverLift",
     )
+    val pressFactor by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = tween(PRESS_MS),
+        label = "hoverPress",
+    )
     this
         .hoverable(interaction)
+        .pointerHoverIcon(PointerIcon.Hand)
         .graphicsLayer {
-            val grown = 1f + (scale - 1f) * lift
+            val grown = (1f + (scale - 1f) * lift) * (1f - 0.01f * pressFactor)
             scaleX = grown
             scaleY = grown
         }
@@ -51,12 +63,13 @@ internal fun Modifier.desktopHoverLift(
 }
 
 /** Barely more than a nudge — enough to acknowledge the pointer, not enough to jostle the shelf. */
-private const val HOVER_SCALE = 1.035f
+private const val HOVER_SCALE = 1.02f
 
-private val HOVER_ELEVATION = 18.dp
+private val HOVER_ELEVATION = 12.dp
 
 /** Quick enough to feel like a response rather than an animation. */
 private const val HOVER_MS = 140
+private const val PRESS_MS = 90
 
 
 /**
@@ -73,18 +86,24 @@ internal fun Modifier.desktopHoverWash(
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val wash by animateFloatAsState(
-        targetValue = if (hovered) 1f else 0f,
+    val pressed by interaction.collectIsPressedAsState()
+    val washColor by animateColorAsState(
+        targetValue = Color.White.copy(
+            alpha = when {
+                pressed -> maxOf(hoverAlpha, 0.14f)
+                hovered -> hoverAlpha
+                else -> restAlpha
+            },
+        ),
         animationSpec = tween(WASH_MS),
         label = "hoverWash",
     )
     this
         .hoverable(interaction)
         .drawBehind {
-            val alpha = restAlpha + (hoverAlpha - restAlpha) * wash
-            if (alpha <= 0.001f) return@drawBehind
+            if (washColor.alpha <= 0.001f) return@drawBehind
             drawCircle(
-                color = androidx.compose.ui.graphics.Color.White.copy(alpha = alpha),
+                color = washColor,
                 radius = size.minDimension / 2f,
             )
         }
@@ -108,22 +127,27 @@ internal fun Modifier.desktopHoverFill(
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val wash by animateFloatAsState(
-        targetValue = if (hovered) 1f else 0f,
+    val pressed by interaction.collectIsPressedAsState()
+    val fillColor by animateColorAsState(
+        targetValue = when {
+            pressed -> Color.White.copy(alpha = maxOf(alpha, 0.11f))
+            hovered -> Color.White.copy(alpha = alpha)
+            else -> Color.Transparent
+        },
         animationSpec = tween(WASH_MS),
         label = "hoverFill",
     )
     this
         .hoverable(interaction)
         .drawBehind {
-            if (wash <= 0.01f) return@drawBehind
+            if (fillColor.alpha <= 0.001f) return@drawBehind
             val radius = corner.toPx()
             drawRoundRect(
-                color = androidx.compose.ui.graphics.Color.White.copy(alpha = alpha * wash),
+                color = fillColor,
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
             )
         }
 }
 
-private val ROW_HOVER_CORNER = 7.dp
+private val ROW_HOVER_CORNER = 8.dp
 private const val ROW_HOVER_ALPHA = 0.07f

@@ -1,11 +1,16 @@
 package com.music.bitchord.desktop
 
 import java.awt.EventQueue
+import java.awt.MouseInfo
+import java.awt.Point
 import java.awt.SystemTray
 import java.awt.TrayIcon
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import javax.imageio.ImageIO
+import javax.swing.SwingUtilities
 
 /** The tray icon on the platforms that have no StatusNotifierItem. */
 internal object DesktopAwtTray {
@@ -34,11 +39,44 @@ internal object DesktopAwtTray {
                 if (icon != null) return@invokeLater
                 val tray = runCatching { SystemTray.getSystemTray() }.getOrNull() ?: return@invokeLater
                 val art = image ?: blank(tray.trayIconSize.width.coerceAtLeast(16))
-                val created = TrayIcon(art, tooltip, DesktopTrayMenu.awtPopup()).apply {
+                val created = TrayIcon(art, tooltip).apply {
                     isImageAutoSize = true
-                    // Windows opens the menu on right-click itself; the left click is the shortcut
-                    // back to the window, which is what every media player there does.
-                    addActionListener { EventQueue.invokeLater(onActivate) }
+                    // Left-click activates the window; right-click opens our dark floating popup
+                    // instead of AWT's legacy white OS menu.
+                    addActionListener {
+                        DesktopTrayPopup.hide()
+                        EventQueue.invokeLater(onActivate)
+                    }
+                    addMouseListener(
+                        object : MouseAdapter() {
+                            private var handledOnPress = false
+
+                            override fun mousePressed(e: MouseEvent) {
+                                if (e.isPopupTrigger) {
+                                    handledOnPress = true
+                                    DesktopTrayPopup.toggleAt(resolveTrayAnchor(e), DesktopAwtTray.image)
+                                } else {
+                                    handledOnPress = false
+                                    if (SwingUtilities.isLeftMouseButton(e)) {
+                                        DesktopTrayPopup.hide()
+                                    }
+                                }
+                            }
+
+                            override fun mouseReleased(e: MouseEvent) {
+                                val trigger = e.isPopupTrigger || SwingUtilities.isRightMouseButton(e)
+                                if (!trigger) {
+                                    handledOnPress = false
+                                    return
+                                }
+                                val alreadyHandled = handledOnPress
+                                handledOnPress = false
+                                if (!alreadyHandled) {
+                                    DesktopTrayPopup.toggleAt(resolveTrayAnchor(e), DesktopAwtTray.image)
+                                }
+                            }
+                        },
+                    )
                 }
                 runCatching { tray.add(created) }
                     .onSuccess { icon = created }
@@ -48,6 +86,7 @@ internal object DesktopAwtTray {
     }
 
     fun stop() {
+        DesktopTrayPopup.dispose()
         EventQueue.invokeLater {
             synchronized(lock) {
                 val current = icon ?: return@invokeLater
@@ -58,20 +97,22 @@ internal object DesktopAwtTray {
     }
 
     /**
-     * Re-labels the icon, and rebuilds the menu because one of its entries is Play or Pause
-     * depending on this.
+     * Re-labels the icon tooltip and refreshes any open tray popup window when playback state moves.
      */
     fun update(title: String?, isPlaying: Boolean) {
         val text = title?.let { "$APP_NAME — $it" } ?: APP_NAME
         EventQueue.invokeLater {
             synchronized(lock) {
                 tooltip = text
-                val current = icon ?: return@invokeLater
+                val current = icon ?: return@synchronized
                 current.toolTip = text
-                current.popupMenu = DesktopTrayMenu.awtPopup()
             }
+            DesktopTrayPopup.refreshIfVisible()
         }
     }
+
+    private fun resolveTrayAnchor(e: MouseEvent): Point =
+        runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: Point(e.xOnScreen, e.yOnScreen)
 
     /** PNG bytes to an image AWT can hand the tray. */
     fun decode(png: ByteArray): BufferedImage? =

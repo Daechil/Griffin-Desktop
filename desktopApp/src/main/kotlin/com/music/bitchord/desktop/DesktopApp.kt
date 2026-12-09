@@ -56,6 +56,7 @@ import com.music.bitchord.ui.player.rememberMixPulse
 import androidx.compose.runtime.SideEffect
 import com.music.bitchord.data.model.QueueTier
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -91,6 +92,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -396,11 +398,11 @@ internal val DesktopAccent = Color.White
 /** Deleting, signing out, and anything that failed — the one place a colour survives, as on Android. */
 internal val DesktopDestructive = Color(0xFFFF453A)
 
-/** A chip the way Android draws a chosen segment: solid white with black on it, or nothing at all. */
+/** A chip the way Android draws a chosen segment: solid white with black on it, or a faint inset on cards. */
 @Composable
 internal fun desktopChipColors() = FilterChipDefaults.filterChipColors(
-    containerColor = Color.Transparent,
-    labelColor = DesktopSecondary,
+    containerColor = Color.White.copy(alpha = 0.05f),
+    labelColor = DesktopTextSecondary,
     selectedContainerColor = Color.White,
     selectedLabelColor = Color.Black,
 )
@@ -2798,8 +2800,14 @@ fun BitChordDesktopApp() {
     }
     LaunchedEffect(selectedSong, playback.isPlaying) {
         val title = selectedSong?.let { "${it.title} — ${it.artist}" }
+        DesktopTrayMenu.publish(
+            title = title,
+            playing = playback.isPlaying,
+            songTitle = selectedSong?.title,
+            songArtist = selectedSong?.artist,
+            artworkUrl = selectedSong?.thumbnailUrl?.artworkAt(ROW_ART_PX),
+        )
         tray.update(title = title, isPlaying = playback.isPlaying)
-        DesktopTrayMenu.publish(title = title, playing = playback.isPlaying)
     }
 
     LaunchedEffect(Unit) {
@@ -5028,17 +5036,31 @@ private fun TopBarNowPlayingPill(
     val latestDurationMs by rememberUpdatedState(durationMs)
     val latestOnSeek by rememberUpdatedState(onSeek)
     var scrubbingFraction by remember(song?.videoId) { mutableStateOf<Float?>(null) }
+    val pillInteraction = remember { MutableInteractionSource() }
+    val pillHovered by pillInteraction.collectIsHoveredAsState()
+    val pillColor by animateColorAsState(
+        targetValue = if (pillHovered) Color(0xFF39393F) else Color(0xFF323236),
+        animationSpec = tween(120),
+        label = "nowPlayingPillFill",
+    )
+    val pillBorderColor by animateColorAsState(
+        targetValue = if (pillHovered) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(120),
+        label = "nowPlayingPillBorder",
+    )
+    val pillShape = RoundedCornerShape(DesktopRadiusSm)
 
     Surface(
         modifier = Modifier
             .widthIn(min = 320.dp, max = 560.dp)
             .fillMaxWidth()
             .heightIn(min = 46.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
-            .clip(RoundedCornerShape(4.dp))
+            .border(1.dp, pillBorderColor, pillShape)
+            .clip(pillShape)
+            .hoverable(pillInteraction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onOpenNowPlaying),
-        color = Color(0xFF323236),
+        color = pillColor,
         tonalElevation = 0.dp,
     ) {
         Box(Modifier.fillMaxWidth()) {
@@ -5055,7 +5077,7 @@ private fun TopBarNowPlayingPill(
                 Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
                     DesktopArtwork(
                         song.thumbnailUrl,
-                        Modifier.size(44.dp).clip(RoundedCornerShape(3.dp)),
+                        Modifier.size(44.dp).clip(RoundedCornerShape(5.dp)),
                         px = ROW_ART_PX,
                     )
                     Column(
@@ -5130,13 +5152,11 @@ private fun TopBarNowPlayingPill(
                         .drawBehind {
                             val barHeight = if (seekActive) 4.dp.toPx() else 2.dp.toPx()
                             val topY = size.height - barHeight
-                            if (seekActive) {
-                                drawRect(
-                                    color = Color.White.copy(alpha = 0.16f),
-                                    topLeft = Offset(0f, topY),
-                                    size = Size(size.width, barHeight),
-                                )
-                            }
+                            drawRect(
+                                color = Color.White.copy(alpha = if (seekActive) 0.18f else 0.10f),
+                                topLeft = Offset(0f, topY),
+                                size = Size(size.width, barHeight),
+                            )
                             val activeFrac = scrubbingFraction
                             val fraction = if (activeFrac != null) {
                                 activeFrac.coerceIn(0f, 1f)
@@ -5149,7 +5169,7 @@ private fun TopBarNowPlayingPill(
                                 base + (1f - base) * mixPulse.cover
                             }
                             drawRect(
-                                color = if (seekActive) DesktopAccent else Color.White.copy(alpha = mixPulse.alpha(0.55f)),
+                                color = if (seekActive) DesktopAccent else Color.White.copy(alpha = mixPulse.alpha(0.75f)),
                                 topLeft = Offset(0f, topY),
                                 size = Size(size.width * fraction, barHeight),
                             )
@@ -5256,14 +5276,26 @@ internal fun DesktopToolbarButton(
     tooltip: String? = null,
     content: @Composable () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) 0.94f else 1f,
+        animationSpec = tween(90),
+        label = "toolbarButtonPress",
+    )
     DesktopTooltip(tooltip) {
         Box(
             Modifier
                 .size(size)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .clip(CircleShape)
-                .desktopHoverWash()
-                .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .then(if (enabled) Modifier.desktopHoverWash().pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .clickable(
+                    interactionSource = interaction,
+                    indication = null,
                     enabled = enabled,
                     onClick = onClick,
                 ),
@@ -5465,13 +5497,19 @@ private fun DesktopSidebarItem(
     onClick: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val itemShape = RoundedCornerShape(DesktopRadiusSm)
+    val itemBg by animateColorAsState(
+        targetValue = if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = tween(120),
+        label = "sidebarItemBg",
+    )
     Box {
         Row(
             Modifier
                 .fillMaxWidth()
-                .desktopHoverFill()
-                .clip(RoundedCornerShape(7.dp))
-                .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                .clip(itemShape)
+                .desktopHoverFill(corner = DesktopRadiusSm)
+                .background(itemBg)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onClick)
                 .then(
@@ -5700,14 +5738,32 @@ internal fun DesktopSearchField(
     onFocusChanged: (Boolean) -> Unit = {},
     placeholder: String = DesktopStrings["search", "Search"],
 ) {
-    val searchShape = RoundedCornerShape(7.dp)
+    val searchShape = RoundedCornerShape(DesktopRadiusSm)
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val fillColor by animateColorAsState(
+        targetValue = if (focused) Color.White.copy(alpha = 0.095f) else Color.White.copy(alpha = 0.065f),
+        animationSpec = tween(120),
+        label = "searchFieldFill",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White.copy(alpha = 0.30f)
+            hovered -> Color.White.copy(alpha = 0.17f)
+            else -> Color.White.copy(alpha = 0.10f)
+        },
+        animationSpec = tween(120),
+        label = "searchFieldBorder",
+    )
     Box(
         modifier
             .fillMaxWidth()
             .heightIn(min = 36.dp)
             .clip(searchShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), searchShape)
+            .background(fillColor)
+            .border(1.dp, borderColor, searchShape)
+            .hoverable(interaction)
             .clickable { focusRequester.requestFocus() }
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.CenterStart,
@@ -5718,7 +5774,10 @@ internal fun DesktopSearchField(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
-                .onFocusChanged { onFocusChanged(it.isFocused) }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    onFocusChanged(it.isFocused)
+                }
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
                         onSearch()
@@ -5737,7 +5796,7 @@ internal fun DesktopSearchField(
                     Icon(
                         BitChordIcons.Search,
                         contentDescription = null,
-                        tint = DesktopSecondary,
+                        tint = if (focused) Color.White.copy(alpha = 0.85f) else DesktopSecondary,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -5746,6 +5805,25 @@ internal fun DesktopSearchField(
                             Text(placeholder, color = DesktopSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         innerTextField()
+                    }
+                    if (query.isNotEmpty()) {
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .desktopHoverWash(hoverAlpha = 0.14f)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { onQueryChange("") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = DesktopStrings["clear", "Clear"],
+                                tint = DesktopSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
             },
@@ -6536,12 +6614,18 @@ private fun DesktopSettingsCategoryRow(
     onClick: () -> Unit,
 ) {
     val label = DesktopStrings[category.labelKey, category.fallbackLabel]
+    val rowShape = RoundedCornerShape(DesktopRadiusSm)
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = tween(120),
+        label = "settingsCategoryBg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
-            .desktopHoverFill()
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+            .clip(rowShape)
+            .desktopHoverFill(corner = DesktopRadiusSm)
+            .background(rowBg)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -6725,11 +6809,16 @@ private fun DesktopSettingsScreen(
                     SettingsGroup(DesktopStrings["playback", "Playback"]) {
                     if (!automix) {
                         if (settingsRowVisible(DesktopStrings["crossfade", "Crossfade"])) {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                            Text(DesktopStrings["crossfade", "Crossfade"], style = MaterialTheme.typography.bodyLarge)
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)) {
+                            Text(
+                                DesktopStrings["crossfade", "Crossfade"],
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.height(2.dp))
                             Text(
                                 if (crossfadeSeconds == 0) DesktopStrings["off", "Off"] else "${crossfadeSeconds}s",
-                                color = DesktopSecondary,
+                                color = DesktopTextSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             DesktopBareSlider(
@@ -6765,17 +6854,19 @@ private fun DesktopSettingsScreen(
                         val phraseSubtitle =
                             DesktopStrings["automix_phrase_length_subtitle", "Blend over a fixed number of bars, beat-aligned"]
                         if (settingsRowVisible(phraseTitle, phraseSubtitle)) {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                                Text(phraseTitle, fontWeight = FontWeight.Medium)
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
+                                Text(phraseTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     phraseSubtitle,
-                                    color = DesktopSecondary,
+                                    color = DesktopTextSecondary,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(0, 8, 16).forEach { bars ->
                                         FilterChip(
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                             colors = desktopChipColors(),
                                             selected = automixPhraseBars == bars,
                                             onClick = { onAutomixPhraseBarsChange(bars) },
@@ -6786,24 +6877,30 @@ private fun DesktopSettingsScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     phraseBarsDetail(automixPhraseBars),
-                                    color = DesktopSecondary,
+                                    color = DesktopTextSecondary,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                         }
                     }
                     if (settingsRowVisible(DesktopStrings["automix_performance", "Automix performance"], DesktopStrings["automix_performance_subtitle", "Sets how much CPU background analysis may use"])) {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                            Text(DesktopStrings["automix_performance", "Automix performance"], fontWeight = FontWeight.Medium)
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
+                            Text(
+                                DesktopStrings["automix_performance", "Automix performance"],
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.height(2.dp))
                             Text(
                                 DesktopStrings["automix_performance_subtitle", "Sets how much CPU background analysis may use"],
-                                color = DesktopSecondary,
+                                color = DesktopTextSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AutomixPerformanceMode.entries.forEach { mode ->
                                     FilterChip(
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                         colors = desktopChipColors(),
                                         selected = automixPerformance == mode,
                                         onClick = { onAutomixPerformanceChange(mode) },
@@ -6814,7 +6911,7 @@ private fun DesktopSettingsScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 automixPerformance.detail(),
-                                color = DesktopSecondary,
+                                color = DesktopTextSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -6966,8 +7063,13 @@ private fun DesktopSettingsScreen(
                     var limitMb by remember { mutableStateOf(DesktopMediaCache.limitMb()) }
                     var cleared by remember { mutableStateOf<String?>(null) }
                     if (settingsRowVisible(DesktopStrings["song_cache_limit", "Song cache limit"])) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                        Text(DesktopStrings["song_cache_limit", "Song cache limit"], style = MaterialTheme.typography.bodyLarge)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)) {
+                        Text(
+                            DesktopStrings["song_cache_limit", "Song cache limit"],
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             if (limitMb > DesktopMediaCache.WARNING_MB) {
                                 DesktopStrings.format(
@@ -6979,7 +7081,7 @@ private fun DesktopSettingsScreen(
                             } else {
                                 DesktopStrings["song_cache_limit_subtitle", "Keeps downloaded audio on disk for instant seeking and replays"]
                             },
-                            color = DesktopSecondary,
+                            color = DesktopTextSecondary,
                             style = MaterialTheme.typography.bodySmall,
                         )
                         DesktopBareSlider(
@@ -6994,7 +7096,7 @@ private fun DesktopSettingsScreen(
                             steps = 18,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(formatCacheSize(limitMb), color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+                        Text(formatCacheSize(limitMb), color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
                     }
                     }
                     SettingsRow(
@@ -7102,13 +7204,15 @@ private fun DesktopSettingsScreen(
                             "Sets the material for the sidebar and top bar",
                         ]
                         if (settingsRowVisible(materialTitle, materialSubtitle)) {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                                Text(materialTitle, fontWeight = FontWeight.Medium)
-                                Text(materialSubtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
+                                Text(materialTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(2.dp))
+                                Text(materialSubtitle, color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     DesktopBackdrop.entries.forEach { option ->
                                         FilterChip(
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                             colors = desktopChipColors(),
                                             selected = backdropChoice == option,
                                             onClick = { DesktopWindowBackdrop.set(option) },
@@ -7131,7 +7235,7 @@ private fun DesktopSettingsScreen(
                                             DesktopStrings["d_a_frosted_blur_behind_the_window", "A frosted blur of whatever is behind the window"]
                                         else -> DesktopStrings["d_solid_as_the_rest_of_the_app", "Solid, as the rest of the app"]
                                     },
-                                    color = DesktopSecondary,
+                                    color = DesktopTextSecondary,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -7260,10 +7364,11 @@ private fun DesktopSettingsScreen(
             if (section == DesktopSettingsSection.AUDIO_QUALITY) item(key = section.name) {
                 SettingsGroup(DesktopStrings["audio_quality", "Audio quality"]) {
                     if (settingsRowVisible(DesktopStrings["audio_quality", "Audio quality"])) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DesktopAudioQuality.entries.forEach { rung ->
                                 FilterChip(
+                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                     colors = desktopChipColors(),
                                     selected = audioQuality == rung,
                                     onClick = { onAudioQualityChange(rung) },
@@ -7276,7 +7381,7 @@ private fun DesktopSettingsScreen(
                         // answer, so say which.
                         Text(
                             audioQuality.detail,
-                            color = DesktopSecondary,
+                            color = DesktopTextSecondary,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -7318,10 +7423,11 @@ private fun DesktopSettingsScreen(
             if (section == DesktopSettingsSection.OUTPUT_PRECISION) item(key = section.name) {
                 SettingsGroup(DesktopStrings["d_output_precision", "Output precision"]) {
                     if (settingsRowVisible(DesktopStrings["d_output_precision", "Output precision"])) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("PCM_16" to "16-bit PCM", "FLOAT_32" to "32-bit float").forEach { (value, label) ->
                                 FilterChip(
+                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                     colors = desktopChipColors(),
                                     selected = outputPrecision == value,
                                     onClick = { onOutputPrecisionChange(value) },
@@ -7335,7 +7441,7 @@ private fun DesktopSettingsScreen(
                         // says so.
                         Text(
                             DesktopStrings.format("d_playing_at", outputSummary, fallback = "Playing at %1\$s"),
-                            color = DesktopSecondary,
+                            color = DesktopTextSecondary,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -7346,7 +7452,7 @@ private fun DesktopSettingsScreen(
                 SettingsGroup(DesktopStrings["download_channel_name", "Downloads"]) {
                     if (settingsRowVisible(DesktopStrings["download_channel_name", "Downloads"])) {
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(
@@ -7355,6 +7461,7 @@ private fun DesktopSettingsScreen(
                             "LOSSLESS" to DesktopStrings["lossless", "Lossless"],
                         ).forEach { (value, label) ->
                             FilterChip(
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                                 colors = desktopChipColors(),
                                 selected = downloadQuality == value,
                                 onClick = { onDownloadQualityChange(value) },
@@ -7563,6 +7670,7 @@ private fun DesktopSettingsScreen(
                 ) {
                     DesktopSettingsCategory.entries.forEach { category ->
                         FilterChip(
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                             colors = desktopChipColors(),
                             selected = !isSearching && selectedCategory == category,
                             onClick = { selectCategory(category) },
@@ -7649,7 +7757,7 @@ private fun DesktopSettingsScreen(
 /** The line at the foot of the settings sheet, as Android has it. */
 @Composable
 private fun DesktopSettingsFooter(onLicenses: () -> Unit) {
-    val version = remember { System.getProperty("bitchord.version") ?: "1.8-beta1" }
+    val version = remember { System.getProperty("bitchord.version") ?: "2.1.0" }
     val linkStyles = TextLinkStyles(
         style = SpanStyle(color = DesktopAccent, textDecoration = TextDecoration.Underline),
     )
@@ -7704,7 +7812,7 @@ private fun DesktopLicensesPage(onDismiss: () -> Unit) {
                 item(key = group.title) {
                     SettingsGroup(group.title) {
                         group.entries.forEach { entry ->
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(entry.name, fontWeight = FontWeight.Medium)
                                     Spacer(Modifier.width(10.dp))
@@ -7717,13 +7825,13 @@ private fun DesktopLicensesPage(onDismiss: () -> Unit) {
                                 if (entry.note.isNotBlank()) {
                                     Text(
                                         entry.note,
-                                        color = DesktopSecondary,
+                                        color = DesktopTextSecondary,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
                                 Text(
                                     entry.url,
-                                    color = DesktopSecondary.copy(alpha = 0.7f),
+                                    color = DesktopTextSecondary.copy(alpha = 0.7f),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -7764,7 +7872,7 @@ private fun DesktopSourceSettingsRow(
         Modifier
             .fillMaxWidth()
             .desktopRowClickable(enabled = onEdit != null) { onEdit?.invoke() }
-            .padding(vertical = 11.dp),
+            .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -7800,7 +7908,7 @@ private fun DesktopSourceSettingsRow(
                 } else {
                     ""
                 },
-                color = if (skippedByQuality) DesktopAccent else DesktopSecondary,
+                color = if (skippedByQuality) DesktopAccent else DesktopTextSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -7823,17 +7931,17 @@ private fun DesktopSourceSettingsRow(
             }
         }
         if (onMoveUp != null) {
-            IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)) {
                 Icon(Icons.Rounded.KeyboardArrowUp, DesktopStrings["d_move_source_earlier", "Move source earlier"])
             }
         }
         if (onMoveDown != null) {
-            IconButton(onClick = onMoveDown, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onMoveDown, modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)) {
                 Icon(Icons.Rounded.KeyboardArrowDown, DesktopStrings["d_move_source_later", "Move source later"])
             }
         }
         if (onToggle == null) {
-            Text(DesktopStrings["always_on", "Always on"], color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+            Text(DesktopStrings["always_on", "Always on"], color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
         } else {
             Switch(checked = config.enabled, onCheckedChange = onToggle, colors = desktopSwitchColors())
         }
@@ -8700,7 +8808,7 @@ internal fun BoxScope.DesktopShelfArrow(
 @Composable
 private fun DesktopShelfCard(item: ShelfItem, onClick: (ShelfItem) -> Unit) {
     val width = 158.dp
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(DesktopRadiusMd)
     Column(
         Modifier
             .width(width)
@@ -8720,7 +8828,7 @@ private fun DesktopShelfCard(item: ShelfItem, onClick: (ShelfItem) -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         Text(item.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(item.subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(item.subtitle, color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -8741,13 +8849,21 @@ private fun DesktopSongRow(
     menu: (@Composable (Song) -> Unit)? = null,
 ) {
     val openContextMenu = LocalDesktopContextMenu.current
+    val nowPlaying = isCurrent ?: song.isNowPlaying()
+    val rowShape = RoundedCornerShape(DesktopRadiusSm)
+    val activeBg by animateColorAsState(
+        targetValue = if (nowPlaying) Color.White.copy(alpha = 0.09f) else Color.Transparent,
+        animationSpec = tween(120),
+        label = "desktopSongRowBg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .contextClick { openContextMenu(song) }
-            .clip(RoundedCornerShape(10.dp))
-            .background(DesktopGlass.copy(alpha = 0.38f))
-            .desktopHoverFill(corner = 10.dp)
+            .clip(rowShape)
+            .background(activeBg)
+            .desktopHoverFill(corner = DesktopRadiusSm)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable { onClick(song) }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -8756,7 +8872,7 @@ private fun DesktopSongRow(
             Text(
                 "$number",
                 Modifier.width(28.dp),
-                color = DesktopSecondary,
+                color = DesktopTextSecondary,
                 textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -8764,7 +8880,7 @@ private fun DesktopSongRow(
         }
         DesktopArtwork(
             song.thumbnailUrl,
-            Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
+            Modifier.size(52.dp).clip(RoundedCornerShape(DesktopRadiusSm)),
             px = ROW_ART_PX,
         )
         Spacer(Modifier.width(12.dp))
@@ -8773,25 +8889,37 @@ private fun DesktopSongRow(
                 song.title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium,
-                color = if (isCurrent ?: song.isNowPlaying()) Color.White else Color.White.copy(alpha = 0.75f),
+                fontWeight = if (nowPlaying) FontWeight.SemiBold else FontWeight.Medium,
+                color = Color.White,
             )
-            Text(listOfNotNull(song.artist.takeIf(String::isNotBlank), song.durationText).joinToString(" · "), color = DesktopSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(song.artist.takeIf(String::isNotBlank), song.durationText).joinToString(" · "),
+                color = DesktopTextSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         song.sourceQualityBadge()?.let { quality ->
             SourceQualityBadge(
                 quality = quality,
-                color = DesktopSecondary,
+                color = DesktopTextSecondary,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
         }
         if (onToggleLike != null) {
-            IconButton(onClick = { onToggleLike(song) }) { Icon(if (liked) BitChordIcons.HeartFilled else BitChordIcons.Heart, DesktopStrings["d_favorite", "Favorite"], tint = if (liked) DesktopAccent else DesktopSecondary) }
+            IconButton(
+                onClick = { onToggleLike(song) },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) { Icon(if (liked) BitChordIcons.HeartFilled else BitChordIcons.Heart, DesktopStrings["d_favorite", "Favorite"], tint = if (liked) DesktopAccent else DesktopSecondary) }
         }
         if (onDownload != null) {
             if (downloadInProgress) {
-                IconButton(onClick = { onDownload(song) }) {
+                IconButton(
+                    onClick = { onDownload(song) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         color = DesktopAccent,
@@ -8799,7 +8927,10 @@ private fun DesktopSongRow(
                     )
                 }
             } else {
-                IconButton(onClick = { if (!downloaded) onDownload(song) }) {
+                IconButton(
+                    onClick = { if (!downloaded) onDownload(song) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
                     Icon(
                         imageVector = if (downloaded) BitChordIcons.Download else BitChordIcons.Download,
                         contentDescription = if (downloaded) DesktopStrings["downloaded", "Downloaded"] else DesktopStrings["download", "Download"],
@@ -8809,7 +8940,10 @@ private fun DesktopSongRow(
             }
         }
         if (onAddToPlaylist != null) {
-            IconButton(onClick = { onAddToPlaylist(song) }) {
+            IconButton(
+                onClick = { onAddToPlaylist(song) },
+                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            ) {
                 Icon(BitChordIcons.Plus, DesktopStrings["add_to_playlist", "Add to playlist"], tint = DesktopSecondary)
             }
         }
@@ -8914,15 +9048,15 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
     val visible = wholeGroup || matched.isNotEmpty()
     // The gap belongs to the group, not to the list: as list spacing, every filtered-out group
     // still left its spacing behind and the surviving ones sat under a band of empty space.
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(DesktopRadiusMd)
     Column(if (visible) Modifier.padding(bottom = 22.dp) else Modifier) {
         if (visible) {
             Text(
                 title,
-                color = Color.White.copy(alpha = 0.80f),
+                color = Color.White.copy(alpha = 0.82f),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 8.dp),
             )
         }
         Column(
@@ -8930,9 +9064,9 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .clip(cardShape)
-                    .background(Color(0xFF18181B))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), cardShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .background(DesktopSettingsCardFill)
+                    .border(1.dp, DesktopSettingsCardBorder, cardShape)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             } else {
                 Modifier
             },
@@ -8987,7 +9121,7 @@ private fun SettingsNavigationRow(title: String, subtitle: String, onClick: () -
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA1A1AA),
+                color = DesktopTextSecondary,
             )
         }
         Spacer(Modifier.width(10.dp))
@@ -9134,13 +9268,14 @@ private fun KoLyricsSettingsGroups() {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         usageSubtitle,
-                        color = if (overBudget) DesktopDestructive else Color(0xFFA1A1AA),
+                        color = if (overBudget) DesktopDestructive else DesktopTextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 TextButton(
                     enabled = !usage.isEmpty || spent > 0.0,
                     onClick = DesktopClaudeUsage::resetCurrentMonth,
+                    modifier = Modifier.then(if (!usage.isEmpty || spent > 0.0) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier),
                 ) { Text(DesktopStrings["d_claude_usage_reset", "Reset"]) }
             }
         }
@@ -9150,7 +9285,7 @@ private fun KoLyricsSettingsGroups() {
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
                 Text(limitTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(2.dp))
-                Text(limitSubtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall)
+                Text(limitSubtitle, color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
@@ -9158,6 +9293,7 @@ private fun KoLyricsSettingsGroups() {
                 ) {
                     listOf(1.0, 3.0, 5.0, 10.0, 20.0, 0.0).forEach { choice ->
                         FilterChip(
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                             colors = desktopChipColors(),
                             selected = limit == choice,
                             onClick = { DesktopClaudeUsage.setMonthlyLimitUsd(choice) },
@@ -9278,9 +9414,9 @@ private fun SettingsFooter(text: String) {
     if (LocalSettingsQuery.current.isNotBlank()) return
     Text(
         text,
-        color = DesktopSecondary,
+        color = DesktopTextSecondary,
         style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(vertical = 8.dp),
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
     )
 }
 
@@ -9335,7 +9471,7 @@ private fun SettingsToggle(title: String, subtitle: String, checked: Boolean, on
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall)
+            Text(subtitle, color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.width(18.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange, colors = desktopSwitchColors())
@@ -9358,7 +9494,7 @@ private fun SettingsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color.White.copy(alpha = 0.08f)),
+            Modifier.size(34.dp).clip(RoundedCornerShape(DesktopRadiusSm)).background(Color.White.copy(alpha = 0.08f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, null, tint = DesktopAccent, modifier = Modifier.size(19.dp))
@@ -9367,7 +9503,7 @@ private fun SettingsRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = Color(0xFFA1A1AA), style = MaterialTheme.typography.bodySmall)
+            Text(subtitle, color = DesktopTextSecondary, style = MaterialTheme.typography.bodySmall)
         }
         if (onClick != null) {
             Spacer(Modifier.width(10.dp))
@@ -9383,7 +9519,37 @@ private fun DesktopActionButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Row(modifier.clip(CircleShape).background(DesktopAccent).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            pressed -> Color.White.copy(alpha = 0.84f)
+            hovered -> Color.White.copy(alpha = 0.92f)
+            else -> DesktopAccent
+        },
+        animationSpec = tween(110),
+        label = "actionButtonBg",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = tween(90),
+        label = "actionButtonScale",
+    )
+    Row(
+        modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(bg)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Icon(icon, null, tint = Color.Black, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, color = Color.Black, fontWeight = FontWeight.SemiBold)

@@ -3,11 +3,24 @@ import java.util.zip.ZipFile
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+/** Latest release version parsed from CHANGELOG.md so local runs mirror the current release. */
+val changelogVersion: String? = rootProject.file("CHANGELOG.md")
+    .takeIf { it.isFile }
+    ?.useLines { lines ->
+        lines.mapNotNull { line ->
+            Regex("""^##\s+v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=\s|$)""")
+                .find(line.trim())
+                ?.groupValues
+                ?.get(1)
+        }.firstOrNull()
+    }
+
 /** What the packages, the launcher and the settings footer all say. */
 val appVersion: String = providers.gradleProperty("bitchord.version").orNull
     ?.removePrefix("v")
     ?.takeIf { it.isNotBlank() }
-    ?: "1.8-beta1"
+    ?: changelogVersion
+    ?: "2.1.0"
 
 /** Which platform this build is *for*, which is the host unless told otherwise. */
 val hostIsWindows = System.getProperty("os.name").contains("Windows", ignoreCase = true)
