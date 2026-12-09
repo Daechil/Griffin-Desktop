@@ -1,11 +1,17 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -16,12 +22,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 private const val AUTO_APPLY_SECONDS = 5
 
 /** Follows [DesktopSelfUpdater]; draws nothing while it is closed or has nothing to say. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DesktopUpdateDialog(
     onApplyNow: () -> Unit,
@@ -56,14 +64,16 @@ internal fun DesktopUpdateDialog(
             title = { Text(versionTitle(current.info)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    current.info.notes?.takeIf { it.isNotBlank() }?.let { Text(it.take(300), maxLines = 6) }
+                    current.info.notes?.takeIf { it.isNotBlank() }?.let {
+                        Text(it.take(300), maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    }
                     val fraction = current.fraction
                     if (fraction == null) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else {
                         LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                     }
-                    Text(progressText(current))
+                    Text(progressText(current), style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -135,7 +145,10 @@ internal fun DesktopUpdateDialog(
                 title = { Text(DesktopStrings["d_update_failed_title", "Update failed"]) },
                 text = { Text(current.message) },
                 confirmButton = {
-                    Row {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         TextButton(onClick = {
                             if (info == null) {
                                 DesktopSelfUpdater.checkAndAutoDownload(manual = true)
@@ -191,7 +204,11 @@ private fun UpdateAlert(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(body) },
+        text = {
+            Box(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                Text(body)
+            }
+        },
         confirmButton = { TextButton(onClick = onConfirm) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(dismiss) } },
     )
@@ -200,11 +217,21 @@ private fun UpdateAlert(
 private fun versionTitle(info: DesktopUpdateChecker.UpdateInfo): String =
     DesktopStrings.format("d_update_version_title", info.version, fallback = "Griffin %1\$s")
 
-private fun summary(info: DesktopUpdateChecker.UpdateInfo): String =
-    DesktopStrings.format(
+private fun summary(info: DesktopUpdateChecker.UpdateInfo): String {
+    val lead = DesktopStrings.format(
         "d_update_body", info.version, DesktopUpdateChecker.currentVersion,
         fallback = "Griffin %1\$s is out — you have %2\$s.",
-    ) + (info.notes?.takeIf { it.isNotBlank() }?.let { "\n\n${it.take(600)}" } ?: "")
+    )
+    val notes = info.notes?.trim()?.takeIf { it.isNotEmpty() } ?: return lead
+    val shown = if (notes.length <= 1600) {
+        notes
+    } else {
+        val cut = notes.take(1600)
+        val lineEnd = cut.lastIndexOf('\n')
+        (if (lineEnd > 800) cut.substring(0, lineEnd) else cut).trimEnd() + "\n…"
+    }
+    return "$lead\n\n$shown"
+}
 
 private fun progressText(state: DesktopSelfUpdater.State.Downloading): String {
     fun megabytes(bytes: Long) = "%.1f MB".format(bytes / (1024.0 * 1024.0))
