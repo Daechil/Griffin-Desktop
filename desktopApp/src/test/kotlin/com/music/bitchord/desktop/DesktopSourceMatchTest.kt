@@ -3,6 +3,7 @@ package com.music.bitchord.desktop
 import com.music.bitchord.data.lyrics.OriginalNames
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.TrackMatcher
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
@@ -30,6 +31,70 @@ class DesktopSourceMatchTest {
         )
 
     private val target = song("yt1", "Shayar", "Prabhakar Raj", "4:08")
+
+    @Test
+    fun losslessGuestCannotDisplaceSoloOriginal() {
+        val solo = target.copy(videoId = "original", sourceQuality = "HIGH")
+        val duet = song("guest", "Shayar", "Prabhakar Raj, LarkZ", "4:07", "LOSSLESS")
+        assertEquals(solo, DesktopSourceRegistry.preferred(listOf(duet, solo), target, true).first())
+    }
+
+    @Test
+    fun crossSourceHiResRequiresTheSameRecording() {
+        val solo = song("cd", "Dramaturgy", "Eve", "3:58", "LOSSLESS").copy(albumName = "Bunka")
+        val request = TrackMatcher.targetOf(solo)
+        fun answer(row: Song, depth: Int) = DesktopSourceRegistry.MatchedStream(
+            TrackMatcher.rankedScored(listOf(row), request).single(),
+            DesktopStream(row.videoId, DesktopStreamFormat(codec = "flac", bitDepth = depth)),
+        )
+        val cd = answer(solo, 16)
+        val hi = solo.copy(videoId = "hi", sourceHiRes = true)
+        for (row in listOf(hi.copy(albumName = "Hits"), hi.copy(artist = "Eve, Suis"))) {
+            val other = answer(row, 24)
+            assertEquals(cd, DesktopSourceRegistry.bestAvailable(listOf(other, cd)))
+            assertEquals(cd, DesktopSourceRegistry.bestAvailable(listOf(cd, other)))
+        }
+        val remaster = answer(hi.copy(albumName = "Bunka [24-bit]"), 24)
+        assertEquals(remaster, DesktopSourceRegistry.bestAvailable(listOf(cd, remaster)))
+    }
+
+    @Test
+    fun unnamedRequestsNeverSearchExternalSources() = runBlocking {
+        val original = DesktopLossless.otherNames
+        var lookups = 0
+        DesktopLossless.otherNames = { _, _, _ -> lookups++ }
+        try {
+            val solo = song("cd", "Dramaturgy", "Eve", "3:58")
+            for (name in listOf("", "Unknown", " Unknown Artist ", "UNKNOWN ARTIST(S)")) {
+                val asked = solo.copy(artist = name)
+                assertTrue(DesktopLossless.matchRows("Test", asked, search = { lookups++; listOf(solo) }).isEmpty())
+                assertTrue(DesktopSourceRegistry.preferred(listOf(solo), asked, true).isEmpty())
+                assertEquals(0, lookups)
+            }
+            for (name in listOf("", "Unknown Artist")) {
+                val uncredited = listOf(solo.copy(artist = name))
+                assertTrue(DesktopLossless.matchRows("Test", solo, search = { uncredited }).isEmpty())
+                assertTrue(DesktopSourceRegistry.preferred(uncredited, solo, true).isEmpty())
+            }
+        } finally {
+            DesktopLossless.otherNames = original
+        }
+    }
+
+    @Test
+    fun renamedRowsRetainTheirMatchScore() = runBlocking {
+        val original = DesktopLossless.otherNames
+        DesktopLossless.otherNames = { _, _, emit -> emit(OriginalNames.Name("Some", "BOL4")) }
+        try {
+            val korean = song("yt", "썸 탈꺼야", "볼빨간사춘기", "3:01")
+            val rows = listOf(song("cd", "Some", "BOL4", "3:01"))
+            val match = DesktopLossless.scoredRows("Test", korean, search = { rows }).single()
+            assertEquals(TrackMatcher.IdentityTier.EXACT_CREDIT, match.identityTier)
+            assertEquals(165, match.score)
+        } finally {
+            DesktopLossless.otherNames = original
+        }
+    }
 
     @Test
     fun `a Hangul title is asked for, and a bracketed alias is the same artist`() {
@@ -103,7 +168,7 @@ class DesktopSourceMatchTest {
     fun `a lossless copy is opened before a lossy one when lossless is wanted`() {
         val candidates = listOf(
             song("ytm", "Shayar", "Prabhakar Raj", "4:08", "HIGH"),
-            song("tidal", "Shayar", "Prabhakar Raj, LarkZ", "4:07", "LOSSLESS"),
+            song("tidal", "Shayar", "Prabhakar Raj", "4:07", "LOSSLESS"),
             song("js", "Shayar", "Prabhakar Raj, LarkZ", "4:06", "HIGH"),
         )
         val ordered = DesktopSourceRegistry.preferred(candidates, target, wantsLossless = true)

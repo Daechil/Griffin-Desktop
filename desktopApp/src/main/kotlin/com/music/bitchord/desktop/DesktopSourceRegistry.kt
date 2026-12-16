@@ -4,6 +4,8 @@ import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.runCatchingCancellable
+import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.sources.TrackMatcher.ScoredMatch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -50,9 +52,9 @@ internal object DesktopSourceRegistry {
          * Every copy this source holds of [song], most confident first. [allowClaude] false on a
          * live-playback path: Claude's name answer can take a minute and a half.
          */
-        suspend fun matches(song: Song, allowClaude: Boolean = true): List<Song> = emptyList()
+        suspend fun matches(song: Song, allowClaude: Boolean = true): List<ScoredMatch> = emptyList()
 
-        suspend fun match(song: Song, allowClaude: Boolean = true): Song? = matches(song, allowClaude).firstOrNull()
+        suspend fun match(song: Song, allowClaude: Boolean = true): Song? = matches(song, allowClaude).firstOrNull()?.song
         fun owns(song: Song): Boolean = false
     }
 
@@ -71,7 +73,8 @@ internal object DesktopSourceRegistry {
         override suspend fun resolveOwned(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopAddonSource.stream(config, song, quality, picked = true)
 
-        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> = DesktopAddonSource.matches(config, song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<ScoredMatch> =
+            scored(DesktopAddonSource.matches(config, song), song)
     }
 
     private class ModuleAdapter(
@@ -88,7 +91,8 @@ internal object DesktopSourceRegistry {
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopModuleSource.stream(config, song, quality)
 
-        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> = DesktopModuleSource.matches(config, song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<ScoredMatch> =
+            scored(DesktopModuleSource.matches(config, song), song)
     }
 
     /** KO: Tidal and Qobuz, built in; see [DesktopLossless]. */
@@ -103,7 +107,7 @@ internal object DesktopSourceRegistry {
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopLossless.stream(config, song)
 
-        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> =
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<ScoredMatch> =
             DesktopLossless.matches(config.kind, song, allowClaude)
     }
 
@@ -117,8 +121,12 @@ internal object DesktopSourceRegistry {
             DesktopStreamClient.resolve(song, youtubeCeiling(quality)).map { it.copy(sourceId = config.id) }
 
         /** Allows an unavailable module stream to fall back by identity. */
-        override suspend fun matches(song: Song, allowClaude: Boolean): List<Song> = youTubeMatches(song)
+        override suspend fun matches(song: Song, allowClaude: Boolean): List<ScoredMatch> =
+            TrackMatcher.rankedScored(youTubeMatches(song), TrackMatcher.targetOf(song))
     }
+
+    private fun scored(rows: List<Song>, target: Song): List<ScoredMatch> =
+        TrackMatcher.rankedForSource(rows, TrackMatcher.targetOf(target))
 
     /** YouTube Music's copies of [song], most confident first, found by title and artist. */
     private suspend fun youTubeMatches(song: Song): List<Song> {
@@ -159,7 +167,8 @@ internal object DesktopSourceRegistry {
         val addons = playbackAdapters(null).filterIsInstance<AddonAdapter>()
         if (addons.isEmpty()) return false
         if (DesktopAddonSource.parseTrack(song.videoId) != null) return true
-        return hasYouTubeOriginal(song) && !song.isVideo && !DesktopOriginalVersion.isPinned(song.videoId)
+        return hasYouTubeOriginal(song) && !song.isVideo && !TrackMatcher.isUnnamed(song.artist) &&
+            !DesktopOriginalVersion.isPinned(song.videoId)
     }
 
     private fun DesktopSourceConfig.descriptor() = DesktopSourceDescriptor(
@@ -262,10 +271,12 @@ internal object DesktopSourceRegistry {
             // Android walks on to other active sources when the pinned source cannot produce a
             // stream.
             // Never YouTube under an addon's own row: its Opus is not the copy that was picked.
-            for (fallback in available.filter {
+            val fallbacks = available.filter {
                 it !== owned && it.config.id != excludedSourceId &&
                     !(addonReference != null && it.config.kind == DesktopSourceKind.YOUTUBE)
-            }) {
+            }
+            for (fallback in fallbacks) {
+                if (fallback.config.kind != DesktopSourceKind.YOUTUBE && TrackMatcher.isUnnamed(song.artist)) continue
                 val matched = fallback.match(song, allowClaude = forDownload) ?: continue
                 fallback.resolve(matched, quality).getOrNull()
                     ?.takeIf { playableHere(fallback, it) }
@@ -282,11 +293,12 @@ internal object DesktopSourceRegistry {
 
         // A normal YouTube row is offered to every higher-priority source first so a configured
         // FLAC/module copy is used when available.
-        for (source in available.filter {
+        val substitutions = if (TrackMatcher.isUnnamed(song.artist)) emptyList() else available.filter {
             it.config.kind != DesktopSourceKind.YOUTUBE &&
                 it.config.id != excludedSourceId &&
                 !DesktopOriginalVersion.isPinned(song.videoId)
-        }) {
+        }
+        for (source in substitutions) {
             val matched = source.match(song, allowClaude = forDownload) ?: continue
             source.resolve(matched, quality).getOrNull()
                 ?.takeIf { playableHere(source, it) }
@@ -325,7 +337,7 @@ internal object DesktopSourceRegistry {
             DesktopModuleSource.parseTrack(song.videoId) != null ||
             // Not a YouTube id, so there is no YouTube leg to race: [resolve] searches for it instead.
             !hasYouTubeOriginal(song)
-        if (owned) {
+        if (owned || TrackMatcher.isUnnamed(song.artist)) {
             return@runCatchingCancellable DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
 
@@ -360,9 +372,10 @@ internal object DesktopSourceRegistry {
                 "  asking for: " + DesktopTrackMatcher.queries(song).joinToString(" | ").ifBlank { "(nothing)" },
             )
         }
+        var quickMatch: ScoredMatch? = null
         raceLive(
             lookupBlock = {
-                withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { firstSubstitute(higher, song, quality) }
+                firstSubstitute(higher, song, quality)?.also { quickMatch = it.match }?.stream
             },
             fallbackBlock = { youtube.resolve(song, quality).getOrNull() },
             onQuickWin = { quick ->
@@ -371,7 +384,7 @@ internal object DesktopSourceRegistry {
                         " at ${quick.format.summary.ifBlank { "an unstated format" }}",
                 )
                 // Winning the race is not the same as being the best copy.
-                betterThan(quick, higher, song, quality)
+                betterThan(quick, higher, song, quality, quickMatch)
             },
             onYoutubeStartedWithPending = {
                 DesktopTrackLog.log("'${song.title}' started on YouTube while the other sources keep looking")
@@ -433,6 +446,7 @@ internal object DesktopSourceRegistry {
         candidates: List<SourceAdapter>,
         song: Song,
         quality: String?,
+        playingMatch: ScoredMatch?,
     ): Deferred<DesktopStream?>? {
         if (playing.format.isLossless) return null
         val winnerRank = configs().firstOrNull { it.id == playing.sourceId }?.kind?.rank
@@ -445,31 +459,48 @@ internal object DesktopSourceRegistry {
         )
         // The registry's own scope, like both legs of the race above: this outlives the call that
         // started it by design.
-        return scope.async { withTimeoutOrNull(UPGRADE_TIMEOUT_MS) { firstSubstitute(better, song, quality) } }
+        return scope.async {
+            firstSubstitute(better, song, quality, waitForAll = true)?.takeIf {
+                playingMatch == null || TrackMatcher.confidence.compare(it.match, playingMatch) < 0 ||
+                    it.match.canCompareQualityWith(playingMatch)
+            }?.stream
+        }
     }
 
-    /** The first usable stream from any of [sources], each asked in parallel. */
+    internal data class MatchedStream(val match: ScoredMatch, val stream: DesktopStream)
+
+    internal fun bestAvailable(answers: List<MatchedStream>): MatchedStream? {
+        val top = answers.map { it.match }.minWithOrNull(TrackMatcher.confidence) ?: return null
+        return answers.filter { it.match.canCompareQualityWith(top) }.reduce { best, next ->
+            if (betterOf(best.stream, next.stream) === next.stream) next else best
+        }
+    }
+
+    /** Live playback compares ready answers only. Upgrades can wait for every source. */
     private suspend fun firstSubstitute(
         sources: List<SourceAdapter>,
         song: Song,
         quality: String?,
-    ): DesktopStream? = coroutineScope {
-        val running = sources
-            .map { source ->
-                async { openBest(source, song, quality) }
-            }
-            .toMutableList()
+        waitForAll: Boolean = false,
+    ): MatchedStream? = coroutineScope {
+        val running = sources.map { source -> async { openBest(source, song, quality, waitForAll) } }
+        val pending = running.toMutableList()
+        val answers = mutableMapOf<Deferred<MatchedStream?>, MatchedStream>()
         try {
-            while (running.isNotEmpty()) {
-                val done = select<Deferred<DesktopStream?>> {
-                    running.forEach { candidate -> candidate.onAwait { candidate } }
+            withTimeoutOrNull(if (waitForAll) UPGRADE_TIMEOUT_MS else SUBSTITUTE_TIMEOUT_MS) {
+                while (pending.isNotEmpty()) {
+                    val first = select<Deferred<MatchedStream?>> {
+                        pending.forEach { candidate -> candidate.onAwait { candidate } }
+                    }
+                    val ready = pending.filter { it === first || it.isCompleted }
+                    pending.removeAll(ready.toSet())
+                    for (done in ready) done.await()?.let { answers[done] = it }
+                    if (!waitForAll && answers.isNotEmpty()) break
                 }
-                running -= done
-                done.await()?.let { return@coroutineScope it }
             }
-            null
+            bestAvailable(running.mapNotNull { answers[it] })
         } finally {
-            running.forEach { it.cancel() }
+            pending.forEach { it.cancel() }
         }
     }
 
@@ -492,6 +523,7 @@ internal object DesktopSourceRegistry {
         playing: DesktopStream?,
         quality: String? = null,
     ): DesktopStream? {
+        if (TrackMatcher.isUnnamed(song.artist)) return null
         // This is an explicit second look. Empty catalogue answers and failed/expired stream URLs
         // from the first pass must not make the retry a cache hit.
         DesktopAddonSource.clearCompletedTrackCalls()
@@ -505,10 +537,9 @@ internal object DesktopSourceRegistry {
             "asking ${better.joinToString { it.descriptor.name }} again for a better copy of " +
                 "'${song.title}'",
         )
-        return withTimeoutOrNull(UPGRADE_TIMEOUT_MS) { firstSubstitute(better, song, quality) }
+        return firstSubstitute(better, song, quality, waitForAll = true)?.stream
     }
 
-    /** Whether a stream a source handed back can actually be played here. */
     /**
      * The best copy [source] can actually serve for [song], or null when it has none.
      *
@@ -519,7 +550,8 @@ internal object DesktopSourceRegistry {
         source: SourceAdapter,
         song: Song,
         quality: String?,
-    ): DesktopStream? {
+        compareRows: Boolean,
+    ): MatchedStream? {
         // Live playback and its upgrade race: no Claude wait.
         val matches = source.matches(song, allowClaude = false)
         if (matches.isEmpty()) {
@@ -530,38 +562,52 @@ internal object DesktopSourceRegistry {
             return null
         }
         val wantsLossless = ceiling(quality) == DesktopAudioQuality.LOSSLESS
-        var settleFor: DesktopStream? = null
-        for (match in preferred(matches, song, wantsLossless).take(STREAM_ATTEMPTS)) {
+        val ordered = preferredScored(matches, song, wantsLossless)
+        val top = ordered.minWithOrNull(TrackMatcher.confidence) ?: return null
+        val answers = mutableListOf<MatchedStream>()
+        for (row in ordered.take(STREAM_ATTEMPTS)) {
+            if (answers.isNotEmpty() && !row.canCompareQualityWith(top)) break
+            val match = row.song
             val stream = source.resolve(match, quality).getOrNull() ?: continue
             if (!playableHere(source, stream)) continue
             val served = stream.format
+            answers += MatchedStream(row, stream)
             if (!wantsLossless || served.isLossless || served.isDolbyAtmos) {
                 DesktopTrackLog.log(
                     "${source.descriptor.name} matched '${match.title}' by '${match.artist}'" +
                         " → ${served.summary.ifBlank { "an unstated format" }}",
                 )
-                return stream
+                if (!compareRows || !wantsLossless || served.isDolbyAtmos) break
+                continue
             }
             DesktopTrackLog.log(
                 "${source.descriptor.name} offered ${served.summary.ifBlank { "an unstated format" }}" +
                     " for '${match.title}'; looking further",
             )
-            // The floor is the best of what was refused, not the first of it.
-            settleFor = betterOf(settleFor, stream)
         }
-        if (settleFor == null && currentCoroutineContext().isActive) {
+        if (answers.isEmpty() && currentCoroutineContext().isActive) {
             DesktopTrackLog.log("${source.descriptor.name} matched '${song.title}' but returned no stream")
         }
-        return settleFor
+        return bestAvailable(answers)
     }
 
-    /** The matching rows in the order they are worth opening. */
-    internal fun preferred(matches: List<Song>, target: Song, wantsLossless: Boolean): List<Song> {
-        val sameLength = matches.filter { DesktopTrackMatcher.withinSeconds(it, target, SAME_RECORDING_SEC) }
-        val eligible = sameLength.ifEmpty { matches }
+    internal fun preferred(matches: List<Song>, target: Song, wantsLossless: Boolean): List<Song> =
+        preferredScored(scored(matches, target), target, wantsLossless).map { it.song }
+
+    private fun preferredScored(
+        matches: List<ScoredMatch>,
+        target: Song,
+        wantsLossless: Boolean,
+    ): List<ScoredMatch> {
+        val eligible = TrackMatcher.eligibleRows(matches, TrackMatcher.targetOf(target), SAME_RECORDING_SEC)
         if (!wantsLossless) return eligible
-        // Stable, so the confidence order the matcher produced survives inside each tier.
-        return eligible.sortedByDescending { it.sourceQuality == DesktopModuleSource.LOSSLESS }
+        return TrackMatcher.preferredRows(eligible) {
+            when {
+                it.sourceQuality != DesktopModuleSource.LOSSLESS -> 0
+                it.sourceHiRes -> 2
+                else -> 1
+            }
+        }
     }
 
     /** Which of two renditions of the same recording is the better one. */
@@ -570,6 +616,12 @@ internal object DesktopSourceRegistry {
         val a = candidate.format
         val b = held.format
         if (a.isLossless != b.isLossless) return if (a.isLossless) candidate else held
+        if (a.isLossless) {
+            val depth = (a.bitDepth ?: 0).compareTo(b.bitDepth ?: 0)
+            if (depth != 0) return if (depth > 0) candidate else held
+            val rate = (a.sampleRateHz ?: 0).compareTo(b.sampleRateHz ?: 0)
+            if (rate != 0) return if (rate > 0) candidate else held
+        }
         if (a.isDolbyAtmos != b.isDolbyAtmos) return if (a.isDolbyAtmos) candidate else held
         return if ((a.kbps ?: 0) > (b.kbps ?: 0)) candidate else held
     }

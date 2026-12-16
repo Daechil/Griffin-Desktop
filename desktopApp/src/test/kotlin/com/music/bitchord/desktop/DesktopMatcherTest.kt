@@ -9,6 +9,20 @@ import kotlin.test.assertNull
 /** The case that made addons useless outside search. */
 class DesktopMatcherTest {
 
+    @Test
+    fun rejectsSomedayAndSelectsOnlyTheRequestedVocal() {
+        val some = Song("cd", "Some", "BOL4", null, durationText = "3:01")
+        val other = some.copy(title = "Someday (feat. Ha Hyun Sang)", durationText = "3:02")
+        assertNull(DesktopTrackMatcher.best(listOf(other), some))
+
+        val solo = Song("solo", "Dramaturgy", "Eve", null, durationText = "3:58", albumName = "Bunka")
+        val synth = solo.copy(videoId = "synth", artist = "Eve, Hatsune Miku", durationText = "3:59", albumName = "Eve Vocaloid 01")
+        val rows = listOf(synth, solo)
+        assertEquals(listOf(solo), DesktopTrackMatcher.ranked(rows, solo.copy(albumName = null)))
+        val request = solo.copy(title = "Dramaturgy (feat. Hatsune Miku)", durationText = "3:59", albumName = null)
+        assertEquals(listOf(synth), DesktopTrackMatcher.ranked(rows, request))
+    }
+
     private val youtubeRow = Song(
         videoId = "kb_6Vz-k7Wc",
         title = "Tera Mera Rishta -  New Version (From \"Awarapan 2\")",

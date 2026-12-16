@@ -205,10 +205,11 @@ internal object DesktopLossless {
      * rows within [FALLBACK_LENGTH_SEC] of a known runtime. [allowClaude] false keeps that to the
      * free lookups, for a listener waiting on the first note.
      */
-    suspend fun matches(kind: DesktopSourceKind, song: Song, allowClaude: Boolean = true): List<Song> {
+    suspend fun matches(kind: DesktopSourceKind, song: Song, allowClaude: Boolean = true): List<TrackMatcher.ScoredMatch> {
+        if (song.title.isBlank() || song.isVideo || TrackMatcher.isUnnamed(song.artist)) return emptyList()
         val provider = provider(kind)
-        if (!provider.session.verified.value || song.title.isBlank() || song.isVideo) return emptyList()
-        return matchRows(
+        if (!provider.session.verified.value) return emptyList()
+        return scoredRows(
             label = provider.label,
             song = song,
             search = { search(kind, it, 10) },
@@ -237,9 +238,19 @@ internal object DesktopLossless {
         search: suspend (String) -> List<Song>,
         stillVerified: () -> Boolean = { true },
         allowClaude: Boolean = true,
-    ): List<Song> {
+    ): List<Song> = scoredRows(label, song, search, stillVerified, allowClaude).map { it.song }
+
+    /** Preserve the name used for the successful search when computing confidence. */
+    internal suspend fun scoredRows(
+        label: String,
+        song: Song,
+        search: suspend (String) -> List<Song>,
+        stillVerified: () -> Boolean = { true },
+        allowClaude: Boolean = true,
+    ): List<TrackMatcher.ScoredMatch> {
+        if (TrackMatcher.isUnnamed(song.artist)) return emptyList()
         var failed = false
-        suspend fun lookUp(asked: Song, accept: (Song) -> Boolean = { true }): List<Song> {
+        suspend fun lookUp(asked: Song, accept: (Song) -> Boolean = { true }): List<TrackMatcher.ScoredMatch> {
             for (query in DesktopTrackMatcher.queries(asked)) {
                 val candidates = runCatchingCancellable { search(query) }
                     .onFailure {
@@ -247,7 +258,9 @@ internal object DesktopLossless {
                         DesktopTrackLog.log("$label: search '$query' failed: ${it.message}")
                     }
                     .getOrDefault(emptyList())
-                DesktopTrackMatcher.ranked(candidates, asked).filter(accept).ifEmpty { null }?.let { return it }
+                val matches = TrackMatcher.rankedForSource(candidates, TrackMatcher.targetOf(asked))
+                    .filter { accept(it.song) }
+                if (matches.isNotEmpty()) return matches
             }
             return emptyList()
         }
@@ -256,6 +269,7 @@ internal object DesktopLossless {
         if (found.isNotEmpty() || failed || !stillVerified()) return found
         val timed = TrackMatcher.secondsOf(song.durationText) != null
         otherNames(song, allowClaude) { alt ->
+            if (TrackMatcher.isUnnamed(alt.artist)) return@otherNames false
             found = lookUp(song.copy(title = alt.title, artist = alt.artist)) {
                 // No runtime to check the other name against: the row has to credit the queued artist.
                 if (timed) DesktopTrackMatcher.withinSeconds(it, song, FALLBACK_LENGTH_SEC)
