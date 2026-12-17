@@ -12,10 +12,12 @@ import {
   matchAndStreamLossless,
   ownsLosslessKey,
   parseLosslessKey,
+  searchBuiltInLossless,
   streamLosslessForKey,
   validateBuiltInLosslessUrl,
   type LosslessResolveTransport,
 } from './losslessResolve';
+import { useGriffinLossless } from './losslessStore';
 import type { LosslessStreamPayload, LosslessTrack } from './types';
 
 const SAMPLE_TIDAL_MPD = `<?xml version="1.0" encoding="UTF-8"?>
@@ -237,6 +239,94 @@ describe('losslessResolve', () => {
       expect(logged).toContain('(HTTP_503)');
     } finally {
       warnSpy.mockRestore();
+    }
+  });
+
+  it('rejects clean/explicit mismatches and prevents cross-version Hi-Res comparison (P1-8)', async () => {
+    const tidalClean: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: async () => [
+        makeTrack({ id: 't-clean', title: 'Humble', artist: 'Kendrick Lamar', album: 'DAMN.', durationSec: 177, explicit: false }),
+      ],
+      stream: async () => ({
+        url: SAMPLE_DASH_DATA_URI,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      }),
+    };
+    const qobuzExplicit: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: async () => [
+        makeTrack({ id: 'q-exp', title: 'Humble', artist: 'Kendrick Lamar', album: 'DAMN.', durationSec: 177, explicit: true }),
+      ],
+      stream: async () => ({
+        url: 'https://cdn.qobuz.example/q-exp.flac',
+        format: { codec: 'flac', kbps: null, sampleRateHz: 96000, bitDepth: 24 },
+        transport: null,
+      }),
+    };
+
+    // Explicit source rejects clean Tidal row
+    expect(
+      await matchAndStreamLossless(
+        'tidal',
+        { title: 'Humble', artist: 'Kendrick Lamar', album: 'DAMN.', durationSec: 177, isExplicit: true },
+        undefined,
+        { transport: tidalClean, lengthSlackSec: 5 },
+      ),
+    ).toBeNull();
+
+    // Even when target isExplicit is unknown (null), clean Tidal and explicit Qobuz must NOT compare as Hi-Res peers
+    const tidalMatch = await matchAndStreamLossless(
+      'tidal',
+      { title: 'Humble', artist: 'Kendrick Lamar', album: 'DAMN.', durationSec: 177, isExplicit: null },
+      undefined,
+      { transport: tidalClean, lengthSlackSec: 5 },
+    );
+    const qobuzMatch = await matchAndStreamLossless(
+      'qobuz',
+      { title: 'Humble', artist: 'Kendrick Lamar', album: 'DAMN.', durationSec: 177, isExplicit: null },
+      undefined,
+      { transport: qobuzExplicit, lengthSlackSec: 5 },
+    );
+    expect(tidalMatch?.match?.candidate.explicit).toBe(false);
+    expect(qobuzMatch?.match?.candidate.explicit).toBe(true);
+    const picked = selectBestAvailable([
+      { match: tidalMatch!.match!, stream: tidalMatch! },
+      { match: qobuzMatch!.match!, stream: qobuzMatch! },
+    ]);
+    // Keeps primary clean peer instead of promoting an explicit Hi-Res copy from a different version
+    expect(picked?.stream.configId).toBe('lossless:tidal');
+  });
+
+  it('does not pre-label Qobuz search rows as Hi-Res before stream quality confirmation (P2-9)', async () => {
+    const prevSnapshot = useGriffinLossless.getState().snapshot;
+    useGriffinLossless.setState({
+      snapshot: {
+        autoVerify: false,
+        authMode: 'external',
+        lastPersistError: null,
+        pending: null,
+        providers: {
+          tidal: { id: 'tidal', label: 'Tidal', enabled: false, priority: 0, verified: false, expired: false, expiresAtMs: null, suppressed: false },
+          qobuz: { id: 'qobuz', label: 'Qobuz', enabled: true, priority: 1, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+        },
+      },
+    });
+    try {
+      const transport: LosslessResolveTransport = {
+        isVerified: (id) => id === 'qobuz',
+        search: async () => [makeTrack({ id: 'q1', title: 'Through the Night', artist: 'IU', explicit: true })],
+        stream: async () => null,
+      };
+      const rows = await searchBuiltInLossless('Through the Night', 10, transport);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.key).toBe('lossless:qobuz:q1');
+      expect(rows[0]!.row.isHiRes).toBe(false);
+      expect(rows[0]!.row.audioQuality).toBe('');
+      expect(rows[0]!.row.explicit).toBe(true);
+    } finally {
+      useGriffinLossless.setState({ snapshot: prevSnapshot });
     }
   });
 });

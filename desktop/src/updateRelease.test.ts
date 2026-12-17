@@ -8,9 +8,9 @@ import {
   readReleases,
 } from './updateRelease';
 
-const asset = (name: string, extra: Record<string, unknown> = {}) => ({
+const asset = (name: string, extra: Record<string, unknown> = {}, tag = 'v3.0.0') => ({
   name,
-  browser_download_url: `https://github.com/Daechil/Griffin-Desktop/releases/download/v3.0.0/${name}`,
+  browser_download_url: `https://github.com/Daechil/Griffin-Desktop/releases/download/${tag}/${name}`,
   state: 'uploaded',
   size: 100,
   digest: `sha256:${'a'.repeat(64)}`,
@@ -127,25 +127,25 @@ describe('updateRelease', () => {
       tag_name: 'v3.0.0-beta.1',
       html_url: 'https://github.com/Daechil/Griffin-Desktop/releases/tag/v3.0.0-beta.1',
       prerelease: true,
-      assets: [asset('Griffin-3.0.0-beta.1-windows-x64-setup.exe')],
+      assets: [asset('Griffin-3.0.0-beta.1-windows-x64-setup.exe', {}, 'v3.0.0-beta.1')],
     });
     const beta2 = release({
       tag_name: 'v3.0.0-beta.2',
       html_url: 'https://github.com/Daechil/Griffin-Desktop/releases/tag/v3.0.0-beta.2',
       prerelease: true,
-      assets: [asset('Griffin-3.0.0-beta.2-windows-x64-setup.exe')],
+      assets: [asset('Griffin-3.0.0-beta.2-windows-x64-setup.exe', {}, 'v3.0.0-beta.2')],
     });
     const beta10 = release({
       tag_name: 'v3.0.0-beta.10',
       html_url: 'https://github.com/Daechil/Griffin-Desktop/releases/tag/v3.0.0-beta.10',
       prerelease: true,
-      assets: [asset('Griffin-3.0.0-beta.10-windows-x64-setup.exe')],
+      assets: [asset('Griffin-3.0.0-beta.10-windows-x64-setup.exe', {}, 'v3.0.0-beta.10')],
     });
     const draftBeta11 = release({
       tag_name: 'v3.0.0-beta.11',
       draft: true,
       prerelease: true,
-      assets: [asset('Griffin-3.0.0-beta.11-windows-x64-setup.exe')],
+      assets: [asset('Griffin-3.0.0-beta.11-windows-x64-setup.exe', {}, 'v3.0.0-beta.11')],
     });
 
     const picked = readReleases([beta1, beta2, draftBeta11, beta10], '3.0.0-beta.1', 'nsis', 'x64', { includeBeta: true });
@@ -167,5 +167,55 @@ describe('updateRelease', () => {
     const update = readRelease(release({ assets: [] }), '2.2.0', 'nsis', 'x64');
     expect(update?.asset).toBeNull();
     expect(update?.releaseUrl).toContain('Daechil/Griffin-Desktop');
+  });
+
+  it('rejects wrong product/version/tag/arch assets and omits auto-install when size or sha256 is missing (P2-3)', () => {
+    // Wrong product name or mismatched version is never selected
+    expect(
+      readRelease(
+        release({ assets: [asset('BitChord-3.0.0-windows-x64-setup.exe')] }),
+        '2.2.0',
+        'nsis',
+        'x64',
+      )?.asset,
+    ).toBeNull();
+    expect(
+      readRelease(
+        release({ assets: [asset('Griffin-2.9.9-windows-x64-setup.exe')] }),
+        '2.2.0',
+        'nsis',
+        'x64',
+      )?.asset,
+    ).toBeNull();
+    // Asset download URL bound to another tag is rejected
+    expect(
+      readRelease(
+        release({ assets: [asset('Griffin-3.0.0-windows-x64-setup.exe', {}, 'v2.9.9')] }),
+        '2.2.0',
+        'nsis',
+        'x64',
+      )?.asset,
+    ).toBeNull();
+    // Missing or invalid SHA-256 / non-positive size disables auto-install (asset: null)
+    expect(
+      readRelease(
+        release({ assets: [asset('Griffin-3.0.0-windows-x64-setup.exe', { digest: undefined })] }),
+        '2.2.0',
+        'nsis',
+        'x64',
+      )?.asset,
+    ).toBeNull();
+    expect(
+      readRelease(
+        release({ assets: [asset('Griffin-3.0.0-windows-x64-setup.exe', { size: 0 })] }),
+        '2.2.0',
+        'nsis',
+        'x64',
+      )?.asset,
+    ).toBeNull();
+    // Malformed SemVer tags (leading zeros, 4-part) are rejected
+    expect(readRelease(release({ tag_name: 'v03.0.0' }), '2.2.0', 'nsis', 'x64')).toBeNull();
+    expect(readRelease(release({ tag_name: 'v3.0.0-beta.01' }), '2.2.0', 'nsis', 'x64', { includeBeta: true })).toBeNull();
+    expect(readRelease(release({ tag_name: 'v3.0.0.1' }), '2.2.0', 'nsis', 'x64')).toBeNull();
   });
 });

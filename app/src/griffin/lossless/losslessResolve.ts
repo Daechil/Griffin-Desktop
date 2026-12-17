@@ -6,7 +6,9 @@ import {
   canCompareQualityWith,
   compareConfidence,
   eligibleRows,
+  hasFilingLatin,
   isUnnamed,
+  normalize,
   preferredRows,
   queries,
   rankedForSource,
@@ -176,6 +178,7 @@ const toCandidate = (row: LosslessTrack): MatchCandidate => ({
   artist: row.artist,
   durationSec: row.durationSec,
   album: row.album || null,
+  explicit: row.explicit ?? null,
 });
 
 function toOpenableStream(
@@ -237,7 +240,7 @@ export async function matchAndStreamLossless(
   const searchWith = async (
     asked: MatchTarget,
     lengthLimit: number,
-    requireTargetArtistWhenUntimed = false,
+    requireTargetArtist = false,
   ): Promise<ScoredMatch<RowCandidate>[]> => {
     for (const query of queries(asked)) {
       if (signal?.aborted) return [];
@@ -257,7 +260,8 @@ export async function matchAndStreamLossless(
       );
       if (strict) {
         matches = matches.filter((m) => withinSeconds(m.candidate, target, lengthLimit));
-      } else if (requireTargetArtistWhenUntimed) {
+      }
+      if (requireTargetArtist) {
         matches = matches.filter((m) => sharesArtist(target.artist ?? '', m.candidate.artist));
       }
       if (matches.length) return matches;
@@ -268,17 +272,23 @@ export async function matchAndStreamLossless(
   let matches = await searchWith(target, slack);
 
   if (!matches.length && !failed && !signal?.aborted && transport.isVerified(providerId)) {
+    const targetArtist = target.artist ?? '';
+    const targetArtistHasLatin = hasFilingLatin(normalize(targetArtist));
     await forCrossCatalogue({
       videoId: target.videoId,
       title: target.title,
-      artist: target.artist ?? '',
+      artist: targetArtist,
       durationSec: target.durationSec,
       allowTier3: Boolean(opts.forDownload),
       signal,
-      onCandidate: async (alt) => {
+      onCandidate: async (alt, meta) => {
         if (isUnnamed(alt.artist)) return false;
+        const verifiedByVideoId = meta?.verifiedByVideoId === true;
+        const sharesOriginalArtist = sharesArtist(targetArtist, alt.artist);
+        if (!verifiedByVideoId && !sharesOriginalArtist && targetArtistHasLatin) return false;
         const altTarget: MatchTarget = { ...target, title: alt.title, artist: alt.artist };
-        matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, true);
+        const requireTargetArtist = !strict || sharesOriginalArtist;
+        matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, requireTargetArtist);
         if (matches.length) {
           trackLog.d(`${label}: '${target.title}' -> '${alt.title}' / '${alt.artist}' matched`);
         }
@@ -369,7 +379,7 @@ function syntheticAddonConfig(providerId: LosslessProviderId): AddonConfig {
   };
 }
 
-function toAddonTrack(row: LosslessTrack, providerId: LosslessProviderId): AddonTrack {
+function toAddonTrack(row: LosslessTrack): AddonTrack {
   return {
     id: row.id,
     title: row.title,
@@ -378,10 +388,12 @@ function toAddonTrack(row: LosslessTrack, providerId: LosslessProviderId): Addon
     durationSec: row.durationSec,
     artwork: row.coverUrl,
     format: 'flac',
-    audioQuality: providerId === 'qobuz' ? 'HI_RES_LOSSLESS' : 'LOSSLESS',
+    // Do not pre-label search hits as Hi-Res before actual stream quality is confirmed (P2-9).
+    audioQuality: '',
     streamURL: null,
     isDolbyAtmos: false,
-    isHiRes: providerId === 'qobuz',
+    isHiRes: false,
+    explicit: row.explicit ?? null,
   };
 }
 
@@ -405,7 +417,7 @@ export async function searchBuiltInLossless(
             rememberRow(provider.id, row);
             return {
               key: losslessTrackKey(provider.id, row.id),
-              row: toAddonTrack(row, provider.id),
+              row: toAddonTrack(row),
               source,
             };
           });

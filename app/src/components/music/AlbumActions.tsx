@@ -25,6 +25,8 @@ import {
   verifyDownloadedTrack,
 } from '@/playback/download';
 import { usePlayer } from '@/state/player';
+// GRIFFIN: exclude built-in `lossless:` keys from YouTube playlist addition too (P2-8)
+import { isAddonKey } from '@/addons/resolve';
 import { copyText, toast } from '@/state/toast';
 // GRIFFIN: i18n
 import { useT, type I18nKey } from '@/i18n';
@@ -179,7 +181,7 @@ function AlbumMenuItems({
   const signedIn = useSignedIn();
 
   const addableIds = useMemo(
-    () => playableTracks.map((t) => t.videoId).filter((id) => id && !id.startsWith('src:')),
+    () => playableTracks.map((t) => t.videoId).filter((id) => id && !isAddonKey(id)),
     [playableTracks],
   );
 

@@ -58,7 +58,8 @@ export interface LosslessTrack {
   album: string | null;
   durationSec: number | null;
   coverUrl: string | null;
-  explicit: boolean;
+  /** `true` = explicit, `false` = clean, `null` = unknown/not provided by catalogue. */
+  explicit: boolean | null;
 }
 
 export interface LosslessStreamPayload {

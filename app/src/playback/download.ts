@@ -367,7 +367,8 @@ async function addonCopy(
       artist: track.artists.map((a) => a.name).join(', '),
       album: track.album?.name ?? null,
       durationSec: track.durationSec,
-      // GRIFFIN: pass videoId for Tier 1 OriginalNames lookup
+      // GRIFFIN: pass explicit flag and videoId for TrackMatcher / Tier 1 OriginalNames lookup (P1-8)
+      isExplicit: typeof track.explicit === 'boolean' ? track.explicit : null,
       videoId: track.videoId,
     },
     signal,

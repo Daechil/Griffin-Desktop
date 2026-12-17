@@ -35,6 +35,12 @@ export interface YouTubeSearchCandidate {
   title: string;
   artist: string;
   durationSec: number | null;
+  videoId?: string | null;
+}
+
+export interface OriginalNameCandidateMeta {
+  /** True when the candidate came from an exact same-videoId lookup (e.g. YouTube hl=en or matching videoId). */
+  verifiedByVideoId: boolean;
 }
 
 export type Tier3ResolverResult =
@@ -50,13 +56,16 @@ export type Tier3Resolver = (
 
 export interface OriginalNameCacheEntry {
   youtubeChecked?: boolean;
+  youtubeCheckedAt?: number;
   youtubeTitle?: string | null;
   youtubeArtist?: string | null;
   appleChecked?: boolean;
+  appleCheckedAt?: number;
   appleTitle?: string | null;
   appleArtist?: string | null;
   appleHadDuration?: boolean;
   aiChecked?: boolean;
+  aiCheckedAt?: number;
   aiTitle?: string | null;
   aiArtist?: string | null;
   aiVersion?: number;
@@ -85,7 +94,7 @@ export interface CrossCatalogueRequest {
    */
   allowTier3?: boolean;
   signal?: AbortSignal;
-  onCandidate: (name: OriginalName) => Promise<boolean> | boolean;
+  onCandidate: (name: OriginalName, meta?: OriginalNameCandidateMeta) => Promise<boolean> | boolean;
 }
 
 // ── Constants ──────────────────────────────────────────────────────────────────
@@ -94,13 +103,17 @@ const STORAGE_KEY = 'griffin:original-names:v1';
 const MAX_ENTRIES = 500;
 const AI_VERSION = 2;
 const TIER3_RETRY_MS = 24 * 60 * 60 * 1000;
+/** TTL for cached negative (miss) lookups so transient misses expire cleanly. */
+export const NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Max concurrent external network lookups issued by OriginalNames. */
+export const MAX_EXTERNAL_CONCURRENCY = 4;
 
 /** Duration tolerance for Apple Music US verification with shared artist (±3s). */
 export const APPLE_DRIFT_SECONDS = 3;
 /** Tighter bar when a romanised artist shares no letters with the original credit (±2s). */
 export const APPLE_TOP_ROW_DRIFT_SECONDS = 2;
-/** Duration tolerance for YouTube Music cross-script original search (±15s). */
-export const YOUTUBE_SEARCH_DRIFT_SECONDS = 15;
+/** Duration tolerance for YouTube Music cross-script original search (±3s, verified artist or same videoId required). */
+export const YOUTUBE_SEARCH_DRIFT_SECONDS = 3;
 /** Max duration drift when retrying an external catalogue with a fallback name (±3s). */
 export const FALLBACK_LENGTH_SEC = 3;
 
@@ -158,8 +171,12 @@ function sameSet(a: Set<string>, b: Set<string>): boolean {
   return a.size === b.size && [...a].every((v) => b.has(v));
 }
 
+function normalizedCachePart(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 function cacheKey(title: string, artist: string): string {
-  return `${compact(title)}\0${compact(artist)}`;
+  return `${compact(title)}\0${normalizedCachePart(artist)}`;
 }
 
 /**
@@ -278,11 +295,73 @@ class LocalStorageCacheStore implements OriginalNamesCacheStore {
   }
 }
 
+interface InFlightEntry<T> {
+  promise: Promise<T>;
+  controller: AbortController;
+  waiters: number;
+}
+
+interface ConcurrencyWaiter {
+  grant: () => void;
+  cancel: () => void;
+}
+
 let cacheStore: OriginalNamesCacheStore = new LocalStorageCacheStore();
 let loadedMap: Map<string, OriginalNameCacheEntry> | null = null;
-const inFlight = new Map<string, Promise<unknown>>();
+const inFlight = new Map<string, InFlightEntry<unknown>>();
 const tier3FailedAt = new Map<string, number>();
 let tier3Resolver: Tier3Resolver | null = null;
+let activeExternal = 0;
+const externalQueue: ConcurrencyWaiter[] = [];
+
+function isNegativeCacheFresh(checkedAt: number | undefined): boolean {
+  return typeof checkedAt === 'number' && Number.isFinite(checkedAt) && Date.now() - checkedAt < NEGATIVE_CACHE_TTL_MS;
+}
+
+async function withExternalSlot<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T | null> {
+  if (signal?.aborted) return null;
+  if (activeExternal >= MAX_EXTERNAL_CONCURRENCY) {
+    const acquired = await new Promise<boolean>((resolve) => {
+      const onAbort = () => {
+        const idx = externalQueue.indexOf(waiter);
+        if (idx >= 0) externalQueue.splice(idx, 1);
+        resolve(false);
+      };
+      const waiter: ConcurrencyWaiter = {
+        grant: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(true);
+        },
+        cancel: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(false);
+        },
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      externalQueue.push(waiter);
+    });
+    if (!acquired) return null;
+    if (signal?.aborted) {
+      // Slot was transferred to us; release or hand off immediately.
+      const next = externalQueue.shift();
+      if (next) next.grant();
+      else activeExternal = Math.max(0, activeExternal - 1);
+      return null;
+    }
+  } else {
+    activeExternal++;
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = externalQueue.shift();
+    if (next) {
+      next.grant();
+    } else {
+      activeExternal = Math.max(0, activeExternal - 1);
+    }
+  }
+}
 
 async function getEntries(): Promise<Map<string, OriginalNameCacheEntry>> {
   if (loadedMap) return loadedMap;
@@ -311,14 +390,69 @@ async function updateEntry(
   await cacheStore.save(Object.fromEntries(map)).catch(() => {});
 }
 
-function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const existing = inFlight.get(key) as Promise<T> | undefined;
-  if (existing) return existing;
-  const promise = fn().finally(() => {
-    if (inFlight.get(key) === promise) inFlight.delete(key);
+/**
+ * Deduplicates concurrent lookups by key while isolating per-caller AbortSignals:
+ * one caller aborting resolves only that caller with `null`, and the shared
+ * underlying request is aborted only if every active waiter aborts.
+ */
+function once<T>(
+  key: string,
+  signal: AbortSignal | undefined,
+  fn: (sharedSignal: AbortSignal) => Promise<T | null>,
+): Promise<T | null> {
+  if (signal?.aborted) return Promise.resolve(null);
+
+  let entry = inFlight.get(key) as InFlightEntry<T | null> | undefined;
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightEntry<T | null> = {
+      promise: Promise.resolve(null),
+      controller,
+      waiters: 0,
+    };
+    created.promise = fn(controller.signal)
+      .catch(() => null)
+      .finally(() => {
+        if (inFlight.get(key) === created) inFlight.delete(key);
+      });
+    inFlight.set(key, created as InFlightEntry<unknown>);
+    entry = created;
+  }
+
+  const current = entry;
+  current.waiters++;
+
+  return new Promise<T | null>((resolve) => {
+    let settled = false;
+    const releaseWaiter = (didAbort: boolean) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      current.waiters = Math.max(0, current.waiters - 1);
+      if (didAbort && current.waiters === 0 && !current.controller.signal.aborted) {
+        current.controller.abort();
+      }
+    };
+
+    const onAbort = () => {
+      releaseWaiter(true);
+      resolve(null);
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    void current.promise.then((value) => {
+      if (settled) return;
+      releaseWaiter(false);
+      resolve(signal?.aborted ? null : value);
+    });
   });
-  inFlight.set(key, promise);
-  return promise;
 }
 
 // ── Default Transport (Innertube + iTunes US) ──────────────────────────────────
@@ -400,6 +534,7 @@ const defaultTransport: OriginalNamesTransport = {
     const { searchSongs } = await import('@/data/music/api');
     const tracks = await searchSongs(query);
     return tracks.map((t) => ({
+      videoId: t.videoId,
       title: t.title,
       artist: t.artists.map((a) => a.name).join(', '),
       durationSec: t.durationSec,
@@ -428,7 +563,7 @@ let activeTransport: OriginalNamesTransport = defaultTransport;
 
 // ── Public Lookup API ──────────────────────────────────────────────────────────
 
-/** Tier 1: YouTube Music `hl=en` lookup by videoId. Free and cached per video. */
+/** Tier 1: YouTube Music `hl=en` lookup by videoId. Free and cached per video + source metadata. */
 export async function fromYouTubeMusicInEnglish(
   videoId: string,
   title: string,
@@ -436,23 +571,27 @@ export async function fromYouTubeMusicInEnglish(
   signal?: AbortSignal,
 ): Promise<OriginalName | null> {
   if (!VIDEO_ID_RE.test(videoId) || signal?.aborted) return null;
-  const key = `v\0${videoId}`;
-  return once(key, async () => {
+  const key = `v\0${videoId}\0${cacheKey(title, artist)}`;
+  return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
-    if (kept?.youtubeChecked) {
-      return kept.youtubeTitle ? { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' } : null;
+    if (kept?.youtubeTitle) {
+      return { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' };
+    }
+    if (kept?.youtubeChecked && isNegativeCacheFresh(kept.youtubeCheckedAt)) {
+      return null;
     }
     let song: OriginalName | null;
     try {
-      song = await activeTransport.fetchYouTubeEnglish(videoId, signal);
+      song = await withExternalSlot(sharedSignal, () => activeTransport.fetchYouTubeEnglish(videoId, sharedSignal));
     } catch {
       return null;
     }
-    if (signal?.aborted) return null;
+    if (sharedSignal.aborted) return null;
     const found = song ? englishName(song.title, song.artist, title, artist) : null;
     await updateEntry(key, (prev) => ({
       ...prev,
       youtubeChecked: true,
+      youtubeCheckedAt: Date.now(),
       youtubeTitle: found?.title ?? null,
       youtubeArtist: found?.artist ?? null,
     }));
@@ -469,24 +608,28 @@ export async function fromAppleMusicUs(
 ): Promise<OriginalName | null> {
   if (signal?.aborted) return null;
   const takeList = [...takes(title, artist)].sort().join(',');
-  const key = `apple\0${cacheKey(title, artist)}\0${takeList}`;
   const seconds = durationSec != null && durationSec > 0 ? Math.round(durationSec) : null;
+  const durationKey = seconds !== null ? String(seconds) : 'none';
+  const key = `apple\0${cacheKey(title, artist)}\0${takeList}\0${durationKey}`;
 
-  return once(key, async () => {
+  return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
     if (kept?.appleTitle) return { title: kept.appleTitle, artist: kept.appleArtist ?? '' };
-    if (kept?.appleChecked && (kept.appleHadDuration || seconds === null)) return null;
+    if (kept?.appleChecked && (kept.appleHadDuration || seconds === null) && isNegativeCacheFresh(kept.appleCheckedAt)) {
+      return null;
+    }
 
     let found: OriginalName | null;
     try {
-      found = await searchAppleMusicFor(title, artist, seconds, signal);
+      found = await searchAppleMusicFor(title, artist, seconds, sharedSignal);
     } catch {
       return null;
     }
-    if (signal?.aborted) return null;
+    if (sharedSignal.aborted) return null;
     await updateEntry(key, (prev) => ({
       ...prev,
       appleChecked: true,
+      appleCheckedAt: Date.now(),
       appleHadDuration: seconds !== null,
       appleTitle: found?.title ?? null,
       appleArtist: found?.artist ?? null,
@@ -507,33 +650,52 @@ async function searchAppleMusicFor(
     .split(/[()[\]\s]+/)
     .filter(Boolean)
     .join(' ');
-  const withArtist = await activeTransport.searchAppleMusic(`${queryTitle} ${queryArtist}`.trim(), signal);
+  const withArtist = await withExternalSlot(signal, () =>
+    activeTransport.searchAppleMusic(`${queryTitle} ${queryArtist}`.trim(), signal),
+  );
+  if (!withArtist || signal?.aborted) return null;
   const direct = pickAppleMatch(withArtist, title, artist, durationSec, true);
   if (direct) return direct;
   // Title-only search needs a runtime and a Latin artist name to verify against.
   if (durationSec === null || !hasFilingLatin(normalize(artist))) return null;
-  const byTitle = await activeTransport.searchAppleMusic(queryTitle, signal);
+  const byTitle = await withExternalSlot(signal, () => activeTransport.searchAppleMusic(queryTitle, signal));
+  if (!byTitle || signal?.aborted) return null;
   return pickAppleMatch(byTitle, title, artist, durationSec, false);
 }
 
-/** YouTube Music song search for cross-script covers (e.g., Hangul cover -> JP original). */
+/**
+ * YouTube Music song search for cross-script originals.
+ * Requires either an exact matching `videoId` or verified original artist overlap (`sharesArtist`)
+ * plus matching take markers and ±3s duration verification so a different artist's song is never substituted.
+ */
 export async function fromYouTubeMusic(
   title: string,
   artist: string,
   durationMs: number,
   signal?: AbortSignal,
+  videoId?: string | null,
 ): Promise<OriginalName | null> {
   if (signal?.aborted) return null;
-  const key = cacheKey(title, artist);
-  return once(`yt\0${key}`, async () => {
+  const seconds = durationMs > 0 ? Math.trunc(durationMs / 1000) : 0;
+  const takeList = [...takes(title, artist)].sort().join(',');
+  const validVideoId = videoId && VIDEO_ID_RE.test(videoId) ? videoId : '';
+  const key = `yt\0${cacheKey(title, artist)}\0${takeList}\0${seconds}\0${validVideoId}`;
+  return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
-    if (kept?.youtubeChecked) {
-      return kept.youtubeTitle ? { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' } : null;
+    if (kept?.youtubeTitle) {
+      return { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' };
+    }
+    if (kept?.youtubeChecked && isNegativeCacheFresh(kept.youtubeCheckedAt)) {
+      return null;
     }
     let found: OriginalName | null;
     try {
-      const rows = (await activeTransport.searchYouTubeMusic(`${title} ${artist}`.trim(), signal)).slice(0, TOP_YT_ROWS);
-      const seconds = Math.trunc(durationMs / 1000);
+      const searched = await withExternalSlot(sharedSignal, () =>
+        activeTransport.searchYouTubeMusic(`${title} ${artist}`.trim(), sharedSignal),
+      );
+      if (!searched || sharedSignal.aborted) return null;
+      const rows = searched.slice(0, TOP_YT_ROWS);
+      const wantedTakes = takes(title, artist);
       found = null;
       for (const song of rows) {
         if (hasHangul(song.title)) {
@@ -543,21 +705,44 @@ export async function fromYouTubeMusic(
           }
           continue;
         }
-        if (song.durationSec == null) continue;
-        if (seconds > 0 && Math.abs(song.durationSec - seconds) > YOUTUBE_SEARCH_DRIFT_SECONDS) continue;
-        const foundArtist = primaryArtist(song.artist) || song.artist.trim();
+        const sameVideo = Boolean(validVideoId && song.videoId && song.videoId === validVideoId);
+        const sameArtist = sharesArtist(artist, song.artist);
+        if (!sameVideo && !sameArtist) continue;
+        if (!sameSet(takes(song.title, song.artist), wantedTakes)) continue;
+        if (!sameVideo) {
+          if (song.durationSec == null) continue;
+          if (seconds > 0 && Math.abs(song.durationSec - seconds) > YOUTUBE_SEARCH_DRIFT_SECONDS) continue;
+        } else if (
+          seconds > 0 &&
+          song.durationSec != null &&
+          Math.abs(song.durationSec - seconds) > YOUTUBE_SEARCH_DRIFT_SECONDS
+        ) {
+          continue;
+        }
+        const foundArtist =
+          song.artist
+            .split(ARTIST_JOINS)
+            .find((part) => part.trim().length > 0)
+            ?.trim() ?? song.artist.trim();
         const foundTitle = song.title.trim();
         if (!foundTitle) continue;
-        found = { title: foundTitle, artist: foundArtist || artist };
+        const adoptedArtist = sameVideo
+          ? foundArtist || artist
+          : sharesArtist(artist, foundArtist)
+            ? foundArtist
+            : artist;
+        if (compact(foundTitle) === compact(title) && compact(adoptedArtist) === compact(artist)) continue;
+        found = { title: foundTitle, artist: adoptedArtist };
         break;
       }
     } catch {
       return null;
     }
-    if (signal?.aborted) return null;
+    if (sharedSignal.aborted) return null;
     await updateEntry(key, (prev) => ({
       ...prev,
       youtubeChecked: true,
+      youtubeCheckedAt: Date.now(),
       youtubeTitle: found?.title ?? null,
       youtubeArtist: found?.artist ?? null,
     }));
@@ -572,21 +757,26 @@ export async function fromTier3(
   signal?: AbortSignal,
 ): Promise<OriginalName | null> {
   if (!tier3Resolver || signal?.aborted) return null;
-  const key = cacheKey(title, artist);
-  return once(`ai\0${key}`, async () => {
+  const takeList = [...takes(title, artist)].sort().join(',');
+  const key = `ai\0${cacheKey(title, artist)}\0${takeList}`;
+  return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
-    if (kept?.aiChecked && (kept.aiTitle != null || (kept.aiVersion ?? 1) >= AI_VERSION)) {
-      return kept.aiTitle ? { title: kept.aiTitle, artist: kept.aiArtist ?? '' } : null;
+    if (kept?.aiTitle != null) {
+      return { title: kept.aiTitle, artist: kept.aiArtist ?? '' };
+    }
+    if (kept?.aiChecked && (kept.aiVersion ?? 1) >= AI_VERSION && isNegativeCacheFresh(kept.aiCheckedAt)) {
+      return null;
     }
     const failedAt = tier3FailedAt.get(key);
     if (failedAt !== undefined && Date.now() - failedAt < TIER3_RETRY_MS) return null;
-    const answer = await tier3Resolver!(title, artist, signal);
-    if (signal?.aborted) return null;
+    const answer = await withExternalSlot(sharedSignal, () => tier3Resolver!(title, artist, sharedSignal));
+    if (!answer || sharedSignal.aborted) return null;
     if (answer.kind === 'found') {
       const name: OriginalName = { title: answer.title, artist: answer.artist };
       await updateEntry(key, (prev) => ({
         ...prev,
         aiChecked: true,
+        aiCheckedAt: Date.now(),
         aiTitle: name.title,
         aiArtist: name.artist,
         aiVersion: AI_VERSION,
@@ -597,6 +787,7 @@ export async function fromTier3(
       await updateEntry(key, (prev) => ({
         ...prev,
         aiChecked: true,
+        aiCheckedAt: Date.now(),
         aiTitle: null,
         aiArtist: null,
         aiVersion: AI_VERSION,
@@ -624,37 +815,52 @@ export async function forCrossCatalogue({
   onCandidate,
 }: CrossCatalogueRequest): Promise<OriginalName | null> {
   const localized = worthTrying(title, artist);
-  const stages: (() => Promise<OriginalName | null>)[] = [];
+  const stages: Array<{ run: () => Promise<OriginalName | null>; verifiedByVideoId: boolean }> = [];
 
   if (videoId && englishWorthTrying(videoId, title, artist)) {
-    stages.push(() => fromYouTubeMusicInEnglish(videoId, title, artist, signal));
+    stages.push({
+      run: () => fromYouTubeMusicInEnglish(videoId, title, artist, signal),
+      verifiedByVideoId: true,
+    });
   }
   if (localized) {
-    stages.push(() => fromAppleMusicUs(title, artist, durationSec, signal));
+    stages.push({
+      run: () => fromAppleMusicUs(title, artist, durationSec, signal),
+      verifiedByVideoId: false,
+    });
   }
   if (localized && durationSec != null && durationSec > 0) {
-    stages.push(() => fromYouTubeMusic(title, artist, durationSec * 1000, signal));
+    stages.push({
+      run: () => fromYouTubeMusic(title, artist, durationSec * 1000, signal, videoId),
+      verifiedByVideoId: false,
+    });
     if (allowTier3 && tier3Resolver) {
-      stages.push(() => fromTier3(title, artist, signal));
+      stages.push({
+        run: () => fromTier3(title, artist, signal),
+        verifiedByVideoId: false,
+      });
     }
   }
 
   const wantedTakes = takes(title, artist);
+  const artistHasLatin = hasFilingLatin(normalize(artist));
   const tried = new Set<string>();
   for (const stage of stages) {
     if (signal?.aborted) return null;
     let candidate: OriginalName | null = null;
     try {
-      candidate = await stage();
+      candidate = await stage.run();
     } catch {
       candidate = null;
     }
     if (!candidate || signal?.aborted) continue;
     if (!sameSet(takes(candidate.title, candidate.artist), wantedTakes)) continue;
+    // Never adopt an unverified alternate artist when the original credit already has filing Latin letters.
+    if (!stage.verifiedByVideoId && artistHasLatin && !sharesArtist(artist, candidate.artist)) continue;
     const dedupe = `${candidate.title.toLowerCase().trim()}\0${candidate.artist.toLowerCase().trim()}`;
     if (tried.has(dedupe)) continue;
     tried.add(dedupe);
-    if (await onCandidate(candidate)) return candidate;
+    if (await onCandidate(candidate, { verifiedByVideoId: stage.verifiedByVideoId })) return candidate;
   }
   return null;
 }
@@ -683,7 +889,10 @@ export function resetOriginalNamesForTest(): void {
   activeTransport = defaultTransport;
   cacheStore = new LocalStorageCacheStore();
   loadedMap = null;
+  for (const entry of inFlight.values()) entry.controller.abort();
   inFlight.clear();
+  while (externalQueue.length > 0) externalQueue.shift()?.cancel();
+  activeExternal = 0;
   tier3FailedAt.clear();
   tier3Resolver = null;
 }

@@ -96,6 +96,8 @@ export interface TrackMeta {
   album: string | null;
   durationSec: number | null;
   artworkUrl: string | null;
+  // GRIFFIN: propagate explicit flag (null when unknown) into TrackMatcher (P1-8)
+  isExplicit?: boolean | null;
 }
 
 /**
@@ -127,12 +129,13 @@ interface Lookup {
   value: ResolvedAddonStream | null;
 }
 
-// GRIFFIN: include videoId for Tier 1 YouTube Music hl=en OriginalNames lookup
+// GRIFFIN: include videoId for Tier 1 YouTube Music hl=en OriginalNames lookup and isExplicit for TrackMatcher (P1-8)
 const targetOf = (meta: TrackMeta, videoId?: string) => ({
   title: meta.title,
   artist: meta.artist,
   album: meta.album,
   durationSec: meta.durationSec,
+  isExplicit: meta.isExplicit ?? null,
   ...(videoId ? { videoId } : {}),
 });
 

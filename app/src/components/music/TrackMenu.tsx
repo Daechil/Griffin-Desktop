@@ -49,6 +49,8 @@ import {
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
+// GRIFFIN: include built-in Tidal/Qobuz lossless sources in manual quality-switch menu visibility (P2-9)
+import { ensureLosslessLoaded, useGriffinLossless } from '@/griffin/lossless/losslessStore';
 import { useUpgrades } from '@/addons/upgrade';
 import { config } from '@/config';
 import { useParty } from '@/party/listenTogether';
@@ -444,13 +446,27 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
   const t = useT();
   const stream = usePlayer((s) => (s.nowPlaying?.videoId === track.videoId ? s.nowPlaying.stream : null));
   const current = usePlayer((s) => s.nowPlaying?.videoId === track.videoId);
-  const addonsOn = useAddons((s) => s.playFromAddons && s.sources.some((source) => source.enabled));
+  const playFromAddons = useAddons((s) => s.playFromAddons);
+  const anyCustomAddon = useAddons((s) => s.sources.some((source) => source.enabled));
+  // GRIFFIN: include verified built-in Tidal/Qobuz lossless sources when showing manual quality switch (P2-9)
+  const anyBuiltInLossless = useGriffinLossless((s) =>
+    Boolean(
+      s.snapshot &&
+        ((s.snapshot.providers.tidal.enabled && s.snapshot.providers.tidal.verified) ||
+          (s.snapshot.providers.qobuz.enabled && s.snapshot.providers.qobuz.verified)),
+    ),
+  );
+  const addonsOn = playFromAddons && (anyCustomAddon || anyBuiltInLossless);
   const upgrading = useUpgrades((s) => s.upgrading.includes(track.videoId));
   const noBetter = useUpgrades((s) => s.noBetter?.videoId === track.videoId);
   const inParty = useParty((s) => !!s.code);
   const ownSong = !isAddonKey(track.videoId);
   // The addon list loads lazily; the row needs it to know addons are set up.
-  useEffect(() => void ensureAddonsLoaded(), []);
+  useEffect(() => {
+    void ensureAddonsLoaded();
+    // GRIFFIN: also load built-in lossless snapshot for manual quality-switch visibility (P2-9)
+    void ensureLosslessLoaded();
+  }, []);
   const versions = useQuery({
     queryKey: ['versions', track.videoId],
     queryFn: () => versionsOf(track),

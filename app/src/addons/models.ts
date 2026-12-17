@@ -131,6 +131,8 @@ export interface AddonTrack {
   streamURL: string | null;
   isDolbyAtmos: boolean;
   isHiRes: boolean;
+  // GRIFFIN: preserve explicit flag (null when unknown) for TrackMatcher clean/explicit guard (P1-8)
+  explicit?: boolean | null;
 }
 
 /** How a row spells the hi-res tier: Tidal's `HI_RES_LOSSLESS`, `hires-96`, `24-bit`. */
@@ -157,6 +159,8 @@ export function parseSearch(raw: unknown): AddonTrack[] {
       streamURL: optStr(t.streamURL),
       isDolbyAtmos: t.atmos === true || ATMOS_HINT.test(`${audioQuality} ${modes} ${format}`),
       isHiRes: HI_RES_HINT.test(`${audioQuality} ${format}`),
+      // GRIFFIN: propagate explicit flag (null when absent) to TrackMatcher (P1-8)
+      explicit: asFlag(t.explicit ?? t.isExplicit ?? t.parental_warning),
     };
   });
 }

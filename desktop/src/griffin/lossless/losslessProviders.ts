@@ -15,7 +15,8 @@ export interface LosslessTrack {
   album: string | null;
   durationSec: number | null;
   coverUrl: string | null;
-  explicit: boolean;
+  /** `true` = explicit, `false` = clean, `null` = unknown/not provided by catalogue. */
+  explicit: boolean | null;
 }
 
 export interface LosslessStreamFormat {
@@ -73,6 +74,16 @@ function floatOrNull(v: unknown): number | null {
   if (typeof v === 'string' && v.trim()) {
     const n = Number(v);
     if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function boolOrNull(v: unknown): boolean | null {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') {
+    const lowered = v.trim().toLowerCase();
+    if (lowered === 'true') return true;
+    if (lowered === 'false') return false;
   }
   return null;
 }
@@ -350,7 +361,7 @@ export class TidalProvider extends BaseLosslessProvider {
         album,
         durationSec: intOrNull(track.duration),
         coverUrl,
-        explicit: track.explicit === true || str(track, 'explicit') === 'true',
+        explicit: boolOrNull(track.explicit),
       });
     }
     return tracks;
@@ -478,7 +489,7 @@ export class QobuzProvider extends BaseLosslessProvider {
         album,
         durationSec: intOrNull(track.duration),
         coverUrl,
-        explicit: track.parental_warning === true || str(track, 'parental_warning') === 'true',
+        explicit: boolOrNull(track.parental_warning),
       });
     }
     return tracks;

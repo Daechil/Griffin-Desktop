@@ -1,5 +1,7 @@
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { useEffect, useRef } from 'react';
+// GRIFFIN: unify built-in `lossless:` and custom `src:` addon key detection (P2-8)
+import { isAddonKey } from '@/addons/resolve';
 import {
   addToPlaylist,
   fetchLastPlayedFromYouTube,
@@ -441,7 +443,8 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     const pushTray = () => {
       const s = usePlayer.getState();
       const videoId = s.nowPlaying?.videoId ?? null;
-      const canRate = Boolean(signedIn && videoId && !videoId.startsWith('src:'));
+      // GRIFFIN: never query YouTube like/radio endpoints for custom `src:` or built-in `lossless:` keys (P2-8)
+      const canRate = Boolean(signedIn && videoId && !isAddonKey(videoId));
       const likeData = canRate && videoId ? queryClient.getQueryData<LikeStatus>(likeKey(videoId)) : undefined;
       if (canRate && videoId && likeData === undefined && fetchedLikeFor !== videoId) {
         fetchedLikeFor = videoId;
@@ -453,7 +456,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
           })
           .catch(() => undefined);
       }
-      const canRadio = Boolean(videoId && !videoId.startsWith('src:'));
+      const canRadio = Boolean(videoId && !isAddonKey(videoId));
       const radioActive = Boolean(
         canRadio && (s.radioActive || s.queue[s.index]?.source?.type === 'radio'),
       );
@@ -518,7 +521,8 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       else if (action === 'toggleMute') toggleMute();
       else if (action === 'toggleLike') {
         const videoId = nowPlaying?.videoId;
-        if (!signedIn || !videoId || videoId.startsWith('src:')) return;
+        // GRIFFIN: block YouTube like mutation for built-in `lossless:` keys too (P2-8)
+        if (!signedIn || !videoId || isAddonKey(videoId)) return;
         const previousLike = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
         const nextLiked = previousLike !== 'LIKE';
         queryClient.setQueryData<LikeStatus>(likeKey(videoId), nextLiked ? 'LIKE' : 'INDIFFERENT');
@@ -534,7 +538,8 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       } else if (action === 'startRadio') {
         const player = usePlayer.getState();
         const track = trackFromNowPlaying();
-        if (!track || track.videoId.startsWith('src:')) return;
+        // GRIFFIN: block YouTube radio seeding for built-in `lossless:` keys too (P2-8)
+        if (!track || isAddonKey(track.videoId)) return;
         const radioOn = player.radioActive || player.queue[player.index]?.source?.type === 'radio';
         if (radioOn) {
           player.stopRadio();
@@ -588,7 +593,8 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
 
     const unsubRpc = playbackApi.onTrayRpc?.(async (request) => {
       const videoId = usePlayer.getState().nowPlaying?.videoId;
-      if (!signedIn || !videoId || videoId.startsWith('src:')) {
+      // GRIFFIN: reject playlist RPC for built-in `lossless:` keys too (P2-8)
+      if (!signedIn || !videoId || isAddonKey(videoId)) {
         playbackApi.sendTrayRpcResult?.({
           id: request.id,
           ok: false,

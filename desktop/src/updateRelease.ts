@@ -15,10 +15,13 @@ import {
   GRIFFIN_LATEST_RELEASE_PAGE,
   GRIFFIN_RELEASES_PAGE,
   GRIFFIN_UPDATE_REPO,
-  GRIFFIN_WINDOWS_NSIS_PATTERNS,
+  buildAssetNamePatterns,
+  hasVerifiedAssetIntegrity,
   isAllowedDownloadUrl,
+  isAssetUrlBoundToRelease,
   isNewerSemver,
   isPreReleaseVersion,
+  parseSemver,
   releaseApiUrl,
   type GriffinReleaseOptions,
 } from './griffin/updateSemver';
@@ -29,7 +32,13 @@ export const LATEST_RELEASE_API = GRIFFIN_LATEST_RELEASE_API;
 export const BETA_RELEASES_API = GRIFFIN_BETA_RELEASES_API;
 export const RELEASES_PAGE = GRIFFIN_LATEST_RELEASE_PAGE;
 export const ALL_RELEASES_PAGE = GRIFFIN_RELEASES_PAGE;
-export { isAllowedDownloadUrl, isPreReleaseVersion, releaseApiUrl, type GriffinReleaseOptions };
+export {
+  hasVerifiedAssetIntegrity,
+  isAllowedDownloadUrl,
+  isPreReleaseVersion,
+  releaseApiUrl,
+  type GriffinReleaseOptions,
+};
 
 /** The installer this machine takes from a release. */
 export interface UpdateAsset {
@@ -64,24 +73,20 @@ export function isNewer(latest: string, current: string): boolean {
   return isNewerSemver(latest, current);
 }
 
-/** The release asset names CI writes (electron-builder.yml's artifactName), per install kind and CPU. */
-function assetPatterns(kind: InstallKind, arch: string): RegExp[] {
-  switch (kind) {
-    case 'nsis':
-      // GRIFFIN: prefer v2-compatible `-windows-x64-setup.exe`, fallback to upstream `-win-x64.exe`.
-      return [...GRIFFIN_WINDOWS_NSIS_PATTERNS];
-    case 'dmg':
-      // Apple silicon takes its own build first, and runs the Intel one under Rosetta.
-      return arch === 'arm64' ? [/-mac-arm64\.dmg$/i, /-mac-x64\.dmg$/i] : [/-mac-x64\.dmg$/i];
-    case 'appimage':
-      return arch === 'x64' ? [/-linux-x86_64\.AppImage$/i] : [];
-    case 'deb':
-      return arch === 'x64' ? [/-linux-amd64\.deb$/i] : [];
-  }
+/** The release asset names CI writes (electron-builder.yml's artifactName), bound to product, version, and CPU. */
+function assetPatterns(kind: InstallKind, arch: string, expectedVersion?: string): RegExp[] {
+  // GRIFFIN: bind filename strictly to Griffin product prefix, release version, and target arch (P2-3).
+  return buildAssetNamePatterns(kind, arch, expectedVersion);
 }
 
 /** This machine's installer among a release's assets, or null. */
-export function pickAsset(assets: unknown, kind: InstallKind, arch: string): UpdateAsset | null {
+export function pickAsset(
+  assets: unknown,
+  kind: InstallKind,
+  arch: string,
+  expectedVersion?: string,
+  expectedTag?: string,
+): UpdateAsset | null {
   if (!Array.isArray(assets)) return null;
   const uploaded = assets.flatMap((raw): UpdateAsset[] => {
     if (!raw || typeof raw !== 'object') return [];
@@ -98,17 +103,21 @@ export function pickAsset(assets: unknown, kind: InstallKind, arch: string): Upd
       return [];
     }
     if (asset.state !== undefined && asset.state !== 'uploaded') return [];
-    const digest = typeof asset.digest === 'string' ? asset.digest.replace(/^sha256:/, '') : null;
+    // GRIFFIN: verify asset URL belongs to allowed host & matches release tag/filename (P2-3).
+    if (!isAssetUrlBoundToRelease(asset.browser_download_url, asset.name, expectedTag)) return [];
+    const digest = typeof asset.digest === 'string' ? asset.digest.trim().replace(/^sha256:/i, '') : null;
+    const size =
+      typeof asset.size === 'number' && Number.isSafeInteger(asset.size) && asset.size > 0 ? asset.size : null;
     return [
       {
         name: asset.name,
         url: asset.browser_download_url,
-        size: typeof asset.size === 'number' ? asset.size : null,
+        size,
         sha256: digest && /^[0-9a-f]{64}$/i.test(digest) ? digest.toLowerCase() : null,
       },
     ];
   });
-  for (const pattern of assetPatterns(kind, arch)) {
+  for (const pattern of assetPatterns(kind, arch, expectedVersion)) {
     const match = uploaded.find((asset) => pattern.test(asset.name));
     if (match) return match;
   }
@@ -130,15 +139,22 @@ export function readRelease(
   const r = release as Record<string, unknown>;
   if (r.draft === true) return null;
   if (typeof r.tag_name !== 'string' || typeof r.html_url !== 'string') return null;
-  const version = r.tag_name.trim().replace(/^v/i, '');
-  const isPreRelease = r.prerelease === true || isPreReleaseVersion(version);
+  const tagName = r.tag_name.trim();
+  const parsed = parseSemver(tagName);
+  if (!parsed) return null;
+  const version = tagName.replace(/^v/i, '');
+  const isPreRelease = r.prerelease === true || parsed.preRelease.length > 0;
   if (!options?.includeBeta && isPreRelease) return null;
-  if (!/^\d/.test(version) || !isNewer(version, currentVersion)) return null;
+  if (!isNewer(version, currentVersion)) return null;
+  if (!isAllowedDownloadUrl(r.html_url)) return null;
+  // GRIFFIN: bind asset strictly to release version/tag and require positive size + 64-hex SHA-256 for auto-install (P2-3).
+  const candidateAsset = pickAsset(r.assets, kind, arch, version, tagName);
+  const verifiedAsset = hasVerifiedAssetIntegrity(candidateAsset) ? candidateAsset : null;
   return {
     version,
     releaseUrl: r.html_url,
     notes: typeof r.body === 'string' && r.body.trim() ? r.body : null,
-    asset: pickAsset(r.assets, kind, arch),
+    asset: verifiedAsset,
     isPreRelease,
   };
 }

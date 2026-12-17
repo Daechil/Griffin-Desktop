@@ -40,6 +40,16 @@ import { serveUpdates } from './updates';
 import { disposeLossless, serveLossless } from './griffin/lossless/losslessIpc';
 // GRIFFIN: Main-process Claude AI lyrics security proxy IPC and cleanup
 import { disposeClaude, serveClaude } from './griffin/claude/claudeIpc';
+// GRIFFIN: dev-mode packaged guard and main-frame IPC verification helpers (P2-1)
+import {
+  APP_ORIGIN,
+  APP_SCHEME,
+  DEV_ORIGIN,
+  isDevModeAllowed,
+  isTrustedMainFrameEvent,
+  originOf,
+  resolvePageOrigin,
+} from './griffin/ipcSecurity';
 
 
 /**
@@ -50,11 +60,9 @@ import { disposeClaude, serveClaude } from './griffin/claude/claudeIpc';
  * the same.
  */
 
-const APP_SCHEME = 'app';
-const APP_ORIGIN = `${APP_SCHEME}://bitchord`;
-const DEV_ORIGIN = 'http://localhost:5173';
-const DEV = process.argv.includes('--dev');
-const PAGE_ORIGIN = DEV ? DEV_ORIGIN : APP_ORIGIN;
+// GRIFFIN: trust dev-mode localhost ONLY when !app.isPackaged (P2-1)
+const DEV = isDevModeAllowed(app.isPackaged, process.argv);
+const PAGE_ORIGIN = resolvePageOrigin(app.isPackaged, process.argv);
 
 const RENDERER_DIR = join(__dirname, '..', 'renderer');
 
@@ -129,16 +137,6 @@ function serveRenderer(): void {
 
 const appHost = () => new URL(PAGE_ORIGIN).hostname;
 
-/** `scheme://host[:port]`. Node's URL calls a custom scheme's origin "null", so it's built by hand. */
-function originOf(url: string | undefined): string | null {
-  try {
-    const { protocol, host } = new URL(url ?? '');
-    return `${protocol}//${host}`;
-  } catch {
-    return null;
-  }
-}
-
 /** BitChord's Listen Together and presence API, on whichever server the user picked. */
 const PARTY_PATH = /^\/(api\/(time|parties|presence|stats\/live)|ws\/parties)(\/|$)/;
 
@@ -195,7 +193,8 @@ function installHeaderRules(): void {
       headers['Access-Control-Allow-Headers'] = ['Content-Type, Authorization'];
     },
   });
-  void installRules([APP_ORIGIN, DEV_ORIGIN]);
+  // GRIFFIN: only trust DEV_ORIGIN in header rules when unpackaged in --dev mode (P2-1)
+  void installRules(DEV ? [APP_ORIGIN, DEV_ORIGIN] : [APP_ORIGIN]);
 }
 
 // ---- The bridge ------------------------------------------------------------------
@@ -221,10 +220,10 @@ const dispatch = createDispatcher({
   broadcast,
 });
 
-/** Only the app's own page, at its own origin, talks to the bridge. */
+/** Only the app's own main frame, at its own origin, talks to privileged IPC handlers. */
 function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }): boolean {
-  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
-  return originOf(event.senderFrame?.url) === PAGE_ORIGIN;
+  // GRIFFIN: enforce live mainWindow, exact mainFrame identity, and PAGE_ORIGIN (P2-1)
+  return isTrustedMainFrameEvent(event, mainWindow, PAGE_ORIGIN);
 }
 
 function serveBridge(): void {

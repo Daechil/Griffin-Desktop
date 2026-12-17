@@ -123,11 +123,18 @@ let current: DesktopSettings = { ...DEFAULTS };
 /** The settings as last read, for the window's close handler (which can't wait). */
 export const settingsNow = () => current;
 
-// GRIFFIN: notify Main-process listeners (e.g. Windows thumbar) when UI language changes.
+// GRIFFIN: notify Main-process listeners (e.g. Windows thumbar, updater channel) when settings change.
 const languageListeners = new Set<(locale: Locale) => void>();
 export function onDesktopLanguageChange(listener: (locale: Locale) => void): () => void {
   languageListeners.add(listener);
   return () => languageListeners.delete(listener);
+}
+
+// GRIFFIN: notify updater immediately when betaUpdates channel toggles (P1-9).
+const betaUpdatesListeners = new Set<(includeBeta: boolean) => void>();
+export function onBetaUpdatesChange(listener: (includeBeta: boolean) => void): () => void {
+  betaUpdatesListeners.add(listener);
+  return () => betaUpdatesListeners.delete(listener);
 }
 
 export function flushDesktopSettings(): void {
@@ -395,8 +402,14 @@ function installTrayPopupIpc(): void {
   if (trayIpcInstalled) return;
   trayIpcInstalled = true;
 
+  // GRIFFIN: enforce mainFrame identity on tray popup IPC (P2-1)
   const isPopup = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
-    Boolean(trayPopup && !trayPopup.isDestroyed() && event.sender === trayPopup.webContents);
+    Boolean(
+      trayPopup &&
+        !trayPopup.isDestroyed() &&
+        event.sender === trayPopup.webContents &&
+        event.senderFrame === trayPopup.webContents.mainFrame,
+    );
 
   ipcMain.handle('bitchord-tray:get-state', (event) => (isPopup(event) ? popupPayload() : null));
 
@@ -604,6 +617,7 @@ export async function setUpTray(
   syncTray(getWindow, create);
   return async (change) => {
     const prevLanguage = current.language;
+    const prevBetaUpdates = current.betaUpdates;
     current = {
       ...current,
       ...(typeof change.closeToTray === 'boolean' && { closeToTray: change.closeToTray }),
@@ -628,6 +642,16 @@ export async function setUpTray(
       for (const listener of languageListeners) {
         try {
           listener(current.language);
+        } catch {
+          // Ignore listener error.
+        }
+      }
+    }
+    // GRIFFIN: notify updater immediately on beta channel change so stale beta candidates are dropped (P1-9).
+    if (current.betaUpdates !== prevBetaUpdates) {
+      for (const listener of betaUpdatesListeners) {
+        try {
+          listener(current.betaUpdates);
         } catch {
           // Ignore listener error.
         }

@@ -2,7 +2,9 @@ import {
   canCompareQualityWith,
   compareConfidence,
   eligibleRows,
+  hasFilingLatin,
   isUnnamed,
+  normalize,
   preferredRows,
   queries,
   rankedForSource,
@@ -179,6 +181,8 @@ const candidate = (row: AddonTrack): MatchCandidate => ({
   artist: row.artist,
   durationSec: row.durationSec,
   album: row.album || null,
+  // GRIFFIN: propagate candidate explicit flag (null when unknown) into TrackMatcher (P1-8)
+  explicit: row.explicit ?? null,
 });
 
 // GRIFFIN: same-recording Hi-Res peer guard (DesktopSourceRegistry.preferredScored)
@@ -231,7 +235,7 @@ async function matchAndStream(
   const searchWith = async (
     asked: MatchTarget,
     lengthLimit: number,
-    requireTargetArtistWhenUntimed = false,
+    requireTargetArtist = false,
   ): Promise<ScoredMatch<RowCandidate>[]> => {
     for (const query of queries(asked)) {
       if (signal?.aborted) return [];
@@ -256,7 +260,9 @@ async function matchAndStream(
           trackLog.d(`${name}: ${outside.length} match(es) for '${asked.title}' outside ±${lengthLimit}s of ${target.durationSec}s`);
         }
         matches = matches.filter((m) => withinSeconds(m.candidate, target, lengthLimit));
-      } else if (requireTargetArtistWhenUntimed) {
+      }
+      // GRIFFIN: enforce original target artist agreement when required, including timed fallbacks (P1-7)
+      if (requireTargetArtist) {
         matches = matches.filter((m) => sharesArtist(target.artist ?? '', m.candidate.artist));
       }
       if (matches.length) return matches;
@@ -268,18 +274,25 @@ async function matchAndStream(
 
   // GRIFFIN: multilingual OriginalNames fallback when localized/CJK search returns 0 matches
   if (!matches.length && !failed && !signal?.aborted) {
+    const targetArtist = target.artist ?? '';
+    const targetArtistHasLatin = hasFilingLatin(normalize(targetArtist));
     await forCrossCatalogue({
       videoId: target.videoId,
       title: target.title,
-      artist: target.artist ?? '',
+      artist: targetArtist,
       durationSec: target.durationSec,
       // Never await Tier 3 on realtime playback; only allow on offline/download paths.
       allowTier3: Boolean(opts.forDownload),
       signal,
-      onCandidate: async (alt) => {
+      onCandidate: async (alt, meta) => {
         if (isUnnamed(alt.artist)) return false;
+        const verifiedByVideoId = meta?.verifiedByVideoId === true;
+        const sharesOriginalArtist = sharesArtist(targetArtist, alt.artist);
+        // GRIFFIN: require verified artist or exact same-videoId basis before adopting an alternate artist (P1-7)
+        if (!verifiedByVideoId && !sharesOriginalArtist && targetArtistHasLatin) return false;
         const altTarget: MatchTarget = { ...target, title: alt.title, artist: alt.artist };
-        matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, true);
+        const requireTargetArtist = !strict || sharesOriginalArtist;
+        matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, requireTargetArtist);
         if (matches.length) {
           trackLog.d(`${name}: '${target.title}' -> '${alt.title}' / '${alt.artist}' matched`);
         }

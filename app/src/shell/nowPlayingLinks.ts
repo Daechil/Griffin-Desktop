@@ -1,4 +1,6 @@
 import { albumHref, artistHref } from '@/components/music/links';
+// GRIFFIN: skip YouTube watch-queue link lookups for built-in `lossless:` keys too (P2-8)
+import { isAddonKey } from '@/addons/resolve';
 import { fetchTrackLinks, findArtistPageId } from '@/data/music/api';
 import type { AlbumRef, ArtistRef } from '@/data/music/types';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
@@ -18,7 +20,7 @@ function searchHref(query: string): string {
 /** Resolves the track's album route, or null if the track does not belong to an album. */
 export async function resolveAlbumHref(videoId: string, album: AlbumRef | null): Promise<string | null> {
   if (album?.id) return albumHref(album.id)!;
-  if (videoId.startsWith('src:')) return null;
+  if (isAddonKey(videoId)) return null;
   const linked = await trackLinks(videoId);
   return albumHref(linked?.album?.id ?? null);
 }
@@ -41,7 +43,7 @@ export async function albumPageFor(videoId: string, album: AlbumRef | null, fall
  */
 export async function artistPageFor(videoId: string, credit: ArtistRef): Promise<string> {
   if (credit.id) return artistHref(credit.id)!;
-  const linked = await trackLinks(videoId);
+  const linked = isAddonKey(videoId) ? null : await trackLinks(videoId);
   const stated = linked?.artists.find((a) => a.id && isExactArtistMatch(a.name, credit.name));
   if (stated) return artistHref(stated.id)!;
   const found = await queryClient

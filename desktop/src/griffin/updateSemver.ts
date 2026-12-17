@@ -25,28 +25,51 @@ export interface GriffinReleaseOptions {
 }
 
 /**
- * Parses a SemVer string (`v3.0.0-beta.1`, `1.12`, `3.0.0+build.5`) into numeric core
- * segments and optional dot-separated prerelease identifiers. Returns null if malformed.
+ * Parses a SemVer 2.0.0 string (`v3.0.0-beta.1`, `1.12`, `3.0.0+build.5`) into numeric core
+ * segments and optional dot-separated prerelease identifiers. Returns null if malformed
+ * (rejects leading zeros, <2 or >3 core parts, invalid prerelease/build identifiers).
  */
 export function parseSemver(raw: string): GriffinParsedVersion | null {
-  const trimmed = raw.trim().replace(/^v/i, '').split('+', 1)[0] ?? '';
-  if (!trimmed) return null;
-  const dash = trimmed.indexOf('-');
-  const base = dash >= 0 ? trimmed.slice(0, dash) : trimmed;
+  const input = raw.trim();
+  if (!input) return null;
+  const withoutV = input.startsWith('v') || input.startsWith('V') ? input.slice(1) : input;
+  if (!withoutV) return null;
+
+  // Validate optional SemVer 2.0.0 build metadata (+...)
+  const plusIdx = withoutV.indexOf('+');
+  let main = withoutV;
+  if (plusIdx >= 0) {
+    if (withoutV.indexOf('+', plusIdx + 1) >= 0) return null;
+    const buildMeta = withoutV.slice(plusIdx + 1);
+    if (!buildMeta) return null;
+    const buildIds = buildMeta.split('.');
+    if (buildIds.some((id) => !/^[0-9A-Za-z-]+$/.test(id))) return null;
+    main = withoutV.slice(0, plusIdx);
+  }
+  if (!main) return null;
+
+  const dash = main.indexOf('-');
+  const base = dash >= 0 ? main.slice(0, dash) : main;
   const coreSegments = base.split('.');
-  if (coreSegments.length === 0) return null;
+  if (coreSegments.length < 2 || coreSegments.length > 3) return null;
   const core: number[] = [];
   for (const segment of coreSegments) {
-    if (!segment || !/^\d+$/.test(segment)) return null;
+    // SemVer 2.0.0 §2: numeric core identifiers must not contain leading zeroes.
+    if (!/^(?:0|[1-9]\d*)$/.test(segment)) return null;
     const n = Number(segment);
     if (!Number.isSafeInteger(n)) return null;
     core.push(n);
   }
   if (dash < 0) return { core, preRelease: [] };
-  const suffix = trimmed.slice(dash + 1);
+
+  const suffix = main.slice(dash + 1);
   if (!suffix) return null;
   const preRelease = suffix.split('.');
-  if (preRelease.some((id) => id.length === 0)) return null;
+  for (const id of preRelease) {
+    // SemVer 2.0.0 §9: ASCII alphanumerics and hyphens only; numeric IDs must not have leading zeroes.
+    if (!/^[0-9A-Za-z-]+$/.test(id)) return null;
+    if (/^\d+$/.test(id) && id.length > 1 && id.startsWith('0')) return null;
+  }
   return { core, preRelease };
 }
 
@@ -111,15 +134,103 @@ export function releaseApiUrl(includeBeta: boolean): string {
   return includeBeta ? GRIFFIN_BETA_RELEASES_API : GRIFFIN_LATEST_RELEASE_API;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const PRODUCT_PREFIX_PATTERN = escapeRegExp(GRIFFIN_BRAND.appName);
+const SEMVER_FILENAME_PATTERN =
+  '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:\\.(?:0|[1-9]\\d*))?(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?';
+
 /**
- * Windows NSIS asset patterns in preference order:
- * 1. `-windows-x64-setup.exe` (Griffin v2 `DesktopUpdateChecker.kt` compatible name, and v3 default)
- * 2. `-win-x64.exe` (upstream BitChord-PC electron-builder naming fallback)
+ * Windows NSIS asset patterns in preference order, bound to the Griffin product prefix,
+ * valid SemVer (or exact release version), and target architecture:
+ * 1. `-windows-<arch>-setup.exe` (Griffin v2 `DesktopUpdateChecker.kt` compatible name, and v3 default)
+ * 2. `-win-<arch>.exe` (upstream BitChord-PC electron-builder naming fallback)
  */
-export const GRIFFIN_WINDOWS_NSIS_PATTERNS: readonly RegExp[] = [
-  /-windows-x64-setup\.exe$/i,
-  /-win-x64\.exe$/i,
-];
+export function windowsNsisAssetPatterns(arch: string, expectedVersion?: string): RegExp[] {
+  const ver = expectedVersion ? escapeRegExp(expectedVersion) : SEMVER_FILENAME_PATTERN;
+  const arches = arch === 'arm64' ? ['arm64', 'x64'] : arch === 'x64' ? ['x64'] : [];
+  const out: RegExp[] = [];
+  for (const targetArch of arches) {
+    out.push(new RegExp(`^${PRODUCT_PREFIX_PATTERN}-${ver}-windows-${targetArch}-setup\\.exe$`, 'i'));
+    out.push(new RegExp(`^${PRODUCT_PREFIX_PATTERN}-${ver}-win-${targetArch}\\.exe$`, 'i'));
+  }
+  return out;
+}
+
+export const GRIFFIN_WINDOWS_NSIS_PATTERNS: readonly RegExp[] = windowsNsisAssetPatterns('x64');
+
+/** Builds strict product + version + architecture asset filename patterns for any desktop installer kind. */
+export function buildAssetNamePatterns(
+  kind: 'nsis' | 'dmg' | 'appimage' | 'deb',
+  arch: string,
+  expectedVersion?: string,
+): RegExp[] {
+  if (kind === 'nsis') return windowsNsisAssetPatterns(arch, expectedVersion);
+  const ver = expectedVersion ? escapeRegExp(expectedVersion) : SEMVER_FILENAME_PATTERN;
+  const prefix = `^${PRODUCT_PREFIX_PATTERN}-${ver}`;
+  switch (kind) {
+    case 'dmg':
+      return arch === 'arm64'
+        ? [new RegExp(`${prefix}-mac-arm64\\.dmg$`, 'i'), new RegExp(`${prefix}-mac-x64\\.dmg$`, 'i')]
+        : arch === 'x64'
+          ? [new RegExp(`${prefix}-mac-x64\\.dmg$`, 'i')]
+          : [];
+    case 'appimage':
+      return arch === 'x64' ? [new RegExp(`${prefix}-linux-x86_64\\.AppImage$`, 'i')] : [];
+    case 'deb':
+      return arch === 'x64' ? [new RegExp(`${prefix}-linux-amd64\\.deb$`, 'i')] : [];
+  }
+}
+
+/** True when an asset carries both a positive integer byte size and a valid 64-hex SHA-256 digest. */
+export function hasVerifiedAssetIntegrity(
+  asset: { size: number | null; sha256: string | null } | null | undefined,
+): asset is { size: number; sha256: string } {
+  return Boolean(
+    asset &&
+      typeof asset.size === 'number' &&
+      Number.isSafeInteger(asset.size) &&
+      asset.size > 0 &&
+      typeof asset.sha256 === 'string' &&
+      /^[0-9a-f]{64}$/.test(asset.sha256),
+  );
+}
+
+/**
+ * Verifies that an asset's download URL is on an allowed host and, when served from github.com,
+ * binds directly to `Daechil/Griffin-Desktop/releases/download/<tag>/<assetName>`.
+ */
+export function isAssetUrlBoundToRelease(rawUrl: string, assetName: string, expectedTag?: string): boolean {
+  if (!isAllowedDownloadUrl(rawUrl)) return false;
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  if (host !== 'github.com') return true;
+
+  const segments = url.pathname.split('/').filter(Boolean);
+  // Expected: [owner, repo, 'releases', 'download', tag, filename]
+  if (segments.length !== 6) return false;
+  const decoded = segments.map((s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return '';
+    }
+  });
+  if (decoded.some((s) => !s)) return false;
+  const [owner, repo, releasesLiteral, downloadLiteral, tagSeg, fileSeg] = decoded;
+  if (`${owner}/${repo}`.toLowerCase() !== GRIFFIN_UPDATE_REPO.toLowerCase()) return false;
+  if (releasesLiteral !== 'releases' || downloadLiteral !== 'download') return false;
+  if (expectedTag && tagSeg !== expectedTag) return false;
+  if (fileSeg !== assetName) return false;
+  return true;
+}
 
 /**
  * Allows HTTPS downloads only from `Daechil/Griffin-Desktop` releases or GitHub's

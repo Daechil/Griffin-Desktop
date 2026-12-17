@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   GRIFFIN_BETA_RELEASES_API,
   GRIFFIN_LATEST_RELEASE_API,
+  buildAssetNamePatterns,
   compareSemver,
+  hasVerifiedAssetIntegrity,
   isAllowedDownloadUrl,
+  isAssetUrlBoundToRelease,
   isNewerSemver,
   isPreReleaseVersion,
   parseSemver,
@@ -14,10 +17,49 @@ describe('griffin updateSemver', () => {
   it('parses SemVer core and prerelease versions and rejects malformed inputs', () => {
     expect(parseSemver('v3.0.0-beta.1')).toEqual({ core: [3, 0, 0], preRelease: ['beta', '1'] });
     expect(parseSemver('3.0.0+build.12')).toEqual({ core: [3, 0, 0], preRelease: [] });
+    expect(parseSemver('3.0.0-beta.0')).toEqual({ core: [3, 0, 0], preRelease: ['beta', '0'] });
     expect(parseSemver('nightly')).toBeNull();
+    expect(parseSemver('3')).toBeNull();
+    expect(parseSemver('1.2.3.4')).toBeNull();
+    expect(parseSemver('01.2.3')).toBeNull();
+    expect(parseSemver('3.00.0')).toBeNull();
+    expect(parseSemver('3.0.0-beta.01')).toBeNull();
+    expect(parseSemver('3.0.0-beta_1')).toBeNull();
+    expect(parseSemver('3.0.0+')).toBeNull();
+    expect(parseSemver('3.0.0+build..1')).toBeNull();
+    expect(parseSemver('vv3.0.0')).toBeNull();
     expect(parseSemver('3.0.')).toBeNull();
     expect(parseSemver('3.0.0-')).toBeNull();
     expect(parseSemver('3.0.0-beta..1')).toBeNull();
+  });
+
+  it('binds asset filenames and URLs strictly to product, version, tag, arch, and integrity (P2-3)', () => {
+    const x64 = buildAssetNamePatterns('nsis', 'x64', '3.0.0-beta.2');
+    expect(x64.some((p) => p.test('Griffin-3.0.0-beta.2-windows-x64-setup.exe'))).toBe(true);
+    expect(x64.some((p) => p.test('OtherApp-3.0.0-beta.2-windows-x64-setup.exe'))).toBe(false);
+    expect(x64.some((p) => p.test('Griffin-3.0.0-beta.1-windows-x64-setup.exe'))).toBe(false);
+    expect(buildAssetNamePatterns('nsis', 'ia32', '3.0.0')).toEqual([]);
+
+    expect(
+      isAssetUrlBoundToRelease(
+        'https://github.com/Daechil/Griffin-Desktop/releases/download/v3.0.0-beta.2/Griffin-3.0.0-beta.2-windows-x64-setup.exe',
+        'Griffin-3.0.0-beta.2-windows-x64-setup.exe',
+        'v3.0.0-beta.2',
+      ),
+    ).toBe(true);
+    expect(
+      isAssetUrlBoundToRelease(
+        'https://github.com/Daechil/Griffin-Desktop/releases/download/v3.0.0-beta.1/Griffin-3.0.0-beta.2-windows-x64-setup.exe',
+        'Griffin-3.0.0-beta.2-windows-x64-setup.exe',
+        'v3.0.0-beta.2',
+      ),
+    ).toBe(false);
+
+    expect(hasVerifiedAssetIntegrity({ size: 1024, sha256: 'a'.repeat(64) })).toBe(true);
+    expect(hasVerifiedAssetIntegrity({ size: 0, sha256: 'a'.repeat(64) })).toBe(false);
+    expect(hasVerifiedAssetIntegrity({ size: -1, sha256: 'a'.repeat(64) })).toBe(false);
+    expect(hasVerifiedAssetIntegrity({ size: 1024, sha256: null })).toBe(false);
+    expect(hasVerifiedAssetIntegrity({ size: 1024, sha256: 'not-hex' })).toBe(false);
   });
 
   it('orders beta prereleases numerically and ranks stable above prerelease', () => {

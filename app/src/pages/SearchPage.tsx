@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { searchAddons } from '@/addons/resolve';
-// GRIFFIN: enable Addons search scope when built-in Tidal/Qobuz lossless is active
+// GRIFFIN: enable Addons search scope when built-in Tidal/Qobuz lossless is active, and avoid pre-labelling Hi-Res before stream confirmation (P2-9)
+import { isLosslessKey } from '@/griffin/lossless/losslessResolve';
 import { ensureLosslessLoaded, useGriffinLossless } from '@/griffin/lossless/losslessStore';
 import { addonName, ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { TrackList } from '@/components/music/TrackList';
@@ -206,10 +207,14 @@ function AddonResults({ query }: { query: string }) {
     artists: row.artist ? [{ name: row.artist, id: null }] : [{ name: addonName(source), id: null }],
     album: row.album ? { name: row.album, id: null } : null,
     durationSec: row.durationSec,
-    explicit: false,
+    // GRIFFIN: surface catalogue explicit flag and show provider name only for built-in lossless before stream quality is confirmed (P1-8, P2-9)
+    explicit: row.explicit === true,
     thumbnail: row.artwork,
     index: null,
-    plays: [addonName(source), row.isHiRes ? 'Hi-Res' : row.audioQuality].filter(Boolean).join(' · ') || null,
+    plays:
+      [addonName(source), isLosslessKey(key) ? '' : row.isHiRes ? 'Hi-Res' : row.audioQuality]
+        .filter(Boolean)
+        .join(' · ') || null,
   }));
   return (
     <section aria-label={t('page.addonResultsAria')} className="mt-3">

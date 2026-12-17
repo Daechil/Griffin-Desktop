@@ -22,7 +22,8 @@ import {
 } from '@/playback/queue/timeline';
 import { pickNextPrefetchEntry, PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
 import { summary } from '@/addons/format';
-import type { ResolvedAddonStream } from '@/addons/resolve';
+// GRIFFIN: unify built-in `lossless:` and custom `src:` addon key detection (P2-8)
+import { isAddonKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { desktop, exclusiveDevicesKey, getCachedDesktopSettings, isBitPerfectEligibleDevice, type ExclusiveAudioState } from '@/desktop';
 import { getExclusiveFallbackReason } from '@/playback/exclusiveTransport';
 import { toast } from '@/state/toast';
@@ -682,6 +683,8 @@ function metaOf(track: Track): TrackMeta {
     album: track.album?.name ?? null,
     durationSec: track.durationSec,
     artworkUrl: track.thumbnail,
+    // GRIFFIN: propagate explicit flag (null when unknown) to TrackMatcher (P1-8)
+    isExplicit: typeof track.explicit === 'boolean' ? track.explicit : null,
   };
 }
 
@@ -1663,9 +1666,10 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
   const playing = queue[index]?.track;
   // An addon or disk-only track has no YouTube radio: the latest YouTube track before it seeds instead.
-  const seedable = (id: string) => !exhaustedSeeds.has(id) && !id.startsWith('src:') && !id.startsWith('disk:');
+  // GRIFFIN: treat built-in `lossless:` keys identically to `src:` via isAddonKey (P2-8)
+  const seedable = (id: string) => !exhaustedSeeds.has(id) && !isAddonKey(id) && !id.startsWith('disk:');
   let seed = playing;
-  if (seed && !seedable(seed.videoId) && (anySeed || seed.videoId.startsWith('src:') || seed.videoId.startsWith('disk:'))) {
+  if (seed && !seedable(seed.videoId) && (anySeed || isAddonKey(seed.videoId) || seed.videoId.startsWith('disk:'))) {
     seed = queue
       .slice(0, index)
       .reverse()
@@ -1724,7 +1728,8 @@ function ensureAutoplay() {
   if (!autoplay || repeat !== 'off' || index < 0 || status !== 'playing' || partyHooks?.inParty()) return;
   if (index + 1 < queue.length || refilling) return;
   // Only addon rows so far: no YouTube radio to ask for (refillAutoplay's seed).
-  if (queue.slice(0, index + 1).every((e) => e.track.videoId.startsWith('src:'))) return;
+  // GRIFFIN: skip AutoPlay radio watchdog when only addon/lossless/disk tracks are queued (P2-8)
+  if (queue.slice(0, index + 1).every((e) => isAddonKey(e.track.videoId) || e.track.videoId.startsWith('disk:'))) return;
   const now = Date.now();
   if (now - lastEmptyRetry < EMPTY_RETRY_MS) return;
   lastEmptyRetry = now;
@@ -1888,7 +1893,8 @@ const VERSION_FADE_MS = 1000;
 export async function convertVersion(): Promise<void> {
   const { queue, index } = usePlayer.getState();
   const entry = queue[index];
-  if (!entry || !decks || inParty() || entry.track.videoId.startsWith('src:')) return;
+  // GRIFFIN: built-in `lossless:` tracks have no YouTube video cut to convert to (P2-8)
+  if (!entry || !decks || inParty() || isAddonKey(entry.track.videoId)) return;
   const { otherVersionOf, markMissing, useVersionSwitch } = await import('@/playback/versionSwitch');
   if (useVersionSwitch.getState().switching) return;
   const stillHere = () => usePlayer.getState().queue[usePlayer.getState().index]?.entryId === entry.entryId;

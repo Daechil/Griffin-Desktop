@@ -1,5 +1,6 @@
 import { app, session as electronSession, webContents, type Cookie as ElectronCookie, type Session } from 'electron';
 import { join } from 'node:path';
+// GRIFFIN: use Griffin brand name in extension shim manifest
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { OWN_REQUEST_HEADER, updateRules } from './dnr';
 import { FileStorage } from './storage';
@@ -114,6 +115,7 @@ const shim = {
   runtime: {
     id: 'bitchord-desktop',
     getURL: (path: string) => `${EXTENSION_ORIGIN}${path.startsWith('/') ? '' : '/'}${path}`,
+    // GRIFFIN: report Griffin brand name in runtime manifest
     getManifest: () => ({ version: __BRIDGE_VERSION__, manifest_version: 3, name: GRIFFIN_BRAND.appName }),
     getPlatformInfo: async () => ({ os: osName(), arch: process.arch === 'arm64' ? 'arm64' : 'x86-64' }),
   },

@@ -7,6 +7,8 @@ import { formatDuration } from '@/components/music/links';
 import { compactCount, fetchSongInfo, type SongInfoData } from '@/data/music/songInfo';
 import type { Track } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
+// GRIFFIN: treat built-in `lossless:` keys as addon sources in SongInfoDialog (P2-8)
+import { isAddonKey } from '@/addons/resolve';
 import { copyText } from '@/state/toast';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
@@ -69,7 +71,7 @@ function SongInfoCard({ track }: { track: Track }) {
     nowPlaying && (nowPlaying.videoId === track.videoId || nowPlaying.aliasVideoIds?.includes(track.videoId))
       ? nowPlaying
       : null;
-  const isAddonSource = track.videoId.startsWith('src:');
+  const isAddonSource = isAddonKey(track.videoId);
   const artists = track.artists.map((a) => a.name).join(', ');
   const loading = canFetchRemote && query.isPending;
 

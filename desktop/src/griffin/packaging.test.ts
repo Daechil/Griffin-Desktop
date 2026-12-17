@@ -52,7 +52,28 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
 
   it('matches legacy Compose v2 MSI upgradeUuid in installer.nsh and Windows release installer naming in CI', () => {
     const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
-    expect(nsh).toContain('!define OLD_DESKTOP_UPGRADE_CODE "{ad1992be-6e7e-40a5-9896-61f3ebc62b19}"');
+    // P1-12: uppercase canonical MSI upgrade code and corrected %LOCALAPPDATA%\Griffin comment
+    expect(nsh).toContain('!define OLD_DESKTOP_UPGRADE_CODE "{AD1992BE-6E7E-40A5-9896-61F3EBC62B19}"');
+    expect(nsh).not.toContain('%LOCALAPPDATA%\\BitChord');
+    expect(nsh).toContain('%LOCALAPPDATA%\\Griffin');
+
+    // P1-12: close running legacy v2 Griffin.exe before invoking msiexec /x (interactive + /S silent compatible)
+    const closeIdx = nsh.indexOf('!insertmacro closeRunningLegacyGriffin');
+    const msiexecIdx = nsh.indexOf('msiexec.exe');
+    expect(closeIdx).toBeGreaterThan(-1);
+    expect(msiexecIdx).toBeGreaterThan(closeIdx);
+    expect(nsh).toContain('tasklist.exe');
+    expect(nsh).toContain('taskkill.exe');
+    expect(nsh).toContain('${Silent}');
+
+    // P1-12: capture ExecWait return code into a register, handle 0 / 1605 / 3010 cleanly, and offer Retry/Cancel or Abort
+    expect(nsh).toMatch(/ExecWait\s+'"\$SYSDIR\\msiexec\.exe" \/x \$0 \/qn \/norestart'\s+\$3/);
+    expect(nsh).toMatch(/ExecWait\s+'"\$SYSDIR\\msiexec\.exe" \/x \$0 \/passive \/norestart'\s+\$3/);
+    expect(nsh).toContain('$3 == 0');
+    expect(nsh).toContain('$3 == 1605');
+    expect(nsh).toContain('$3 == 3010');
+    expect(nsh).toContain('MB_RETRYCANCEL');
+    expect(nsh).toContain('Abort');
 
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'windows-release.yml'), 'utf8');
     expect(workflow).toContain('desktop/release/Griffin-${VERSION}-windows-x64-setup.exe');

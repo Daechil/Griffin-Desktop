@@ -276,6 +276,8 @@ describe('QobuzProvider', () => {
     expect(fallbackRows).toHaveLength(1);
     expect(fallbackRows[0]?.id).toBe('777');
     expect(fallbackRows[0]?.artist).toBe('Fallback Artist');
+    // Missing parental_warning must be preserved as null (unknown), not coerced to false (P1-8)
+    expect(fallbackRows[0]?.explicit).toBeNull();
 
     signedMode = 'expired';
     await expect(qobuz.search('Should Propagate', 5)).rejects.toBeInstanceOf(VerificationRequiredError);
@@ -339,5 +341,31 @@ describe('QobuzProvider', () => {
     const cdQuality = await qobuz.stream('111222');
     expect(cdQuality?.format.sampleRateHz).toBe(44100);
     expect(cdQuality?.url).toBe('https://streaming-qobuz-std.akamaized.net/track44.flac');
+  });
+
+  it('distinguishes explicit=true, explicit=false, and missing explicit=null on Tidal search (P1-8)', async () => {
+    const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+      if (url === 'https://auth.tidal.com/v1/oauth2/token') {
+        return jsonResponse({ access_token: 'tok_exp', expires_in: 3600 });
+      }
+      if (url.startsWith('https://tidal.com/v1/search/tracks')) {
+        return jsonResponse({
+          items: [
+            { id: 1, title: 'Exp', duration: 180, streamReady: true, explicit: true, artists: [{ name: 'A' }] },
+            { id: 2, title: 'Clean', duration: 180, streamReady: true, explicit: false, artists: [{ name: 'A' }] },
+            { id: 3, title: 'Unknown', duration: 180, streamReady: true, artists: [{ name: 'A' }] },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    const session = verifiedSession('tidal-web@1.2.5', fetchMock);
+    const tidal = new TidalProvider({ session, fetchImpl: fetchMock });
+    const rows = await tidal.search('Exp', 10);
+    expect(rows.map((r) => ({ id: r.id, explicit: r.explicit }))).toEqual([
+      { id: '1', explicit: true },
+      { id: '2', explicit: false },
+      { id: '3', explicit: null },
+    ]);
   });
 });

@@ -190,4 +190,84 @@ describe('addonStreamFor strict guards & OriginalNames fallback integration', ()
     expect(download?.trackId).toBe('bol4-some');
     expect(tier3).toHaveBeenCalledTimes(1);
   });
+
+  it('does not substitute a different artist song returned by YouTube search (P1-7)', async () => {
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue(null),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([
+          { videoId: 'OtherVid999', title: 'Snowflower', artist: 'Other Band', durationSec: 240 },
+        ]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    searchMock.mockImplementation(async (query: string) => {
+      if (query.toLowerCase().includes('snowflower')) {
+        return [makeRow({ id: 'wrong-artist', title: 'Snowflower', artist: 'Other Band', durationSec: 240 })];
+      }
+      return [];
+    });
+
+    const resolved = await addonStreamFor({
+      videoId: 'OrigVid1111',
+      title: '눈꽃',
+      artist: '박효신',
+      durationSec: 240,
+      album: null,
+    });
+    expect(resolved).toBeNull();
+  });
+
+  it('enforces explicit/clean rejection end-to-end while treating null as unknown (P1-8)', async () => {
+    searchMock.mockResolvedValue([
+      makeRow({ id: 'clean-row', title: 'Humble', artist: 'Kendrick Lamar', durationSec: 177, explicit: false }),
+      makeRow({ id: 'explicit-row', title: 'Humble', artist: 'Kendrick Lamar', durationSec: 177, explicit: true }),
+    ]);
+
+    const explicitPick = await addonStreamFor({
+      title: 'Humble',
+      artist: 'Kendrick Lamar',
+      durationSec: 177,
+      album: null,
+      isExplicit: true,
+    });
+    expect(explicitPick?.trackId).toBe('explicit-row');
+
+    const cleanPick = await addonStreamFor({
+      title: 'Humble',
+      artist: 'Kendrick Lamar',
+      durationSec: 177,
+      album: null,
+      isExplicit: false,
+    });
+    expect(cleanPick?.trackId).toBe('clean-row');
+
+    // Clean-only catalogue must be rejected for an explicit source track
+    searchMock.mockResolvedValue([
+      makeRow({ id: 'only-clean', title: 'Humble', artist: 'Kendrick Lamar', durationSec: 177, explicit: false }),
+    ]);
+    expect(
+      await addonStreamFor({
+        title: 'Humble',
+        artist: 'Kendrick Lamar',
+        durationSec: 177,
+        album: null,
+        isExplicit: true,
+      }),
+    ).toBeNull();
+
+    // Unknown explicitness (null) remains eligible
+    searchMock.mockResolvedValue([
+      makeRow({ id: 'unknown-exp', title: 'Humble', artist: 'Kendrick Lamar', durationSec: 177, explicit: null }),
+    ]);
+    const unknownPick = await addonStreamFor({
+      title: 'Humble',
+      artist: 'Kendrick Lamar',
+      durationSec: 177,
+      album: null,
+      isExplicit: true,
+    });
+    expect(unknownPick?.trackId).toBe('unknown-exp');
+  });
 });
