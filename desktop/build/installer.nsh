@@ -11,7 +11,8 @@
 ; shortcuts are written. If Windows asks for permission to remove it and that's
 ; declined, the old app stays and this install carries on.
 
-!define OLD_DESKTOP_UPGRADE_CODE "{8F3C1D24-6A2B-4F5E-9C17-2B8D54E0A913}"
+; GRIFFIN: Legacy Griffin Compose v2 MSI upgradeUuid (desktopApp/build.gradle.kts:783).
+!define OLD_DESKTOP_UPGRADE_CODE "{ad1992be-6e7e-40a5-9896-61f3ebc62b19}"
 
 !macro removeOldDesktopApp
   Push $0
@@ -27,7 +28,7 @@
       ${Break}
     ${EndIf}
     StrCpy $2 $0
-    DetailPrint "Removing the previous BitChord desktop app ($0)"
+    DetailPrint "Removing the previous Griffin desktop app ($0)"
     ${If} ${Silent}
       ExecWait '"$SYSDIR\msiexec.exe" /x $0 /qn /norestart'
     ${Else}

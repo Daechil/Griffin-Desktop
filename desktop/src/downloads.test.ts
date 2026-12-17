@@ -31,39 +31,39 @@ afterEach(() => {
 });
 
 describe('desktop downloads storage', () => {
-  it('uses songs and lyrics subfolders under BitChord', () => {
+  it('uses songs and lyrics subfolders under Griffin', () => {
     expect(APP_SUBFOLDERS).toContain('songs');
     expect(APP_SUBFOLDERS).toContain('lyrics');
     expect(APP_SUBFOLDERS).not.toContain('downloads');
     const root = ensureAppFolders();
-    expect(root).toBe(join(musicRoot, 'BitChord'));
+    expect(root).toBe(join(musicRoot, 'Griffin'));
   });
 
-  it('saves songs into BitChord/songs and numbers duplicate names', async () => {
+  it('saves songs into Griffin/songs and numbers duplicate names', async () => {
     const first = await saveDownload('Artist - Title?', 'm4a', new Uint8Array([1, 2, 3]));
     const second = await saveDownload('Artist - Title?', 'm4a', new Uint8Array([4, 5, 6]));
-    expect(first).toBe(join(musicRoot, 'BitChord', 'songs', 'Artist - Title-.m4a'));
-    expect(second).toBe(join(musicRoot, 'BitChord', 'songs', 'Artist - Title- (2).m4a'));
+    expect(first).toBe(join(musicRoot, 'Griffin', 'songs', 'Artist - Title-.m4a'));
+    expect(second).toBe(join(musicRoot, 'Griffin', 'songs', 'Artist - Title- (2).m4a'));
     expect(cleanFileName('COM1')).toBe('Track');
   });
 
-  it('saves TTML and LRC lyrics into BitChord/lyrics and reveals both folders', async () => {
+  it('saves TTML and LRC lyrics into Griffin/lyrics and reveals both folders', async () => {
     const lrcPath = await saveLyrics('Artist - Song', 'lrc', '[00:01.00]Hello');
     const ttmlPath = await saveLyrics('Artist - Two', 'ttml', '<tt><body><div><p>Hi</p></div></body></tt>');
-    expect(lrcPath).toBe(join(musicRoot, 'BitChord', 'lyrics', 'Artist - Song.lrc'));
-    expect(ttmlPath).toBe(join(musicRoot, 'BitChord', 'lyrics', 'Artist - Two.ttml'));
+    expect(lrcPath).toBe(join(musicRoot, 'Griffin', 'lyrics', 'Artist - Song.lrc'));
+    expect(ttmlPath).toBe(join(musicRoot, 'Griffin', 'lyrics', 'Artist - Two.ttml'));
     expect(readFileSync(lrcPath!, 'utf8')).toBe('[00:01.00]Hello');
 
     expect(revealDownload(ttmlPath)).toBe(true);
     expect(mockShowItemInFolder).toHaveBeenCalledWith(ttmlPath);
 
     expect(revealDownload(null)).toBe(false);
-    expect(mockOpenPath).toHaveBeenCalledWith(join(musicRoot, 'BitChord', 'songs'));
+    expect(mockOpenPath).toHaveBeenCalledWith(join(musicRoot, 'Griffin', 'songs'));
 
     const songPath = await saveDownload('Track A', 'flac', new Uint8Array([0x66, 0x4c, 0x61, 0x43]));
     const sidecarPath = await saveLyrics('Track A', 'ttml', '<tt/>');
     const motionPath = await saveAnimatedArt('Track A', 'mp4', new Uint8Array([0x00, 0x00, 0x00, 0x18]));
-    expect(motionPath).toBe(join(musicRoot, 'BitChord', 'thumbnails', 'Track A.mp4'));
+    expect(motionPath).toBe(join(musicRoot, 'Griffin', 'thumbnails', 'Track A.mp4'));
     expect(revealDownload(motionPath)).toBe(true);
 
     const listed = await listDownloads();

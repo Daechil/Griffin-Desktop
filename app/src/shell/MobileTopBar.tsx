@@ -1,5 +1,6 @@
 import { Menu } from 'lucide-react';
 import { useLocation } from 'react-router';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { LogoMark } from '@/components/icons/LogoMark';
 import { useUi } from '@/state/ui';
@@ -18,7 +19,7 @@ export function MobileTopBar() {
         to="/home"
         state={{ restoreScroll: true }}
         className="inline-flex items-center gap-1.5 justify-self-center type-[700_16px/20px]"
-        aria-label="BitChord, Home"
+        aria-label={`${GRIFFIN_BRAND.appName}, Home`}
         onClick={(e) => {
           if (location.pathname === '/home') {
             e.preventDefault();
@@ -27,7 +28,7 @@ export function MobileTopBar() {
         }}
       >
         <LogoMark size={20} className="transition-colors duration-200 [color:var(--artist-icon,var(--systemPrimary))]" />
-        <span>BitChord</span>
+        <span>{GRIFFIN_BRAND.appName}</span>
       </PrefetchLink>
       <span className="w-11" />
     </header>

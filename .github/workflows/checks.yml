@@ -44,4 +44,5 @@ jobs:
       - name: Build
         run: pnpm build
         env:
-          VITE_PARTY_SERVER_URL: https://party.example.com
+          # GRIFFIN: default Listen Together server.
+          VITE_PARTY_SERVER_URL: https://griffin-music.party

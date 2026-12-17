@@ -6,6 +6,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { errorResponse, isBridgeRequest, type BridgeEvent, type Capability } from '@bitchord/shared/bridge';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { handleAddonRequest, isAddonRequest, mediaScheme, serveAddonMedia } from './addons';
 import * as discord from '../../extension/lib/discord';
 import { createCookieWatcher, createDispatcher } from '../../extension/lib/dispatch';
@@ -94,6 +95,11 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 // decodes that an otherwise quiet music player can leave uncollected for
 // minutes. Measured: 273 MB → 123 MB in the page's process.
 app.commandLine.appendSwitch('js-flags', '--expose-gc');
+
+// GRIFFIN: keep app identity, AppUserModelId and userData (%APPDATA%\Griffin) separate from BitChord-PC.
+app.setName(GRIFFIN_BRAND.appName);
+app.setPath('userData', join(app.getPath('appData'), DEV ? GRIFFIN_BRAND.musicDevDirName : GRIFFIN_BRAND.appName));
+if (process.platform === 'win32') app.setAppUserModelId(GRIFFIN_BRAND.appId);
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -259,7 +265,8 @@ function createMainWindow(): void {
     height: 820,
     minWidth: 760,
     minHeight: 560,
-    title: 'BitChord',
+    // GRIFFIN: window title.
+    title: GRIFFIN_BRAND.appName,
     show: false,
     backgroundColor: '#000000',
     autoHideMenuBar: true,

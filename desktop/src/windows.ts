@@ -1,4 +1,5 @@
 import { app, BrowserWindow, session, shell } from 'electron';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 
 /**
  * The app's built-in browser: sign-in windows for Google (YouTube Music),
@@ -78,7 +79,8 @@ export function openBrowserWindow(url: string, parent?: BrowserWindow | null): B
   const win = new BrowserWindow({
     width: 520,
     height: 760,
-    title: 'BitChord',
+    // GRIFFIN: sign-in window title.
+    title: GRIFFIN_BRAND.appName,
     autoHideMenuBar: true,
     ...(parent && !parent.isDestroyed() ? { parent } : {}),
     webPreferences: {

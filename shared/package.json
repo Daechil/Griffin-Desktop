@@ -5,7 +5,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./bridge": "./src/bridge/index.ts",
-    "./connect": "./src/connect/protocol.ts"
+    "./connect": "./src/connect/protocol.ts",
+    "./griffin": "./src/griffin/brand.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

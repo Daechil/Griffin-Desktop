@@ -7,6 +7,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { useParty } from '@/party/useParty';
 import { useConnect } from '@/connect/session';
+import { GRIFFIN_COLOPHON_LINKS, GRIFFIN_COLOPHON_NOTICE, GRIFFIN_COLOPHON_TITLE } from '@/griffin/colophon';
 import { settingsUi } from './settingsStyles';
 
 export function Glyph({ Icon, color, ink }: { Icon: ComponentType<{ size?: number }>; color: string; ink?: string }) {
@@ -58,14 +59,8 @@ function ConnectLinkRow() {
 }
 
 const DESKTOP_DETAIL = desktop?.platform === 'darwin' ? 'Menu bar' : 'System tray';
-const DEVELOPER_HREF = 'https://github.com/kushagrasinghx';
-const DESKTOP_DEVELOPER_HREF = 'https://github.com/TeamBitChord/BitChord-PC/graphs/contributors';
-const COLOPHON_LINKS = [
-  { label: 'GitHub', href: 'https://github.com/TeamBitChord/BitChord-PC' },
-  { label: 'Developer', href: desktop || config.desktop ? DESKTOP_DEVELOPER_HREF : DEVELOPER_HREF },
-  { label: 'Discord', href: 'https://discord.gg/pDdKfrdHY6' },
-  { label: 'Website', href: 'https://bitchord.kushagrasingh.in/' },
-] as const;
+// GRIFFIN: use Griffin colophon links and GPLv3 / modified-from-BitChord-PC notice.
+const COLOPHON_LINKS = GRIFFIN_COLOPHON_LINKS;
 
 /** Main settings page, mirroring the Android SettingsSheet layout. */
 export default function SettingsPage() {
@@ -162,7 +157,7 @@ export default function SettingsPage() {
         {!q && (
           <footer className="mt-6 mb-2 text-center type-caption-1 leading-[18px] text-secondary">
             <p className="flex flex-wrap items-center justify-center gap-x-2">
-              <span>BitChord Desktop</span>
+              <span>{GRIFFIN_COLOPHON_TITLE}</span>
               {COLOPHON_LINKS.map((link) => (
                 <a
                   key={link.label}
@@ -181,7 +176,7 @@ export default function SettingsPage() {
                 </a>
               ))}
             </p>
-            <p>~YouTube Music &amp; Listen Together Backend</p>
+            <p>{GRIFFIN_COLOPHON_NOTICE}</p>
           </footer>
         )}
       </div>

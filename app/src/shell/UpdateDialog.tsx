@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { Dialog, DialogButton } from '@/components/Dialog';
 import { desktop, type UpdateSnapshot } from '@/desktop';
 import { ReleaseNotes } from './ReleaseNotes';
@@ -30,17 +31,18 @@ export function SoftwareUpdateHost() {
   return <UpdateDialog snapshot={snapshot} onClose={closeUpdateDialog} />;
 }
 
+// GRIFFIN: brand app name in update prompts.
 const INSTALL_HINT: Record<UpdateSnapshot['installKind'], string> = {
-  nsis: 'BitChord will close, update and open again.',
-  dmg: 'BitChord will close and open the installer. Drag BitChord into Applications to replace this version.',
-  appimage: 'BitChord will restart on the new version.',
+  nsis: `${GRIFFIN_BRAND.appName} will close, update and open again.`,
+  dmg: `${GRIFFIN_BRAND.appName} will close and open the installer. Drag ${GRIFFIN_BRAND.appName} into Applications to replace this version.`,
+  appimage: `${GRIFFIN_BRAND.appName} will restart on the new version.`,
   deb: 'Your package installer will open to finish the update.',
 };
 
 export function UpdateDialog({ snapshot, onClose }: { snapshot: UpdateSnapshot; onClose: () => void }) {
   const update = snapshot.available!;
   const { download } = snapshot;
-  const name = `BitChord ${update.version}`;
+  const name = `${GRIFFIN_BRAND.appName} ${update.version}`;
   const updates = desktop?.updates;
   const openRelease = () => void updates?.openRelease();
 

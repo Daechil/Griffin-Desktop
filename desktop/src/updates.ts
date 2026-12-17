@@ -6,7 +6,16 @@ import { chmod, copyFile, rename, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { openExternally } from './windows';
-import { LATEST_RELEASE_API, RELEASES_PAGE, readRelease, type AvailableUpdate, type InstallKind } from './updateRelease';
+import { settingsNow } from './tray';
+import {
+  ALL_RELEASES_PAGE,
+  RELEASES_PAGE,
+  isAllowedDownloadUrl,
+  readReleases,
+  releaseApiUrl,
+  type AvailableUpdate,
+  type InstallKind,
+} from './updateRelease';
 
 /**
  * Software updates, as the Android app does them (AppUpdateChecker): the
@@ -36,6 +45,8 @@ export interface UpdateSnapshot {
   download: UpdateDownload;
   /** What Install does here, so the dialog can say so. */
   installKind: InstallKind;
+  /** GRIFFIN: whether prerelease builds are included in update checks. */
+  betaUpdates?: boolean;
 }
 
 type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }) => boolean;
@@ -57,7 +68,7 @@ let push: (snapshot: UpdateSnapshot) => void = () => {};
 const updatesDir = () => join(app.getPath('userData'), 'updates');
 
 function snapshot(): UpdateSnapshot {
-  return { currentVersion: app.getVersion(), available, download, installKind };
+  return { currentVersion: app.getVersion(), available, download, installKind, betaUpdates: settingsNow().betaUpdates };
 }
 
 function setDownload(next: UpdateDownload): void {
@@ -69,13 +80,24 @@ function setDownload(next: UpdateDownload): void {
 export function checkForUpdate(): Promise<void> {
   checking ??= (async () => {
     try {
-      const response = await net.fetch(LATEST_RELEASE_API, {
+      // GRIFFIN: check /releases?per_page=15 on beta channel, /releases/latest on stable.
+      const includeBeta = settingsNow().betaUpdates;
+      const response = await net.fetch(releaseApiUrl(includeBeta), {
         headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
         cache: 'no-store',
       });
-      // 404: the repository has no release yet.
-      if (!response.ok) return;
-      const next = readRelease(await response.json(), app.getVersion(), installKind, process.arch);
+      // 404 on /releases/latest: no stable release yet; clear any previously offered beta update.
+      if (!response.ok) {
+        if (!includeBeta && response.status === 404 && available !== null) {
+          if (download.state !== 'idle') cancelDownload();
+          readyFile = null;
+          available = null;
+          download = { state: 'idle' };
+          push(snapshot());
+        }
+        return;
+      }
+      const next = readReleases(await response.json(), app.getVersion(), installKind, process.arch, { includeBeta });
       if (next?.version === available?.version && next?.asset?.url === available?.asset?.url) return;
       // A newer release than the one being downloaded, or none at all any more.
       if (download.state !== 'idle') cancelDownload();
@@ -115,7 +137,10 @@ async function startDownload(): Promise<void> {
 
   const out = createWriteStream(partial);
   try {
+    // GRIFFIN: allow downloads only from Daechil/Griffin-Desktop releases or GitHub asset CDNs.
+    if (!isAllowedDownloadUrl(asset.url)) throw new Error('Blocked update download URL.');
     const response = await net.fetch(asset.url, { signal: controller.signal, cache: 'no-store' });
+    if (response.url && !isAllowedDownloadUrl(response.url)) throw new Error('Blocked update redirect URL.');
     if (!response.ok || !response.body) throw new Error(`Download failed: HTTP ${response.status}`);
     const total = asset.size ?? (Number(response.headers.get('content-length')) || null);
     const hash = createHash('sha256');
@@ -228,7 +253,8 @@ export function serveUpdates(window: () => BrowserWindow | null, fromPage: FromP
     }
   });
   ipcMain.handle('bitchord-update:open-release', (event) => {
-    if (fromPage(event)) openExternally(available?.releaseUrl ?? RELEASES_PAGE);
+    const fallback = settingsNow().betaUpdates ? ALL_RELEASES_PAGE : RELEASES_PAGE;
+    if (fromPage(event)) openExternally(available?.releaseUrl ?? fallback);
   });
 
   try {

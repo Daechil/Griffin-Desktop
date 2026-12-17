@@ -12,8 +12,10 @@ import {
   type Rectangle,
 } from 'electron';
 import { join } from 'node:path';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { FileStorage } from './storage';
 import { configSet } from './configStore';
+import { isPreReleaseVersion } from './griffin/updateSemver';
 
 /**
  * Closing the window can keep BitChord running in the system tray (the menu
@@ -26,6 +28,8 @@ export interface DesktopSettings {
   bitPerfectAudio: boolean;
   bitPerfectDeviceId: string | null;
   bitPerfectAutoExternalOnly: boolean;
+  // GRIFFIN: opt-in/out of prerelease builds from Daechil/Griffin-Desktop (defaults to running channel).
+  betaUpdates: boolean;
 }
 
 export type TrayRepeatMode = 'off' | 'all' | 'one';
@@ -77,11 +81,17 @@ const DEFAULT_PLAYBACK: TrayPlaybackState = {
   artworkUrl: null,
 };
 
+function defaultBetaUpdates(): boolean {
+  const version = typeof app.getVersion === 'function' ? app.getVersion() : '';
+  return isPreReleaseVersion(version);
+}
+
 const DEFAULTS: DesktopSettings = {
   closeToTray: true,
   bitPerfectAudio: false,
   bitPerfectDeviceId: null,
   bitPerfectAutoExternalOnly: true,
+  betaUpdates: false,
 };
 const TRAY_POPUP_WIDTH = 268;
 const TRAY_POPUP_DEFAULT_HEIGHT = 290;
@@ -95,7 +105,7 @@ function settingsStore(): FileStorage {
 
 export async function desktopSettings(): Promise<DesktopSettings> {
   const stored = (await settingsStore().get('settings')).settings as Partial<DesktopSettings> | undefined;
-  return { ...DEFAULTS, ...stored };
+  return { ...DEFAULTS, betaUpdates: defaultBetaUpdates(), ...stored };
 }
 
 let current: DesktopSettings = { ...DEFAULTS };
@@ -210,9 +220,10 @@ export function sameTrayState(a: TrayPlaybackState, b: TrayPlaybackState): boole
 }
 
 export function formatTrayTooltip(state: TrayPlaybackState): string {
-  if (!state.hasTrack || !state.title) return 'BitChord';
+  // GRIFFIN: app brand in tray tooltip.
+  if (!state.hasTrack || !state.title) return GRIFFIN_BRAND.appName;
   const summary = state.artist ? `${state.title} — ${state.artist}` : state.title;
-  return `${truncateText(summary, 96)} • BitChord`;
+  return `${truncateText(summary, 96)} • ${GRIFFIN_BRAND.appName}`;
 }
 
 export function computeTrayPopupBounds(
@@ -280,7 +291,7 @@ export function buildTrayMenuTemplate(
     },
     { label: state.muted ? 'Unmute' : 'Mute', type: 'checkbox', checked: state.muted, click: () => callbacks.onAction('toggleMute') },
     { type: 'separator' },
-    { label: 'Open BitChord', click: callbacks.onShow },
+    { label: `Open ${GRIFFIN_BRAND.appName}`, click: callbacks.onShow },
   );
 
   if (callbacks.windowVisible) {
@@ -289,7 +300,7 @@ export function buildTrayMenuTemplate(
 
   items.push(
     { type: 'separator' },
-    { label: 'Quit BitChord', click: callbacks.onQuit },
+    { label: `Quit ${GRIFFIN_BRAND.appName}`, click: callbacks.onQuit },
   );
 
   return items;
@@ -568,6 +579,7 @@ export async function setUpTray(
     current = {
       ...current,
       ...(typeof change.closeToTray === 'boolean' && { closeToTray: change.closeToTray }),
+      ...(typeof change.betaUpdates === 'boolean' && { betaUpdates: change.betaUpdates }),
       ...(typeof change.bitPerfectAudio === 'boolean' && { bitPerfectAudio: change.bitPerfectAudio }),
       ...(typeof change.bitPerfectAutoExternalOnly === 'boolean' && {
         bitPerfectAutoExternalOnly: change.bitPerfectAutoExternalOnly,
@@ -599,8 +611,8 @@ export function closeToTray(window: BrowserWindow, event: Electron.Event): void 
     if (seen || process.platform !== 'win32' || !tray) return;
     tray.displayBalloon({
       iconType: 'info',
-      title: 'BitChord is still running',
-      content: 'Music keeps playing. Click the tray icon to bring BitChord back, or right-click it to quit.',
+      title: `${GRIFFIN_BRAND.appName} is still running`,
+      content: `Music keeps playing. Click the tray icon to bring ${GRIFFIN_BRAND.appName} back, or right-click it to quit.`,
     });
     await settingsStore().set({ trayHintShown: true });
   })();

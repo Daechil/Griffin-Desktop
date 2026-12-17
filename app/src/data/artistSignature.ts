@@ -2,12 +2,14 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { getBridge } from '@/extension/bridge';
 import { lyricsGet } from '@/lyrics/http';
 import { normalized } from './apple/artistPage';
 
 export const MAX_SIGNATURE_API_URL_LENGTH = 500;
-const USER_AGENT = 'BitChord/1.10.0 (Desktop; +https://github.com/TeamBitChord/BitChord-PC)';
+// GRIFFIN: identify as Griffin Desktop.
+const USER_AGENT = `${GRIFFIN_BRAND.appName}/3.0.0-beta.1 (Desktop; +${GRIFFIN_BRAND.githubRepoUrl})`;
 const PAPER_LUMINANCE = 0.92;
 const SCAN_WHITE_FRACTION = 0.55;
 

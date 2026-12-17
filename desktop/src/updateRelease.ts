@@ -9,9 +9,27 @@
  * version numbers and never a desktop installer to update to.
  */
 
-export const UPDATE_REPO = 'TeamBitChord/BitChord-PC';
-export const LATEST_RELEASE_API = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
-export const RELEASES_PAGE = `https://github.com/${UPDATE_REPO}/releases/latest`;
+import {
+  GRIFFIN_BETA_RELEASES_API,
+  GRIFFIN_LATEST_RELEASE_API,
+  GRIFFIN_LATEST_RELEASE_PAGE,
+  GRIFFIN_RELEASES_PAGE,
+  GRIFFIN_UPDATE_REPO,
+  GRIFFIN_WINDOWS_NSIS_PATTERNS,
+  isAllowedDownloadUrl,
+  isNewerSemver,
+  isPreReleaseVersion,
+  releaseApiUrl,
+  type GriffinReleaseOptions,
+} from './griffin/updateSemver';
+
+// GRIFFIN: check Daechil/Griffin-Desktop releases (stable + optional beta channel).
+export const UPDATE_REPO = GRIFFIN_UPDATE_REPO;
+export const LATEST_RELEASE_API = GRIFFIN_LATEST_RELEASE_API;
+export const BETA_RELEASES_API = GRIFFIN_BETA_RELEASES_API;
+export const RELEASES_PAGE = GRIFFIN_LATEST_RELEASE_PAGE;
+export const ALL_RELEASES_PAGE = GRIFFIN_RELEASES_PAGE;
+export { isAllowedDownloadUrl, isPreReleaseVersion, releaseApiUrl, type GriffinReleaseOptions };
 
 /** The installer this machine takes from a release. */
 export interface UpdateAsset {
@@ -33,42 +51,25 @@ export interface AvailableUpdate {
   notes: string | null;
   /** Null when the release has no installer for this machine: the dialog sends the user to the release page. */
   asset: UpdateAsset | null;
-}
-
-interface ParsedVersion {
-  parts: number[];
-  preRelease: boolean;
-}
-
-function parseVersion(raw: string): ParsedVersion {
-  const value = raw.trim().replace(/^v/i, '');
-  const dash = value.indexOf('-');
-  const base = dash >= 0 ? value.slice(0, dash) : value;
-  return { parts: base.split('.').map((part) => Number.parseInt(part, 10) || 0), preRelease: dash >= 0 };
+  /** True for prerelease tags (e.g. `3.0.0-beta.2`) or GitHub prereleases. */
+  isPreRelease?: boolean;
 }
 
 /**
- * Whether [latest] is newer than [current]: numeric and dot-separated, so
- * 1.10 outranks 1.9 and 1.11 equals 1.11.0, and, as on Android, a
- * `-beta` build counts as older than the release with the same numbers.
+ * Whether [latest] is newer than [current] under SemVer 2.0.0 rules (core numbers
+ * plus optional prerelease identifiers, e.g. `3.0.0-beta.1` < `3.0.0-beta.2` < `3.0.0`).
  */
 export function isNewer(latest: string, current: string): boolean {
-  const l = parseVersion(latest);
-  const c = parseVersion(current);
-  for (let i = 0; i < Math.max(l.parts.length, c.parts.length); i++) {
-    const a = l.parts[i] ?? 0;
-    const b = c.parts[i] ?? 0;
-    if (a !== b) return a > b;
-  }
-  return c.preRelease && !l.preRelease;
+  // GRIFFIN: full SemVer 2.0.0 comparison (matching Compose v2 DesktopUpdateChecker.kt).
+  return isNewerSemver(latest, current);
 }
 
 /** The release asset names CI writes (electron-builder.yml's artifactName), per install kind and CPU. */
 function assetPatterns(kind: InstallKind, arch: string): RegExp[] {
   switch (kind) {
     case 'nsis':
-      // x64 only; Windows on Arm runs it emulated.
-      return [/-win-x64\.exe$/i];
+      // GRIFFIN: prefer v2-compatible `-windows-x64-setup.exe`, fallback to upstream `-win-x64.exe`.
+      return [...GRIFFIN_WINDOWS_NSIS_PATTERNS];
     case 'dmg':
       // Apple silicon takes its own build first, and runs the Intel one under Rosetta.
       return arch === 'arm64' ? [/-mac-arm64\.dmg$/i, /-mac-x64\.dmg$/i] : [/-mac-x64\.dmg$/i];
@@ -105,20 +106,50 @@ export function pickAsset(assets: unknown, kind: InstallKind, arch: string): Upd
 }
 
 /**
- * The update [release] (GitHub's `releases/latest` answer) offers this app,
- * or null when it isn't newer than [currentVersion] or isn't a usable release.
+ * The update [release] offers this app, or null when it isn't newer than
+ * [currentVersion] or isn't eligible for the selected channel.
  */
-export function readRelease(release: unknown, currentVersion: string, kind: InstallKind, arch: string): AvailableUpdate | null {
+export function readRelease(
+  release: unknown,
+  currentVersion: string,
+  kind: InstallKind,
+  arch: string,
+  options?: GriffinReleaseOptions,
+): AvailableUpdate | null {
   if (!release || typeof release !== 'object') return null;
   const r = release as Record<string, unknown>;
-  if (r.draft === true || r.prerelease === true) return null;
+  if (r.draft === true) return null;
   if (typeof r.tag_name !== 'string' || typeof r.html_url !== 'string') return null;
   const version = r.tag_name.trim().replace(/^v/i, '');
+  const isPreRelease = r.prerelease === true || isPreReleaseVersion(version);
+  if (!options?.includeBeta && isPreRelease) return null;
   if (!/^\d/.test(version) || !isNewer(version, currentVersion)) return null;
   return {
     version,
     releaseUrl: r.html_url,
     notes: typeof r.body === 'string' && r.body.trim() ? r.body : null,
     asset: pickAsset(r.assets, kind, arch),
+    isPreRelease,
   };
+}
+
+/**
+ * Picks the newest eligible update from either a single release (`/releases/latest`)
+ * or a list of releases (`/releases?per_page=15` on the beta channel).
+ */
+export function readReleases(
+  payload: unknown,
+  currentVersion: string,
+  kind: InstallKind,
+  arch: string,
+  options?: GriffinReleaseOptions,
+): AvailableUpdate | null {
+  if (!Array.isArray(payload)) return readRelease(payload, currentVersion, kind, arch, options);
+  const candidates = payload
+    .map((entry) => readRelease(entry, currentVersion, kind, arch, options))
+    .filter((entry): entry is AvailableUpdate => entry !== null);
+  if (candidates.length === 0) return null;
+  const withAsset = candidates.filter((entry) => entry.asset !== null);
+  const pool = withAsset.length > 0 ? withAsset : candidates;
+  return pool.reduce((best, next) => (isNewer(next.version, best.version) ? next : best));
 }

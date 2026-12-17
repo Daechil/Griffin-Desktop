@@ -809,7 +809,7 @@ export default function DownloadsPage() {
           </div>
           <h2 className="type-title-2 text-primary">No Downloaded Songs</h2>
           <p className="mt-1.5 max-w-[420px] type-body text-secondary">
-            Download individual tracks from any ⋯ menu or save an entire album using Download all. Files land in Music/BitChord/songs.
+            Download individual tracks from any ⋯ menu or save an entire album using Download all. Files land in Music/Griffin/songs.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -1269,7 +1269,7 @@ export default function DownloadsPage() {
 
       {allEntries.length > 0 && (
         <footer className={detailFooter}>
-          <p>Stored locally in Music/BitChord</p>
+          <p>Stored locally in Music/Griffin</p>
         </footer>
       )}
 
@@ -1366,7 +1366,7 @@ export default function DownloadsPage() {
             );
           }}
         >
-          This deletes {allEntries.length} saved audio file{allEntries.length === 1 ? '' : 's'} along with downloaded lyrics and animated art sidecars from Music/BitChord.
+          This deletes {allEntries.length} saved audio file{allEntries.length === 1 ? '' : 's'} along with downloaded lyrics and animated art sidecars from Music/Griffin.
         </ConfirmDialog>
       )}
     </div>

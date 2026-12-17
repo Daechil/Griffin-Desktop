@@ -33,6 +33,8 @@ function installId(): string {
 }
 
 export function startLivePresence(): () => void {
+  // GRIFFIN: live presence ping stays off by default until server policy is decided.
+  if (!config.livePresenceEnabled) return () => {};
   const server = config.partyServerUrl.replace(/\/+$/, '');
   if (!server) return () => {};
   const endpoint = `${server}/api/presence`;

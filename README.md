@@ -1,134 +1,61 @@
 <div align="center">
 
 <br/>
-<br/>
 
-<img src="Logo.png" alt="BitChord app icon" width="200" />
+<img src="Logo.png" alt="Griffin app icon" width="140" />
 
-# BitChord for PC
+# Griffin Desktop (v3)
 
-### Aesthetic YouTube Music Client for Windows, macOS and Linux
-
-<br/>
-
-[![Latest release](https://img.shields.io/github/v/release/TeamBitChord/BitChord-PC?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord-PC/releases)
-[![License](https://img.shields.io/github/license/TeamBitChord/BitChord-PC?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord-PC/blob/main/LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/TeamBitChord/BitChord-PC/total?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord-PC/releases)
-[![Listening now](https://api.bitchord.kushagrasingh.in/api/stats/live/badge.svg)](https://api.bitchord.kushagrasingh.in/api/stats/live)
+### Griffin의 데스크톱 앱 — [BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) 기반 비공식 한국어 포크
 
 <br/>
 
-[**Features**](#features) · [**Contributing**](#contributing) · [**Support**](#support) · [**Disclaimer**](#disclaimer)
-
-<br/>
-
-Looking for the phone, TV or watch app? It lives in **[kushagrasinghx/BitChord](https://github.com/kushagrasinghx/BitChord)**.
+[![Latest release](https://img.shields.io/github/v/release/Daechil/Griffin-Desktop?style=for-the-badge&labelColor=0d1117&label=release)](https://github.com/Daechil/Griffin-Desktop/releases/latest)
+[![Beta](https://img.shields.io/github/v/release/Daechil/Griffin-Desktop?include_prereleases&filter=*-beta*&style=for-the-badge&labelColor=0d1117&label=beta&color=orange)](https://github.com/Daechil/Griffin-Desktop/releases)
+[![Android Griffin](https://img.shields.io/badge/Android-Griffin-fa233b?style=for-the-badge&labelColor=0d1117)](https://github.com/Daechil/Griffin)
+[![Modified from](https://img.shields.io/badge/modified%20from-BitChord--PC%20v1.11-6e40c9?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord-PC)
+[![License](https://img.shields.io/badge/license-GPLv3-blue?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
 </div>
 
 > [!IMPORTANT]
-> BitChord is not affiliated with, endorsed by, or connected to YouTube or Google in any way. Use it at your own discretion.
+> 안드로이드 앱 [**Griffin**](https://github.com/Daechil/Griffin)의 데스크톱판(v3, Electron 기반)이에요.
+> [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC)(GPLv3)에서 **수정·파생된 비공식 한국어 포크**이며, 원작자(Kushagra Singh · TeamBitChord)나 YouTube·Google·Spotify·Discord·Apple과는 관련이 없어요.
+> 기존 Compose Desktop v2.x 소스는 `legacy-compose-v2` 브랜치에 보존되어 있어요.
 
 ---
 
-<div align="center">
+## 주요 변경 및 특징 (v3)
 
-<h1><a id="features"></a>Features</h1>
+- **Windows x64 우선 지원**: 설치 파일(`Griffin-<버전>-windows-x64-setup.exe`) 실행 시 기존 Compose v2.x MSI(`{ad1992be-6e7e-40a5-9896-61f3ebc62b19}`)를 자동 제거하고 v3로 전환해요. *(macOS·Linux 빌드 설정은 저장소에 보존되어 있으며 추후 활성화 예정이에요.)*
+- **독립 앱 ID 및 경로**: `kr.daechil.griffin.desktop` · `%APPDATA%\Griffin` · `Music/Griffin`을 사용해 원본 BitChord-PC와 충돌 없이 설치·실행할 수 있어요.
+- **자동 업데이트 (정식 / 베타 채널)**: `Daechil/Griffin-Desktop` 릴리스를 SemVer 2.0.0 기준으로 확인하고 크기·SHA-256을 검증한 뒤 업데이트해요.
+- **함께 듣기 (Listen Together)**: 기본 서버와 초대 링크가 `https://griffin-music.party`로 설정되어 휴대폰 Griffin과 바로 연동할 수 있어요.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-
-#### Playback
-- **Search, browse and play** anything on YouTube Music: Home, New, artists, albums, playlists and your Library.
-- **Bit-Perfect output** — lossless tracks go to your DAC unchanged, at each track's own rate and bit depth (Windows).
-- **Equal-power crossfade**, adjustable, or **Automix** — DJ-style transitions on the beat, with tempo and key analysis.
-- **Karaoke** — turn the vocals down with a slider, using the same engine as the Android app.
-- **Offline downloads** — a downloads library with embedded tags and artwork.
-- **Sleep timer**, version switching and a quality badge for Lossless, Hi-Res and Dolby.
-
-#### Connectivity & Accounts
-- **Sign in with your Google account** for your library, mixes and recommendations.
-- **Spotify integration** — play your Spotify playlists and Liked Songs.
-- **Discord Rich Presence** — track, artist, album and progress.
-- **Listen Together** — host or join a party and listen in sync with friends, on PC or phone.
-- **BitChord Connect** — find phones running BitChord on your network and hand playback between phone and computer.
-
-    </td>
-    <td width="50%" valign="top">
-
-#### Experience
-- **Apple Music-inspired design** — frosted sidebar, liquid-glass controls and artist-tinted pages.
-- **Word-synced lyrics** in a side panel or over the full-screen player, with a per-song offset.
-- **Animated artwork** and full-screen music videos.
-- **Artist signatures** and Apple TV-style artist backdrops.
-- **Light and dark themes**, dark by default.
-
-#### Desktop
-- **System tray / menu bar player** with its own popup.
-- **Windows taskbar controls** — play, pause, skip, shuffle and repeat from the thumbnail.
-- **Keyboard shortcuts** and media keys.
-- **Resumes where you left off**, and lets go of memory while minimised.
-
-    </td>
-  </tr>
-</table>
-
-</div>
+> [!NOTE]
+> v2.x에서 v3.x로 전환할 때 기존 설정·로그인·캐시는 자동 이전되지 않아요. 설치 후 다시 로그인해 주세요.
+> 현재 베타 빌드는 미서명 상태이므로 Windows SmartScreen 경고가 뜰 수 있어요(**추가 정보 › 실행**). 릴리스에는 `SHA256SUMS`와 GitHub build provenance attestation이 함께 제공돼요.
 
 ---
 
-<div align="center">
+## 개발 및 테스트
 
-<h1><a id="contributing"></a>Contributing</h1>
+Node.js 22 이상과 `pnpm`(Corepack 권장)이 필요해요.
 
-We welcome contributions to BitChord! Please review the [Contributing Guide](https://github.com/kushagrasinghx/BitChord/blob/main/CONTRIBUTING.md) and [Code of Conduct](https://github.com/kushagrasinghx/BitChord/blob/main/CODE_OF_CONDUCT.md) before submitting a Pull Request.
+```sh
+corepack enable
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm --filter @bitchord/desktop dev
+```
 
-### Thanks to all contributors ❤
-
-<a href="https://github.com/TeamBitChord/BitChord-PC/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=TeamBitChord/BitChord-PC" />
-</a>
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="support"></a>Support</h1>
-
-BitChord is free and always will be — if it's earned a spot in your rotation, you can chip in here:
-
-<a href="https://ko-fi.com/kushagrasinghx" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/donate/kofi-singular-alt/cozy.svg" alt="Support me on Ko-fi" height="55"/></a>
-<a href="https://paypal.me/kuxhagrasingh" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/donate/paypal-plural/cozy.svg" alt="Support us on PayPal" height="55"/></a>
-
-<br/>
-<img src="upi_support.jpg" alt="UPI Support" width="250" />
-
-</div>
+릴리스는 푸시 시 자동 실행되지 않고 `.github/workflows/windows-release.yml`의 수동 `workflow_dispatch`로만 배포해요.
 
 ---
 
-<div align="center">
+## 라이선스 및 고지 (License & Attribution)
 
-<h1><a id="disclaimer"></a>Disclaimer & Legal Notice</h1>
-
-BitChord is an independent, community-driven third-party audio player and client. It is **not** associated with Google LLC, YouTube Music, Spotify, Discord, Apple, or any of their parent companies.
-
-* **No Media Hosting:** BitChord does not host, upload, or store copyrighted music files. It operates strictly as an interface to stream media directly from public, public-facing, or user-authenticated APIs, or to play files you have downloaded.
-* **Fair Use & API Usage:** This software is created solely for personal research, educational, and fair-use purposes. The user is entirely responsible for ensuring their usage aligns with their local copyright laws and YouTube Terms of Service.
-* **No Ad-Blocking Guarantee:** While BitChord focuses on providing a clean listening environment, it does not guarantee permanent bypasses or modifications to commercial third-party platform conditions.
-* **Copyleft:** BitChord is free software under the GPLv3. The license does not let anyone forbid others from selling or redistributing copies, but any distribution must come with the Corresponding Source under the same license.
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="license"></a>License</h1>
-
-This project is licensed under the **GNU General Public License v3.0 (GPLv3)**. See the [LICENSE](LICENSE) file for details.
-
-</div>
+- **라이선스**: **GNU General Public License v3.0 (GPLv3)** — 자세한 내용은 [LICENSE](LICENSE)를 참고해 주세요.
+- **원본 프로젝트**: 이 프로젝트는 [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) (Copyright © Kushagra Singh & BitChord contributors, GPLv3)를 바탕으로 수정하여 재배포하는 파생 소프트웨어예요.
+- **면책**: Griffin은 미디어 파일을 호스팅·재배포하지 않는 서드파티 클라이언트이며, 사용에 따른 책임은 사용자에게 있어요.

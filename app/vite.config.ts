@@ -14,18 +14,17 @@ function devExtensionId(): string {
   }
 }
 
-// The party server's address stays out of the repo: .env.local here, a
-// Cloudflare Pages variable in production. Without it Listen Together can't
-// make a party, so a production build stops instead of shipping that.
-function requirePartyServer(mode: string): void {
+// GRIFFIN: Griffin builds fall back to https://griffin-music.party in app/src/config.ts
+// when VITE_PARTY_SERVER_URL is not overridden via env or app/.env.local.
+function warnIfNoCustomPartyServer(mode: string): void {
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_');
   if (!env.VITE_PARTY_SERVER_URL?.trim()) {
-    throw new Error('VITE_PARTY_SERVER_URL is not set (app/.env.local, or the Cloudflare Pages environment).');
+    console.info('VITE_PARTY_SERVER_URL not set; using default Griffin party server (https://griffin-music.party).');
   }
 }
 
 export default defineConfig(({ command, mode }) => {
-  if (command === 'build') requirePartyServer(mode);
+  if (command === 'build') warnIfNoCustomPartyServer(mode);
   return {
     plugins: [react(), tailwindcss()],
     define: {

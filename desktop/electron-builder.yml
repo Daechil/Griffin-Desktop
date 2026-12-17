@@ -1,9 +1,11 @@
 # BitChord desktop: Windows (NSIS installer), macOS (DMG, Apple silicon and
 # Intel) and Linux (AppImage and .deb). Built in CI by
 # .github/workflows/desktop.yml, one runner per OS.
-appId: in.bitchord.desktop
-productName: BitChord
-copyright: Copyright © Kushagra Singh
+# GRIFFIN: appId/productName/artifactName separated from BitChord-PC;
+# Windows artifactName matches Compose v2 DesktopUpdateChecker (-windows-x64-setup.exe).
+appId: kr.daechil.griffin.desktop
+productName: Griffin
+copyright: Copyright © 2026 Griffin contributors (modified from BitChord-PC, Copyright © Kushagra Singh)
 directories:
   output: release
   buildResources: build
@@ -22,6 +24,8 @@ npmRebuild: false
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 
 win:
+  # GRIFFIN: keep v2 DesktopUpdateChecker.kt suffix (-windows-x64-setup.exe) for v2.2.0 -> v3.0.0 auto-upgrade.
+  artifactName: ${productName}-${version}-windows-${arch}-setup.${ext}
   target:
     - target: nsis
       arch: [x64]
@@ -48,9 +52,9 @@ mac:
 
 linux:
   # The package name (@bitchord/desktop) can't name a file; Linux programs are lowercase.
-  executableName: bitchord
+  executableName: griffin
   category: AudioVideo;Audio;Player
-  maintainer: Kushagra Singh
+  maintainer: Daechil (modified from BitChord-PC by Kushagra Singh)
   synopsis: Music player for YouTube Music
   target:
     - target: AppImage

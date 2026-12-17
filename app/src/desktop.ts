@@ -18,6 +18,8 @@ export interface DesktopSettings {
   bitPerfectDeviceId?: string | null;
   /** When auto-selecting, only engage exclusive mode if an external DAC / speaker / headphone is active. */
   bitPerfectAutoExternalOnly?: boolean;
+  /** GRIFFIN: include prerelease builds from Daechil/Griffin-Desktop in update checks. */
+  betaUpdates?: boolean;
 }
 
 /** Bit-Perfect is Windows-only (WASAPI Exclusive). */
@@ -284,6 +286,7 @@ export interface AvailableUpdate {
   releaseUrl: string;
   notes: string | null;
   asset: { name: string; url: string; size: number | null; sha256: string | null } | null;
+  isPreRelease?: boolean;
 }
 
 export type UpdateDownload =
@@ -299,6 +302,8 @@ export interface UpdateSnapshot {
   download: UpdateDownload;
   /** How Install works here: nsis (Windows), dmg (macOS), appimage or deb (Linux). */
   installKind: 'nsis' | 'dmg' | 'appimage' | 'deb';
+  /** GRIFFIN: whether beta updates are enabled. */
+  betaUpdates?: boolean;
 }
 
 export const desktop: DesktopApi | null =

@@ -1,0 +1,208 @@
+name: Windows release (Griffin Desktop v3)
+
+# GRIFFIN: Explicit manual SemVer release workflow for Griffin Desktop (Windows x64).
+# Triggered ONLY via manual workflow_dispatch (never on push or PR).
+# macOS / Linux build definitions remain in .github/workflows/desktop.yml (disabled by default).
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel (beta = prerelease, stable = latest release)'
+        required: true
+        type: choice
+        default: beta
+        options:
+          - beta
+          - stable
+      tag:
+        description: 'Optional tag override (blank = newest ## vX.Y.Z[-beta.N] heading from CHANGELOG.md)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: griffin-windows-release-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Windows x64 · release (${{ inputs.channel }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate release tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          if [ -z "$TAG" ]; then
+            TAG=$(awk '{ sub(/\r$/, "") } /^## v[0-9]/ { print $2; exit }' CHANGELOG.md)
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not determine release tag from inputs.tag or CHANGELOG.md."
+            exit 1
+          fi
+
+          if [ "$INPUT_CHANNEL" = "beta" ]; then
+            PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$'
+          elif [ "$INPUT_CHANNEL" = "stable" ]; then
+            PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          else
+            echo "::error::Unsupported channel '$INPUT_CHANNEL' (expected beta or stable)."
+            exit 1
+          fi
+
+          if ! printf '%s\n' "$TAG" | grep -Eq "$PATTERN"; then
+            echo "::error::Tag '$TAG' does not match the $INPUT_CHANNEL pattern ($PATTERN)."
+            exit 1
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists on $GITHUB_REPOSITORY."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "Preparing $INPUT_CHANNEL release $TAG (version $VERSION)"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Set desktop package version
+        working-directory: desktop
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm pkg set version="$VERSION"
+          echo "Desktop version set to $VERSION"
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Install Node headers for WASAPI native module
+        run: npx --yes node-gyp install
+
+      - name: Build renderer and desktop app
+        run: pnpm --filter @bitchord/desktop build:app
+        env:
+          VITE_PARTY_SERVER_URL: https://griffin-music.party
+
+      - name: Verify native WASAPI module
+        run: |
+          set -euo pipefail
+          if [ ! -f desktop/out/wasapi_exclusive.node ]; then
+            echo "::error::desktop/out/wasapi_exclusive.node was not built."
+            exit 1
+          fi
+
+      - name: Package Windows x64 NSIS installer
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          pnpm exec electron-builder --win --x64 --publish never
+
+      # TODO(SignPath): Windows code signing is not enabled yet. Once approved,
+      # submit desktop/release/Griffin-*-windows-x64-setup.exe to SignPath Foundation
+      # before generating SHA256SUMS and publishing the GitHub Release.
+
+      - name: Collect release assets and SHA256SUMS
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          EXPECTED="desktop/release/Griffin-${VERSION}-windows-x64-setup.exe"
+          if [ ! -f "$EXPECTED" ]; then
+            echo "::error::Expected Windows installer not found: $EXPECTED"
+            ls -la desktop/release || true
+            exit 1
+          fi
+          cp "$EXPECTED" "dist/Griffin-${VERSION}-windows-x64-setup.exe"
+          (cd dist && sha256sum -- "Griffin-${VERSION}-windows-x64-setup.exe" > SHA256SUMS)
+          ls -la dist
+          cat dist/SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Griffin-Windows-x64-${{ steps.version.outputs.tag }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Extract changelog notes and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CHANNEL: ${{ steps.version.outputs.channel }}
+        run: |
+          set -euo pipefail
+          awk -v tag="$TAG" '
+            { sub(/\r$/, "") }
+            /^##[[:space:]]+/ {
+              if (capture) exit
+              if ($2 == tag) {
+                capture = 1
+                next
+              }
+            }
+            capture { print }
+          ' CHANGELOG.md > notes.md
+
+          if [ ! -s notes.md ] || ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::CHANGELOG.md has no entry for $TAG; using fallback release notes."
+            cat <<EOF > notes.md
+          Griffin Desktop $TAG
+
+          - 버전: $VERSION (빌드 $GITHUB_RUN_NUMBER)
+          - 채널: $CHANNEL
+          - 커밋: ${GITHUB_SHA:0:7}
+          EOF
+          fi
+
+          RELEASE_FLAGS=()
+          if [ "$CHANNEL" = "beta" ]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Griffin Desktop $TAG" \
+            --notes-file notes.md \
+            "${RELEASE_FLAGS[@]}"

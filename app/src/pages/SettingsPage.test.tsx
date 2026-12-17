@@ -49,7 +49,7 @@ afterEach(() => {
 });
 
 describe('SettingsPage colophon', () => {
-  it('renders BitChord Desktop footer links without version and hides them during search', () => {
+  it('renders Griffin Desktop footer links, GPLv3 attribution, and hides them during search', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     act(() => {
       root.render(
@@ -63,21 +63,22 @@ describe('SettingsPage colophon', () => {
 
     const footer = host.querySelector('footer');
     expect(footer).not.toBeNull();
-    expect(footer!.textContent).toContain('BitChord Desktop');
-    expect(footer!.textContent).not.toMatch(/BitChord Desktop\s+v?\d/);
+    expect(footer!.textContent).toContain('Griffin Desktop');
+    expect(footer!.textContent).not.toMatch(/Griffin Desktop\s+v?\d/);
     expect(footer!.textContent).toContain('GitHub');
-    expect(footer!.textContent).toContain('Developer');
-    expect(footer!.textContent).toContain('Discord');
-    expect(footer!.textContent).toContain('Website');
-    expect(footer!.textContent).toContain('~YouTube Music & Listen Together Backend');
+    expect(footer!.textContent).toContain('Android');
+    expect(footer!.textContent).toContain('Upstream (BitChord-PC)');
+    expect(footer!.textContent).toContain('License (GPLv3)');
+    expect(footer!.textContent).toContain('modified from BitChord-PC');
+    expect(footer!.textContent).toContain('GPLv3');
 
     const githubLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'GitHub')!;
     act(() => githubLink.click());
-    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC');
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/Daechil/Griffin-Desktop');
 
-    const devLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'Developer')!;
-    act(() => devLink.click());
-    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC/graphs/contributors');
+    const upstreamLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'Upstream (BitChord-PC)')!;
+    act(() => upstreamLink.click());
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC');
 
     const input = host.querySelector('input[aria-label="Search settings"]') as HTMLInputElement;
     act(() => {

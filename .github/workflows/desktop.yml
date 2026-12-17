@@ -11,13 +11,17 @@ name: Desktop
 #   1.10.0), signed where the signing secrets exist, and the installers and
 #   SHA256SUMS are attached to that release. Files the release already has
 #   are never replaced, so their download counts stay.
+# GRIFFIN: Kept from upstream for reference and future macOS/Linux re-enablement.
+# Disabled for push/PR/release triggers: checks run in checks.yml, and official
+# Windows x64 releases run manually via .github/workflows/windows-release.yml.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      include_macos_linux:
+        description: 'Also run macOS and Linux matrix jobs (disabled by default; Windows x64 first)'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
@@ -43,6 +47,8 @@ jobs:
             os: ubuntu-latest
             target: --linux
     runs-on: ${{ matrix.os }}
+    # GRIFFIN: Windows x64 first; macOS/Linux stay present in matrix but disabled unless explicitly requested.
+    if: ${{ matrix.name == 'Windows' || inputs.include_macos_linux == true }}
     permissions:
       # Attaching the installers to a release.
       contents: write
@@ -113,7 +119,7 @@ jobs:
       - name: Build the site and the app
         run: pnpm --filter @bitchord/desktop build:app
         env:
-          VITE_PARTY_SERVER_URL: ${{ secrets.VITE_PARTY_SERVER_URL || vars.VITE_PARTY_SERVER_URL || 'https://party.example.com' }}
+          VITE_PARTY_SERVER_URL: ${{ secrets.VITE_PARTY_SERVER_URL || vars.VITE_PARTY_SERVER_URL || 'https://griffin-music.party' }}
           BITCHORD_ADDON_AUTH_URL: ${{ secrets.BITCHORD_ADDON_AUTH_URL }}
 
       - name: Check the native audio engine
@@ -190,7 +196,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BitChord-${{ matrix.name }}
+          name: Griffin-${{ matrix.name }}
           path: |
             desktop/release/*.exe
             desktop/release/*.dmg
@@ -236,7 +242,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: BitChord-*
+          pattern: Griffin-*
           path: installers
           merge-multiple: true
 

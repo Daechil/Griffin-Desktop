@@ -1,4 +1,4 @@
-import { Monitor } from 'lucide-react';
+import { FlaskConical, Monitor } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
 import { desktop, useDesktopSettings, useSetDesktopSettings } from '@/desktop';
 import { Toggle } from './IntegrationSettings';
@@ -25,6 +25,19 @@ export default function DesktopSettingsPage() {
             icon={<Monitor size={18} />}
             checked={settings.data?.closeToTray ?? true}
             onChange={(on) => set.mutate({ closeToTray: on })}
+          />
+          {/* GRIFFIN: beta update channel toggle for Daechil/Griffin-Desktop prereleases. */}
+          <Toggle
+            label="Receive Beta Updates"
+            detail="Check prerelease builds from Daechil/Griffin-Desktop in addition to stable releases."
+            icon={<FlaskConical size={18} />}
+            checked={settings.data?.betaUpdates ?? false}
+            onChange={(on) => {
+              set.mutate(
+                { betaUpdates: on },
+                { onSuccess: () => void desktop?.updates?.check() },
+              );
+            }}
           />
         </section>
       </div>
