@@ -3,6 +3,8 @@ import type { ConnectEvent, ConnectSnapshot, SessionMessage } from '@bitchord/sh
 import type { Track } from '@/data/music/types';
 // GRIFFIN: built-in Tidal & Qobuz lossless engine API types
 import type { GriffinLosslessApi } from '@/griffin/lossless/types';
+// GRIFFIN: Claude AI lyrics security proxy API types
+import type { GriffinClaudeApi } from '@/griffin/lyrics/types';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { queryClient } from '@/lib/queryClient';
 
@@ -282,6 +284,8 @@ interface DesktopApi {
   };
   /** GRIFFIN: built-in Tidal & Qobuz lossless engine (desktop/src/griffin/lossless). */
   griffinLossless?: GriffinLosslessApi;
+  /** GRIFFIN: Claude AI lyrics security proxy (desktop/src/griffin/claude). */
+  griffinClaude?: GriffinClaudeApi;
 }
 
 /** A release of TeamBitChord/BitChord-PC newer than this app (desktop/src/updateRelease.ts). */

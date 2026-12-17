@@ -8,6 +8,8 @@ import { LYRIC_EXTENSION_ORIGINS as EXTENSION_ORIGINS } from '@/lyrics/http';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { sourceById } from '@/lyrics/sources';
 import { useUi } from '@/state/ui';
+// GRIFFIN: AI lyrics & Claude settings section
+import { ClaudeSettingsSection } from '@/griffin/lyrics/ClaudeSettingsSection';
 
 const section = 'mx-1 mt-5 mb-1.5 type-subhead-emphasized uppercase tracking-[0.06em] text-secondary';
 const note = 'mx-1 mb-2.5 type-callout text-secondary';
@@ -199,6 +201,9 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
               )}
             </>
           )}
+          {/* GRIFFIN: AI lyrics translation, pronunciation, furigana & Claude usage settings */}
+          <ClaudeSettingsSection />
+
           <div className="mt-4 flex justify-end">
             <button
               className="rounded-pill px-3 py-1.5 type-callout-emphasized text-key transition-colors hover:bg-quinary"

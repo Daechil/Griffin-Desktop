@@ -1,0 +1,260 @@
+import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { PillLoader } from '@/components/PillLoader';
+import { desktop } from '@/desktop';
+import { resolveTargetLanguage, useGriffinTranslationSettings } from './translationSettings';
+import type { SongBackground, SongMeaning } from './types';
+
+export interface SongMeaningModalProps {
+  trackId: string;
+  title: string;
+  artist: string;
+  album?: string | null;
+  lines: string[];
+  onClose: () => void;
+}
+
+/**
+ * Modal displaying Claude's song explanation (`summary`, `meaning`, `highlights`)
+ * alongside any web-researched `SongBackground` (`background`, `notes`, `sources`, `confidence`).
+ */
+export function SongMeaningModal({
+  trackId,
+  title,
+  artist,
+  album,
+  lines,
+  onClose,
+}: SongMeaningModalProps) {
+  const settings = useGriffinTranslationSettings();
+  const targetLanguage = resolveTargetLanguage(settings.translationLanguage);
+
+  const [loading, setLoading] = useState(true);
+  const [meaning, setMeaning] = useState<SongMeaning | null>(null);
+  const [background, setBackground] = useState<SongBackground | null>(null);
+  const [errorKind, setErrorKind] = useState<'none' | 'no_key' | 'unavailable'>('none');
+
+  const load = useCallback(
+    async (fresh: boolean) => {
+      const api = desktop?.griffinClaude;
+      if (!api) {
+        setErrorKind('no_key');
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setErrorKind('none');
+      try {
+        const res = await api.explainSong({
+          trackId,
+          title,
+          artist,
+          album,
+          lines,
+          targetLanguage,
+          model: settings.claudeModel,
+          songBackground: settings.songBackground,
+          widenWhenMissing: settings.widenWhenMissing,
+          listenerInstructions: settings.listenerInstructions,
+          fresh,
+        });
+        if (res.kind === 'ready') {
+          setMeaning(res.meaning);
+          setBackground(res.background ?? null);
+        } else if (res.kind === 'no_key') {
+          setMeaning(null);
+          setErrorKind('no_key');
+        } else {
+          setMeaning(null);
+          setErrorKind('unavailable');
+        }
+      } catch {
+        setMeaning(null);
+        setErrorKind('unavailable');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      trackId,
+      title,
+      artist,
+      album,
+      lines,
+      targetLanguage,
+      settings.claudeModel,
+      settings.songBackground,
+      settings.widenWhenMissing,
+      settings.listenerInstructions,
+    ],
+  );
+
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
+  const displayedBg = background?.found ? background.background : meaning?.background || '';
+  const displayedSources =
+    background?.found && background.sources.length > 0
+      ? background.sources
+      : meaning?.backgroundSources ?? [];
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-(--z-modal) grid place-items-center bg-scrim pt-12"
+      onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        className="flex max-h-[min(740px,calc(100vh-56px))] w-[min(560px,calc(100vw-32px))] flex-col rounded-[20px] border-[0.5px] border-vibrant-divider bg-page shadow-[0_24px_64px_var(--dialogShadowColor)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Song Meaning"
+      >
+        <header className="flex items-center justify-between gap-3 border-b-[0.5px] border-divider px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Sparkles size={15} className="flex-none text-key" />
+              <h2 className="truncate type-title-2-emphasized">Song Meaning</h2>
+            </div>
+            <p className="truncate type-callout text-secondary">
+              {title}
+              {artist ? ` · ${artist}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-none items-center gap-1.5">
+            <button
+              type="button"
+              className="grid size-[30px] place-items-center rounded-full bg-quaternary text-secondary transition-colors hover:bg-tertiary/30 hover:text-primary disabled:opacity-40"
+              aria-label="Refresh song meaning"
+              title="Refresh"
+              disabled={loading}
+              onClick={() => void load(true)}
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              className="grid size-[30px] place-items-center rounded-full bg-quaternary text-secondary transition-colors hover:bg-tertiary/30 hover:text-primary"
+              aria-label="Close"
+              onClick={onClose}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </header>
+
+        <div className="flex flex-col gap-4 overflow-y-auto px-5 py-4">
+          {loading ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-12 text-secondary">
+              <PillLoader size={24} />
+              <p className="type-callout">Analyzing lyrics with Claude…</p>
+            </div>
+          ) : errorKind === 'no_key' ? (
+            <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
+              <p className="type-body-emphasized text-primary">Claude API key required</p>
+              <p className="mt-1 type-callout text-secondary">
+                Add your Anthropic API key in Lyric Settings to view song explanations and web-researched backgrounds.
+              </p>
+            </div>
+          ) : errorKind === 'unavailable' || !meaning ? (
+            <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
+              <p className="type-body-emphasized text-primary">Explanation unavailable</p>
+              <p className="mt-1 type-callout text-secondary">
+                Claude could not generate an explanation right now. Check your budget or diagnostics in Lyric Settings.
+              </p>
+            </div>
+          ) : (
+            <>
+              <section className="rounded-[14px] bg-quinary px-4 py-3.5 ring-1 ring-white/10">
+                <p className="type-body-emphasized text-primary">{meaning.summary}</p>
+              </section>
+
+              <section className="flex flex-col gap-2.5 px-1">
+                <h3 className="type-subhead-emphasized uppercase tracking-[0.06em] text-secondary">
+                  Meaning
+                </h3>
+                {meaning.meaning.split(/\n{2,}/).map((para, idx) => (
+                  <p key={idx} className="type-body-tall text-primary/90">
+                    {para.trim()}
+                  </p>
+                ))}
+              </section>
+
+              {meaning.highlights.length > 0 && (
+                <section className="flex flex-col gap-2">
+                  <h3 className="px-1 type-subhead-emphasized uppercase tracking-[0.06em] text-secondary">
+                    Key Lines
+                  </h3>
+                  <div className="flex flex-col gap-2">
+                    {meaning.highlights.map((item, idx) => (
+                      <div key={idx} className="rounded-[12px] bg-quinary px-3.5 py-2.5 ring-1 ring-white/10">
+                        <p className="type-callout-emphasized text-primary">“{item.line}”</p>
+                        <p className="mt-1 type-callout text-secondary">{item.note}</p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {displayedBg && (
+                <section className="flex flex-col gap-2.5 rounded-[14px] bg-quinary px-4 py-3.5 ring-1 ring-white/10">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="type-subhead-emphasized uppercase tracking-[0.06em] text-secondary">
+                      Web Background
+                    </h3>
+                    {background?.confidence && (
+                      <span className="rounded-pill bg-quaternary px-2 py-0.5 text-[11px] font-medium text-secondary capitalize">
+                        {background.confidence} confidence
+                      </span>
+                    )}
+                  </div>
+                  <p className="type-body text-primary/90">{displayedBg}</p>
+
+                  {background?.notes && background.notes.length > 0 && (
+                    <div className="flex flex-col gap-1.5 border-t-[0.5px] border-divider pt-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-secondary">
+                        Expression Notes
+                      </p>
+                      {background.notes.map((n, i) => (
+                        <div key={i} className="type-callout">
+                          <span className="font-semibold text-primary">{n.phrase}</span>
+                          <span className="text-secondary"> — {n.meaning}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {displayedSources.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {displayedSources.map((src) => (
+                        <span
+                          key={src}
+                          className="rounded-pill bg-quaternary px-2.5 py-0.5 text-[11px] text-secondary"
+                        >
+                          {src}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

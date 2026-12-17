@@ -1,0 +1,127 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ClaudeKeyStore, type SafeStorageLike } from './claudeStore';
+
+function fakeSafeStorage(opts: { available?: boolean; throwOnEncrypt?: boolean } = {}): SafeStorageLike {
+  let available = opts.available ?? true;
+  let throwOnEncrypt = opts.throwOnEncrypt ?? false;
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString(plainText: string) {
+      if (throwOnEncrypt) throw new Error('DPAPI encrypt failed');
+      return Buffer.from(`SEALED::${plainText}`, 'utf8');
+    },
+    decryptString(encrypted: Buffer) {
+      const text = encrypted.toString('utf8');
+      if (!text.startsWith('SEALED::')) throw new Error('bad cipher');
+      return text.slice('SEALED::'.length);
+    },
+    // Helper accessors for toggling in tests via cast if needed
+    ...(Object.assign({}, { setAvailable: (v: boolean) => { available = v; }, setThrow: (v: boolean) => { throwOnEncrypt = v; } })),
+  } as SafeStorageLike;
+}
+
+describe('ClaudeKeyStore', () => {
+  const dirs: string[] = [];
+
+  function tempFile(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-store-'));
+    dirs.push(dir);
+    return join(dir, 'griffin-claude.json');
+  }
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('encrypts API key via safeStorage and never writes plaintext or exposes raw key in status', () => {
+    const filePath = tempFile();
+    const crypto = fakeSafeStorage();
+    const store = new ClaudeKeyStore({ filePath, crypto });
+    const secret = 'sk-ant-api03-test-secret-key-9999';
+
+    expect(store.setApiKey(`  ${secret} \n `)).toBe(true);
+    expect(store.readApiKey()).toBe(secret);
+
+    // Raw key must never appear in persisted file plaintext.
+    const onDisk = readFileSync(filePath, 'utf8');
+    expect(onDisk).not.toContain(secret);
+    expect(onDisk).toContain('"sealed": true');
+
+    // Status object returned to renderer must never contain the key.
+    const status = store.getStatus();
+    expect(status).toEqual({
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
+    expect(JSON.stringify(status)).not.toContain(secret);
+
+    // Reloading from disk recovers the encrypted key cleanly.
+    const reloaded = new ClaudeKeyStore({ filePath, crypto });
+    expect(reloaded.readApiKey()).toBe(secret);
+    expect(reloaded.getStatus().hasKey).toBe(true);
+  });
+
+  it('preserves previously saved key and sets persistError when safeStorage/DPAPI fails', () => {
+    const filePath = tempFile();
+    const crypto = fakeSafeStorage();
+    const store = new ClaudeKeyStore({ filePath, crypto });
+    const original = 'sk-ant-original-key-1111';
+    expect(store.setApiKey(original)).toBe(true);
+
+    // Simulate DPAPI unavailable
+    (crypto as unknown as { setAvailable: (v: boolean) => void }).setAvailable(false);
+    expect(store.setApiKey('sk-ant-new-key-2222')).toBe(false);
+    expect(store.getStatus().persistError).toContain('unavailable');
+    expect(store.readApiKey()).toBe(original);
+
+    // Simulate DPAPI encryption throw
+    (crypto as unknown as { setAvailable: (v: boolean) => void }).setAvailable(true);
+    (crypto as unknown as { setThrow: (v: boolean) => void }).setThrow(true);
+    expect(store.setApiKey('sk-ant-new-key-3333')).toBe(false);
+    expect(store.getStatus().persistError).toContain('preserved');
+    expect(store.readApiKey()).toBe(original);
+
+    // Disk still holds original key intact.
+    (crypto as unknown as { setThrow: (v: boolean) => void }).setThrow(false);
+    const reloaded = new ClaudeKeyStore({ filePath, crypto });
+    expect(reloaded.readApiKey()).toBe(original);
+  });
+
+  it('tracks key rejection, clearKeyRejection, and re-saving the same key (ClaudeKeyRejectionTest parity)', () => {
+    const filePath = tempFile();
+    const store = new ClaudeKeyStore({ filePath, crypto: fakeSafeStorage() });
+    const key = 'sk-ant-test-key-0000';
+
+    expect(store.isKeyUsable()).toBe(false);
+    store.clearKeyRejection();
+    expect(store.isKeyUsable()).toBe(false);
+
+    store.setApiKey(key);
+    expect(store.isKeyUsable()).toBe(true);
+
+    store.rejectKey(key);
+    expect(store.isKeyUsable()).toBe(false);
+    expect(store.getStatus().keyRejected).toBe(true);
+
+    store.clearKeyRejection();
+    expect(store.isKeyUsable()).toBe(true);
+    expect(store.getStatus().keyRejected).toBe(false);
+
+    // Re-saving the same key clears rejection so user can retry after topping up.
+    store.rejectKey(key);
+    expect(store.isKeyUsable()).toBe(false);
+    store.setApiKey(key);
+    expect(store.isKeyUsable()).toBe(true);
+    expect(store.getStatus().keyRejected).toBe(false);
+
+    // Clearing key resets state.
+    store.clearApiKey();
+    expect(store.getStatus().hasKey).toBe(false);
+    expect(store.isKeyUsable()).toBe(false);
+  });
+});

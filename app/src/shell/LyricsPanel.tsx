@@ -1,7 +1,7 @@
 // Registers <am-lyrics>.
 import '@uimaxbai/am-lyrics/am-lyrics.js';
-import { Check, ChevronDown, Languages, Minus, Settings2, Speech } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, ChevronDown, Languages, Minus, Settings2, Sparkles, Speech } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react';
 import { PillLoader } from '@/components/PillLoader';
 import { useCanvas } from '@/data/spotify/canvas';
 import { desktop } from '@/desktop';
@@ -19,8 +19,13 @@ import {
 import { sourceById, type LyricsSourceId } from '@/lyrics/sources';
 import { useLyrics, useLyricsUi } from '@/lyrics/useLyrics';
 import { useIsDarkTheme } from '@/lib/usePageTint';
-import { isWordSynced } from '@/lyrics/model';
+import { isWordSynced, type LyricLine } from '@/lyrics/model';
 import { parseTtml } from '@/lyrics/parse';
+// GRIFFIN: Option B hybrid AI lyrics view, modal, hook & settings
+import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
+import { SongMeaningModal } from '@/griffin/lyrics/SongMeaningModal';
+import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
+import { useGriffinLyrics } from '@/griffin/lyrics/useGriffinLyrics';
 import { setKaraokeSingable, useKaraoke } from '@/playback/karaoke/store';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
 import { KaraokeControl, KaraokeNote } from './KaraokeControl';
@@ -177,22 +182,24 @@ const FULL_SIZE =
  * dates readings by sample time" lesson. No React state per frame: the time is
  * written straight onto the element.
  */
-function LyricsView({
+/**
+ * GRIFFIN: Upstream `<am-lyrics>` host extracted so it mounts cleanly and untouched
+ * whenever all Griffin AI overlays (translation, reading, furigana) are OFF.
+ */
+function AmLyricsHost({
   ttml,
   full,
   trackId,
   paused = false,
   noBlur = false,
-  hasCanvas = false,
-  darkSurface = false,
+  isLightPanel,
 }: {
   ttml: string;
   full: boolean;
   trackId?: string;
   paused?: boolean;
   noBlur?: boolean;
-  hasCanvas?: boolean;
-  darkSurface?: boolean;
+  isLightPanel: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const element = useRef<AmLyricsElement | null>(null);
@@ -206,11 +213,6 @@ function LyricsView({
   const offsetRef = useRef(offsetMs);
   const offsetEpochRef = useRef(0);
   const [elReady, setElReady] = useState(false);
-  const [romanization, setRomanization] = useState(false);
-  const [translation, setTranslation] = useState(false);
-  const isDarkTheme = useIsDarkTheme();
-  // Keep light dark-text styling on the light frosted glass panel (`!isDarkTheme`) unless Canvas/fullscreen provides dark backing.
-  const isLightPanel = !full && !hasCanvas && !darkSurface && !isDarkTheme;
 
   // Created by hand, with its TTML set before it's attached: am-lyrics starts
   // loading the moment it connects, and through React the properties arrive
@@ -444,60 +446,208 @@ function LyricsView({
     };
   }, [elReady, deck, videoId, ttml, mixing, paused, status]);
 
-  // The library toggles these on itself; read the property back after the call
-  // so the buttons stay in step with what the lyrics are actually showing.
-  const toggleRomanization = () => {
-    const el = element.current;
-    if (!el) return;
-    void el.toggleRomanization();
-    setRomanization(el.showRomanization);
-  };
-  const toggleTranslation = () => {
-    const el = element.current;
-    if (!el) return;
-    void el.toggleTranslation();
-    setTranslation(el.showTranslation);
-  };
+  return (
+    <div
+      ref={host}
+      className={
+        full
+          ? 'flex min-h-0 flex-1 [mask-image:linear-gradient(180deg,transparent,#000_var(--lyrics-top-fade,0px),#000_50%,transparent)]'
+          : 'flex min-h-0 flex-1'
+      }
+    />
+  );
+}
 
-  // am-lyrics renders and scrolls itself; it only needs the space. Full screen fades it out at the top and bottom.
+/**
+ * GRIFFIN: Option B Hybrid lyrics view.
+ * Renders upstream `<am-lyrics>` untouched when all AI overlays are OFF, and switches
+ * cleanly to `<GriffinLyricsView>` whenever translation, reading, or furigana is ON.
+ */
+export function LyricsView({
+  ttml,
+  lines = [],
+  title = '',
+  artist = '',
+  album = null,
+  full,
+  trackId,
+  paused = false,
+  noBlur = false,
+  hasCanvas = false,
+  darkSurface = false,
+}: {
+  ttml: string;
+  lines?: LyricLine[];
+  title?: string;
+  artist?: string;
+  album?: string | null;
+  full: boolean;
+  trackId?: string;
+  paused?: boolean;
+  noBlur?: boolean;
+  hasCanvas?: boolean;
+  darkSurface?: boolean;
+}) {
+  const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
+  const videoId = trackId ?? liveVideoId;
+  const isDarkTheme = useIsDarkTheme();
+  const isLightPanel = !full && !hasCanvas && !darkSurface && !isDarkTheme;
+  const subLineSize = useGriffinTranslationSettings((s) => s.subLineSize);
+  const [meaningOpen, setMeaningOpen] = useState(false);
+
+  const griffin = useGriffinLyrics({
+    trackId: videoId,
+    title,
+    artist,
+    album,
+    lines,
+  });
+
+  const useGriffinView = griffin.translationOn || griffin.readingOn || griffin.furiganaOn;
+
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressed = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    };
+  }, []);
+
+  const bindLongPress = (onLongPress: () => void) => ({
+    onPointerDown: () => {
+      longPressed.current = false;
+      if (longPressTimer.current) clearTimeout(longPressTimer.current);
+      longPressTimer.current = setTimeout(() => {
+        longPressTimer.current = null;
+        longPressed.current = true;
+        onLongPress();
+      }, 550);
+    },
+    onPointerUp: () => {
+      if (longPressTimer.current) {
+        clearTimeout(longPressTimer.current);
+        longPressTimer.current = null;
+      }
+    },
+    onPointerLeave: () => {
+      if (longPressTimer.current) {
+        clearTimeout(longPressTimer.current);
+        longPressTimer.current = null;
+      }
+    },
+    onContextMenu: (e: ReactMouseEvent) => {
+      e.preventDefault();
+      onLongPress();
+    },
+  });
+
+  const readingLongPress = bindLongPress(griffin.requestClaudeReadingOnce);
+  const translateLongPress = bindLongPress(griffin.retranslateFresh);
+
   return (
     <div className="relative flex min-h-0 flex-1">
-      <div
-        ref={host}
-        className={
-          full
-            ? 'flex min-h-0 flex-1 [mask-image:linear-gradient(180deg,transparent,#000_var(--lyrics-top-fade,0px),#000_50%,transparent)]'
-            : 'flex min-h-0 flex-1'
-        }
-      />
+      {useGriffinView ? (
+        <GriffinLyricsView
+          lines={lines}
+          overlays={griffin.overlays}
+          trackId={videoId}
+          full={full}
+          paused={paused}
+          noBlur={noBlur}
+          isLightPanel={isLightPanel}
+          subLineSize={subLineSize}
+          statusMessage={griffin.statusMessage}
+          loading={griffin.translating || griffin.readingLoading || griffin.furiganaLoading}
+          onRetranslate={griffin.retranslateFresh}
+        />
+      ) : (
+        <AmLyricsHost
+          ttml={ttml}
+          full={full}
+          trackId={videoId}
+          paused={paused}
+          noBlur={noBlur}
+          isLightPanel={isLightPanel}
+        />
+      )}
+
       {/* A floating glass capsule over the lines, revealed with the provider
           picker on hover; the same control in the side panel and full screen. */}
       <div className="liquid-glass pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-pill p-1 opacity-0 scale-[0.98] transition-[opacity,scale] duration-200 ease-out group-hover/panel:pointer-events-auto group-hover/panel:opacity-100 group-hover/panel:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 focus-within:scale-100">
         <button
           type="button"
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
-            romanization ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
+            griffin.readingOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
           }`}
-          title="Pronounce"
+          title="Pronounce (hold or right-click for Claude reading)"
           aria-label="Pronounce"
-          aria-pressed={romanization}
-          onClick={toggleRomanization}
+          aria-pressed={griffin.readingOn}
+          onClick={() => {
+            if (longPressed.current) {
+              longPressed.current = false;
+              return;
+            }
+            griffin.toggleReading();
+          }}
+          {...readingLongPress}
         >
           <Speech size={17} />
         </button>
         <button
           type="button"
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
-            translation ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
+            griffin.translationOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
           }`}
-          title="Translate"
+          title="Translate (hold or right-click to re-translate)"
           aria-label="Translate"
-          aria-pressed={translation}
-          onClick={toggleTranslation}
+          aria-pressed={griffin.translationOn}
+          onClick={() => {
+            if (longPressed.current) {
+              longPressed.current = false;
+              return;
+            }
+            griffin.toggleTranslation();
+          }}
+          {...translateLongPress}
         >
           <Languages size={17} />
         </button>
+        {griffin.furiganaAvailable && (
+          <button
+            type="button"
+            className={`grid size-9 place-items-center rounded-pill text-[15px] font-bold transition-[background-color,color,scale] active:scale-95 ${
+              griffin.furiganaOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
+            }`}
+            title="Furigana"
+            aria-label="Furigana"
+            aria-pressed={griffin.furiganaOn}
+            onClick={griffin.toggleFurigana}
+          >
+            ふ
+          </button>
+        )}
+        <button
+          type="button"
+          className="grid size-9 place-items-center rounded-pill text-secondary transition-[background-color,color,scale] hover:bg-quinary hover:text-primary active:scale-95"
+          title="Song Meaning"
+          aria-label="Song Meaning"
+          onClick={() => setMeaningOpen(true)}
+        >
+          <Sparkles size={16} />
+        </button>
       </div>
+
+      {meaningOpen && (
+        <SongMeaningModal
+          trackId={videoId}
+          title={title}
+          artist={artist}
+          album={album}
+          lines={lines.map((l) => l.text)}
+          onClose={() => setMeaningOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -698,6 +848,9 @@ export function LyricsPanel({
   const lyrics = useLyrics();
   const hasTrack = usePlayer((s) => s.nowPlaying !== null);
   const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
+  const nowTitle = usePlayer((s) => s.nowPlaying?.title ?? '');
+  const nowArtist = usePlayer((s) => s.nowPlaying?.artist ?? '');
+  const nowAlbum = usePlayer((s) => s.queue[s.index]?.track.album?.name ?? null);
   const status = usePlayer((s) => s.status);
   // A provider picked by hand that came back with nothing is named in the
   // empty state: the lyrics didn't go missing, this one provider hasn't got them.
@@ -797,6 +950,10 @@ export function LyricsPanel({
         mountReady ? (
           <LyricsView
             ttml={displayResult.ttml}
+            lines={displayResult.lines}
+            title={nowTitle}
+            artist={nowArtist}
+            album={nowAlbum}
             full={full}
             trackId={displayVideoId}
             paused={paused || holdingPrevious}

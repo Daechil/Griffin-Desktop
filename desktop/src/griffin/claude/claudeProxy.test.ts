@@ -1,0 +1,386 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ClaudeLyricsCache } from './claudeCache';
+import { ClaudeDiagnosticsLog } from './claudeDiagnostics';
+import {
+  CLAUDE_API_VERSION,
+  ClaudeProxy,
+  isModelGoneResponse,
+  parseTranslation,
+  type FetchLike,
+} from './claudeProxy';
+import { ClaudeKeyStore, type SafeStorageLike } from './claudeStore';
+import { CLAUDE_HAIKU, CLAUDE_SONNET, ClaudeUsageTracker } from './claudeUsage';
+
+const memoryCrypto: SafeStorageLike = {
+  isEncryptionAvailable: () => true,
+  encryptString: (s) => Buffer.from(`ENC:${s}`, 'utf8'),
+  decryptString: (b) => b.toString('utf8').replace(/^ENC:/, ''),
+};
+
+function messageResponse(
+  text: string,
+  opts: {
+    status?: number;
+    stopReason?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    searches?: number;
+  } = {},
+): Response {
+  const payload = {
+    stop_reason: opts.stopReason ?? 'end_turn',
+    content: [{ type: 'text', text }],
+    usage: {
+      input_tokens: opts.inputTokens ?? 100,
+      output_tokens: opts.outputTokens ?? 50,
+      ...(opts.cacheRead ? { cache_read_input_tokens: opts.cacheRead } : {}),
+      ...(opts.cacheWrite ? { cache_creation_input_tokens: opts.cacheWrite } : {}),
+      ...(opts.searches ? { server_tool_use: { web_search_requests: opts.searches } } : {}),
+    },
+  };
+  return new Response(JSON.stringify(payload), { status: opts.status ?? 200 });
+}
+
+describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelGoneTest + Proxy flows)', () => {
+  const dirs: string[] = [];
+
+  function setup(fetchImpl: FetchLike, opts: { now?: () => number } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-proxy-'));
+    dirs.push(dir);
+    const store = new ClaudeKeyStore({ filePath: join(dir, 'keys.json'), crypto: memoryCrypto });
+    store.setApiKey('sk-ant-test-key-123456');
+    const usage = new ClaudeUsageTracker({ filePath: null, monthProvider: () => '2026-12' });
+    const diagnostics = new ClaudeDiagnosticsLog(join(dir, 'diag.json'));
+    const cache = new ClaudeLyricsCache(join(dir, 'cache'));
+    const proxy = new ClaudeProxy({
+      store,
+      usage,
+      diagnostics,
+      cache,
+      fetchImpl,
+      now: opts.now,
+      cooldownMs: 60_000,
+    });
+    return { store, usage, diagnostics, cache, proxy };
+  }
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  // ---- IndexedAnswerTest.kt parity -----------------------------------------
+  describe('parseTranslation (IndexedAnswerTest parity)', () => {
+    const sources = ["I don't know", 'what you want from me', 'Hope'];
+
+    it('takes one item per line in INDEXED shape', () => {
+      const r = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"몰라"},{"i":1,"t":"네가 원하는 게 뭔지"},{"i":2,"t":"희망"}]}',
+        sources,
+        'INDEXED',
+      );
+      expect(r.value?.translations).toEqual(['몰라', '네가 원하는 게 뭔지', '희망']);
+      expect(r.failure).toBeNull();
+    });
+
+    it('joins a line split into two items with the same index', () => {
+      const r = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"몰라"},{"i":1,"t":"네가 원하는 게"},{"i":1,"t":"뭔지"},{"i":2,"t":"희망"}]}',
+        sources,
+        'INDEXED',
+      );
+      expect(r.value?.translations).toEqual(['몰라', '네가 원하는 게 뭔지', '희망']);
+    });
+
+    it('places out-of-order items under their own index', () => {
+      const r = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":[{"i":2,"t":"희망"},{"i":0,"t":"몰라"},{"i":1,"t":"뭔지"}]}',
+        sources,
+        'INDEXED',
+      );
+      expect(r.value?.translations).toEqual(['몰라', '뭔지', '희망']);
+    });
+
+    it('reports LINE_MISMATCH on missing or out-of-range index', () => {
+      const missing = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"몰라"},{"i":2,"t":"희망"}]}',
+        sources,
+        'INDEXED',
+      );
+      expect(missing.value).toBeNull();
+      expect(missing.failure).toBe('LINE_MISMATCH');
+
+      const pastEnd = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"a"},{"i":1,"t":"b"},{"i":2,"t":"c"},{"i":3,"t":"d"}]}',
+        sources,
+        'INDEXED',
+      );
+      expect(pastEnd.failure).toBe('LINE_MISMATCH');
+    });
+
+    it('reads ARRAY and KEYED shapes as well', () => {
+      const arr = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":["몰라","뭔지","희망"]}',
+        sources,
+        'ARRAY',
+      );
+      expect(arr.value?.translations).toEqual(['몰라', '뭔지', '희망']);
+
+      const keyed = parseTranslation(
+        '{"source_language":"en","declined_reason":"","translations":{"0":"몰라","1":"뭔지","2":"희망"}}',
+        sources,
+        'KEYED',
+      );
+      expect(keyed.value?.translations).toEqual(['몰라', '뭔지', '희망']);
+    });
+  });
+
+  // ---- ClaudeModelGoneTest.kt parity ---------------------------------------
+  it('detects MODEL_GONE only on HTTP 404 naming a model', () => {
+    expect(
+      isModelGoneResponse(
+        404,
+        '{"type":"error","error":{"type":"not_found_error","message":"model: claude-haiku-5-5"}}',
+      ),
+    ).toBe(true);
+    expect(
+      isModelGoneResponse(404, '{"type":"error","error":{"type":"not_found_error","message":"Not found"}}'),
+    ).toBe(false);
+    expect(
+      isModelGoneResponse(400, '{"type":"error","error":{"type":"invalid_request_error","message":"model: bad"}}'),
+    ).toBe(false);
+    expect(isModelGoneResponse(500, 'model')).toBe(false);
+  });
+
+  // ---- Haiku REFUSAL -> Sonnet stand-in ------------------------------------
+  it('falls back once from Haiku REFUSAL to Sonnet stand-in and caches the result', async () => {
+    const modelsSent: string[] = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['anthropic-version']).toBe(CLAUDE_API_VERSION);
+      const body = JSON.parse(String(init?.body));
+      modelsSent.push(body.model);
+      // Prompt caching header on system block
+      expect(Array.isArray(body.system)).toBe(true);
+      expect(body.system[0].cache_control).toEqual({ type: 'ephemeral' });
+
+      if (body.model === CLAUDE_HAIKU) {
+        return messageResponse('', { stopReason: 'refusal', inputTokens: 100, outputTokens: 10 });
+      }
+      return messageResponse(
+        JSON.stringify({
+          source_language: 'ja',
+          declined_reason: '',
+          translations: [{ i: 0, t: '안녕 세상' }],
+        }),
+        { inputTokens: 200, outputTokens: 30, cacheWrite: 400 },
+      );
+    });
+
+    const { proxy, usage } = setup(fetchMock);
+    const res = await proxy.translate({
+      trackId: 'tr1',
+      slots: [{ lineIndex: 0, background: false, text: 'こんにちは世界', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: true,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.sonnetStandIn).toBe(true);
+    expect(res.texts).toEqual(['안녕 세상']);
+    expect(modelsSent).toEqual([CLAUDE_HAIKU, CLAUDE_SONNET]);
+    expect(usage.snapshot().inputTokens).toBe(300);
+
+    // Second call hits cache without network call
+    const cached = await proxy.translate({
+      trackId: 'tr1',
+      slots: [{ lineIndex: 0, background: false, text: 'こんにちは世界', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: true,
+    });
+    expect(cached.ok).toBe(true);
+    expect(cached.fromCache).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // ---- 401/403/credit balance rejection & 404 model gone -------------------
+  it('rejects key on 401 and credit-balance 400, and sets modelGone on 404 model error', async () => {
+    const fetch401 = vi.fn(async () => new Response('{"error":{"type":"authentication_error","message":"invalid x-api-key"}}', { status: 401 }));
+    const env1 = setup(fetch401);
+    const r1 = await env1.proxy.translate({
+      trackId: 't401',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(r1.ok).toBe(false);
+    expect(r1.failure).toBe('KEY_REJECTED');
+    expect(env1.store.getStatus().keyRejected).toBe(true);
+
+    // Subsequent call must NOT hit network while key is rejected
+    const r1b = await env1.proxy.translate({
+      trackId: 't401',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(r1b.failure).toBe('KEY_REJECTED');
+    expect(fetch401).toHaveBeenCalledTimes(1);
+
+    // Credit balance 400 -> NO_CREDIT + keyRejected
+    const fetchCredit = vi.fn(
+      async () =>
+        new Response('{"error":{"type":"invalid_request_error","message":"Your credit balance is too low"}}', {
+          status: 400,
+        }),
+    );
+    const env2 = setup(fetchCredit);
+    const r2 = await env2.proxy.translate({
+      trackId: 't400',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(r2.failure).toBe('NO_CREDIT');
+    expect(env2.store.getStatus().keyRejected).toBe(true);
+
+    // 404 model gone
+    const fetch404 = vi.fn(
+      async () =>
+        new Response('{"error":{"type":"not_found_error","message":"model: claude-haiku-5-5"}}', {
+          status: 404,
+        }),
+    );
+    const env3 = setup(fetch404);
+    const r3 = await env3.proxy.translate({
+      trackId: 't404',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(r3.failure).toBe('MODEL_GONE');
+    expect(env3.store.getStatus().modelGone).toBe(true);
+  });
+
+  // ---- 429 / 529 60s cooldown ----------------------------------------------
+  it('enforces a 60s cooldown after 429 or 529 and resumes once cooldown expires', async () => {
+    let clock = 1_000_000;
+    let callCount = 0;
+    const fetchMock = vi.fn(async () => {
+      callCount++;
+      if (callCount === 1) return new Response('{"error":{"type":"rate_limit_error","message":"slow down"}}', { status: 429 });
+      return messageResponse(
+        JSON.stringify({ source_language: 'en', declined_reason: '', translations: [{ i: 0, t: '안녕' }] }),
+      );
+    });
+
+    const { proxy } = setup(fetchMock, { now: () => clock });
+    const req = {
+      trackId: 't429',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU as typeof CLAUDE_HAIKU,
+      speech: 'auto' as const,
+      mode: 'natural' as const,
+      sonnetStandIn: false,
+    };
+
+    const first = await proxy.translate(req);
+    expect(first.failure).toBe('RATE_LIMIT');
+
+    clock += 30_000;
+    const cooling = await proxy.translate(req);
+    expect(cooling.failure).toBe('COOLDOWN');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    clock += 31_000;
+    const recovered = await proxy.translate(req);
+    expect(recovered.ok).toBe(true);
+    expect(recovered.texts).toEqual(['안녕']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // ---- Song background wiki pass -> widenWhenMissing 2nd pass --------------
+  it('searches wikis first and widens to full web on miss when widenWhenMissing is enabled', async () => {
+    const toolPayloads: unknown[] = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      toolPayloads.push(body.tools);
+      if (toolPayloads.length === 1) {
+        return messageResponse(
+          JSON.stringify({ found: false, background: '', notes: [], title: '', confidence: 'low', sources: [] }),
+          { searches: 1 },
+        );
+      }
+      return messageResponse(
+        JSON.stringify({
+          found: true,
+          background: 'Vocaloid rock track about setting sail.',
+          notes: [{ phrase: '抜錨', meaning: 'weighing anchor' }],
+          title: '발묘',
+          confidence: 'medium',
+          sources: ['namu.wiki'],
+        }),
+        { searches: 2 },
+      );
+    });
+
+    const { proxy, usage } = setup(fetchMock);
+    const bg = await proxy.ensureBackground({
+      title: '抜錨 / ナナホシ管弦楽団',
+      artist: '월피스 카터',
+      targetLanguage: 'ko',
+      lyrics: ['抜錨を見て'],
+      widenWhenMissing: true,
+    });
+
+    expect(bg?.found).toBe(true);
+    expect(bg?.title).toBe('발묘');
+    expect(bg?.searches).toBe(3);
+    expect(toolPayloads).toHaveLength(2);
+    expect((toolPayloads[0] as Array<Record<string, unknown>>)[0]?.allowed_domains).toEqual([
+      'namu.wiki',
+      'wikipedia.org',
+      'vocadb.net',
+    ]);
+    expect((toolPayloads[1] as Array<Record<string, unknown>>)[0]?.allowed_domains).toBeUndefined();
+    expect(usage.snapshot().estimatedUsd).toBeGreaterThan(0.02);
+  });
+
+  // ---- Diagnostics privacy check -------------------------------------------
+  it('redacts any accidental API key strings in diagnostics and handles nativeName', async () => {
+    const fetchMock = vi.fn(async () =>
+      messageResponse(JSON.stringify({ found: true, title: '抜錨', artist: 'ナナホシ管弦楽団' })),
+    );
+    const { proxy, diagnostics } = setup(fetchMock);
+    const res = await proxy.nativeName({ title: '발묘', artist: '나나호시 관현악단' });
+    expect(res).toEqual({ kind: 'found', title: '抜錨', artist: 'ナナホシ管弦楽団' });
+
+    const entries = diagnostics.list();
+    expect(entries.length).toBe(1);
+    expect(JSON.stringify(entries)).not.toContain('sk-ant-');
+  });
+});

@@ -38,6 +38,8 @@ import { serveConnect } from './connect/ipc';
 import { serveUpdates } from './updates';
 // GRIFFIN: built-in Tidal & Qobuz lossless engine IPC and cleanup
 import { disposeLossless, serveLossless } from './griffin/lossless/losslessIpc';
+// GRIFFIN: Main-process Claude AI lyrics security proxy IPC and cleanup
+import { disposeClaude, serveClaude } from './griffin/claude/claudeIpc';
 
 
 /**
@@ -399,6 +401,8 @@ app.whenReady().then(async () => {
   serveUpdates(() => mainWindow, fromPage);
   // GRIFFIN: built-in Tidal & Qobuz lossless engine (api.zarz.moe).
   serveLossless(() => mainWindow, fromPage);
+  // GRIFFIN: Main-process Claude AI lyrics security proxy.
+  serveClaude(() => mainWindow, fromPage);
 
   // The app's own folder in the user's Music directory, and its JSON config.
   ipcMain.handle('bitchord-app:get-root', (event) => (fromPage(event) ? ensureAppFolders() : null));
@@ -523,6 +527,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   // GRIFFIN: stop lossless timers and cancel active verification loopback servers.
   disposeLossless();
+  // GRIFFIN: flush Claude usage tracker and unregister IPC handlers.
+  disposeClaude();
   disposeExclusiveSync();
   thumbar?.dispose();
   playbackFlush();

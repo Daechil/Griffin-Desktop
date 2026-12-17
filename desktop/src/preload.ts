@@ -191,6 +191,28 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('griffin-lossless:notice', handler);
     },
   },
+  // GRIFFIN: Main-process Claude AI lyrics security proxy bridge (raw API keys never leave Main).
+  griffinClaude: {
+    getStatus: () => ipcRenderer.invoke('griffin-claude:get-status'),
+    setApiKey: (apiKey: string) => ipcRenderer.invoke('griffin-claude:set-api-key', apiKey),
+    clearApiKey: () => ipcRenderer.invoke('griffin-claude:clear-api-key'),
+    clearKeyRejection: () => ipcRenderer.invoke('griffin-claude:clear-key-rejection'),
+    getUsage: () => ipcRenderer.invoke('griffin-claude:get-usage'),
+    setMonthlyLimit: (limitUsd: number) => ipcRenderer.invoke('griffin-claude:set-monthly-limit', limitUsd),
+    resetUsage: () => ipcRenderer.invoke('griffin-claude:reset-usage'),
+    getDiagnostics: () => ipcRenderer.invoke('griffin-claude:get-diagnostics'),
+    clearDiagnostics: () => ipcRenderer.invoke('griffin-claude:clear-diagnostics'),
+    getCacheStats: () => ipcRenderer.invoke('griffin-claude:get-cache-stats'),
+    clearCache: (scope: string) => ipcRenderer.invoke('griffin-claude:clear-cache', scope),
+    translate: (req: unknown) => ipcRenderer.invoke('griffin-claude:translate', req),
+    reading: (req: unknown) => ipcRenderer.invoke('griffin-claude:reading', req),
+    furigana: (req: unknown) => ipcRenderer.invoke('griffin-claude:furigana', req),
+    ensureBackground: (req: unknown) => ipcRenderer.invoke('griffin-claude:ensure-background', req),
+    getStoredBackground: (title: string, artist: string) =>
+      ipcRenderer.invoke('griffin-claude:get-stored-background', title, artist),
+    explainSong: (req: unknown) => ipcRenderer.invoke('griffin-claude:explain-song', req),
+    nativeName: (req: unknown) => ipcRenderer.invoke('griffin-claude:native-name', req),
+  },
   windowControls: {
     minimize: () => ipcRenderer.send('window:minimize'),
     maximize: () => ipcRenderer.send('window:maximize'),
