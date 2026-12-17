@@ -540,7 +540,7 @@ export const ko: Record<I18nKey, string> = {
   'lossless.footer': '내장 Tidal·Qobuz는 외부 애드온 서버 없이 FLAC을 스트리밍해요. 소스 직접 스트리밍이 꺼져 있으면 곡 중간에 YouTube에서 무손실 FLAC으로 바뀔 때 짧은 끊김이 생길 수 있어요.',
   'lossless.stagePreparing': '인증 서비스에 연결하는 중…',
   'lossless.stageWaitingBrowser': '브라우저에서 Cloudflare 확인을 마쳐 주세요. 완료되면 Griffin이 자동으로 이어받아요.',
-  'lossless.stagePopupBlocked': '브라우저가 팝업을 막았어요. 브라우저 탭에서 ‘인증 창 열기’를 눌러 주세요.',
+  'lossless.stagePopupBlocked': '브라우저가 팝업을 막았어요. 브라우저 탭에서 ‘확인 창 열기’를 눌러 주세요.',
   'lossless.stagePopupClosed': '인증 팝업이 닫혔어요. 아래의 ‘브라우저 다시 열기’를 눌러 계속해 주세요.',
   'lossless.stageTabClosed': '인증 탭이 닫혔어요. ‘브라우저 다시 열기’를 눌러 다시 열어 주세요.',
   'lossless.stageBrowserDisconnected': '브라우저 탭과 연결이 끊겼어요. 브라우저를 다시 열거나 링크를 복사해 다른 브라우저에서 열어 주세요.',
@@ -552,6 +552,9 @@ export const ko: Record<I18nKey, string> = {
   'lossless.reopenBrowser': '브라우저 다시 열기',
   'lossless.completing': '마무리하는 중…',
   'lossless.waiting': '기다리는 중…',
+  'lossless.persistUnavailable': 'OS 보안 저장소를 사용할 수 없어서 기존 세션을 유지했어요.',
+  'lossless.persistEncryptFailed': '세션을 암호화하지 못해서 기존 세션을 유지했어요.',
+  'lossless.persistWriteFailed': '무손실 설정 파일을 디스크에 저장하지 못했어요.',
 
   // Griffin AI Lyrics, Claude Settings & Song Meaning
   'aiLyrics.sectionTitle': 'AI 가사 및 번역',
@@ -566,6 +569,9 @@ export const ko: Record<I18nKey, string> = {
   'aiLyrics.statusNotSet': '설정 안 됨',
   'aiLyrics.keyPlaceholderReplace': '교체할 새 sk-ant-... 키 입력',
   'aiLyrics.keyRejectedNote': 'Anthropic이 이 키를 거부했거나 크레딧 잔액이 부족해요.',
+  'aiLyrics.persistUnavailable': 'OS 보안 저장소를 사용할 수 없어서 기존 Claude API 키를 유지했어요.',
+  'aiLyrics.persistEncryptFailed': 'Claude API 키를 암호화하지 못해서 기존 키를 유지했어요.',
+  'aiLyrics.persistWriteFailed': 'Claude API 키 파일을 저장하지 못해서 기존 키를 유지했어요.',
   'aiLyrics.modelTitle': 'Claude 모델',
   'aiLyrics.modelAria': 'Claude 모델',
   'aiLyrics.modelHaiku': 'Claude Haiku 5.5 (빠르고 저렴함)',
@@ -651,6 +657,9 @@ export const ko: Record<I18nKey, string> = {
   'meaning.keyLines': '주요 구절',
   'meaning.webBackground': '웹 배경 정보',
   'meaning.confidence': '신뢰도: {level}',
+  'meaning.confidenceHigh': '높음',
+  'meaning.confidenceMedium': '보통',
+  'meaning.confidenceLow': '낮음',
   'meaning.expressionNotes': '표현 해설',
 
   // Settings Index & Navigation

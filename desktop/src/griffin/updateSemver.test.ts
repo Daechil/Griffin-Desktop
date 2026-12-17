@@ -54,5 +54,20 @@ describe('griffin updateSemver', () => {
     expect(isAllowedDownloadUrl('http://github.com/Daechil/Griffin-Desktop/releases/download/v3.0.0/a.exe')).toBe(false);
     expect(isAllowedDownloadUrl('https://evil.example.com/Griffin-3.0.0-windows-x64-setup.exe')).toBe(false);
     expect(isAllowedDownloadUrl('https://user@github.com/Daechil/Griffin-Desktop/releases/download/v3.0.0/a.exe')).toBe(false);
+    // Hardening: reject subdomain/userinfo/port/encoded path traversal bypass tricks.
+    expect(isAllowedDownloadUrl('https://github.com.evil.com/Daechil/Griffin-Desktop/releases/download/v3.0.0/a.exe')).toBe(false);
+    expect(isAllowedDownloadUrl('https://github.com@evil.com/Daechil/Griffin-Desktop/releases/download/v3.0.0/a.exe')).toBe(false);
+    expect(isAllowedDownloadUrl('https://objects.githubusercontent.com.evil.com/file.exe')).toBe(false);
+    expect(isAllowedDownloadUrl('https://github.com:8443/Daechil/Griffin-Desktop/releases/download/v3.0.0/a.exe')).toBe(false);
+    expect(
+      isAllowedDownloadUrl(
+        'https://github.com/Daechil/Griffin-Desktop/releases/%2e%2e/%2e%2e/evil/repo/releases/download/v1/a.exe',
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedDownloadUrl(
+        'https://github.com/Daechil/Griffin-Desktop/releases/..%2f..%2fevil/repo/releases/a.exe',
+      ),
+    ).toBe(false);
   });
 });

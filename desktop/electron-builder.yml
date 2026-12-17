@@ -17,6 +17,12 @@ files:
   - build/icon.png
   - build/tray*.png
   - package.json
+# GRIFFIN: ship GPLv3 LICENSE and Pretendard SIL OFL 1.1 license with packaged installers.
+extraResources:
+  - from: ../LICENSE
+    to: LICENSE
+  - from: ../licenses/PRETENDARD_OFL_LICENSE.txt
+    to: licenses/PRETENDARD_OFL_LICENSE.txt
 asar: true
 asarUnpack:
   - out/*.node

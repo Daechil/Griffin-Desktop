@@ -140,9 +140,31 @@ async function startDownload(): Promise<void> {
   const out = createWriteStream(partial);
   try {
     const locale = settingsNow().language;
-    // GRIFFIN: allow downloads only from Daechil/Griffin-Desktop releases or GitHub asset CDNs.
+    // GRIFFIN: allow downloads only from Daechil/Griffin-Desktop releases or GitHub asset CDNs,
+    // validating every redirect hop so intermediate hosts can never bypass the allowlist.
     if (!isAllowedDownloadUrl(asset.url)) throw new Error(desktopT(locale, 'update.blockedUrl'));
-    const response = await net.fetch(asset.url, { signal: controller.signal, cache: 'no-store' });
+    let currentUrl = asset.url;
+    let response: Response | null = null;
+    for (let hop = 0; hop < 5; hop++) {
+      const res = await net.fetch(currentUrl, { signal: controller.signal, cache: 'no-store', redirect: 'manual' });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        await res.body?.cancel().catch(() => {});
+        if (!location) throw new Error(desktopT(locale, 'update.blockedRedirect'));
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(location, currentUrl).toString();
+        } catch {
+          throw new Error(desktopT(locale, 'update.blockedRedirect'));
+        }
+        if (!isAllowedDownloadUrl(nextUrl)) throw new Error(desktopT(locale, 'update.blockedRedirect'));
+        currentUrl = nextUrl;
+        continue;
+      }
+      response = res;
+      break;
+    }
+    if (!response) throw new Error(desktopT(locale, 'update.blockedRedirect'));
     if (response.url && !isAllowedDownloadUrl(response.url)) throw new Error(desktopT(locale, 'update.blockedRedirect'));
     if (!response.ok || !response.body) throw new Error(desktopT(locale, 'update.downloadFailedHttp', { status: response.status }));
     const total = asset.size ?? (Number(response.headers.get('content-length')) || null);

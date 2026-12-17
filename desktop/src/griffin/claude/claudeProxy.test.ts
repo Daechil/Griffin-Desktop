@@ -371,16 +371,36 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
   });
 
   // ---- Diagnostics privacy check -------------------------------------------
-  it('redacts any accidental API key strings in diagnostics and handles nativeName', async () => {
-    const fetchMock = vi.fn(async () =>
-      messageResponse(JSON.stringify({ found: true, title: '抜錨', artist: 'ナナホシ管弦楽団' })),
-    );
+  it('redacts any accidental API key strings in diagnostics, sets redirect: manual, and handles nativeName', async () => {
+    const fetchMock = vi.fn(async (_input: string, init?: RequestInit) => {
+      expect(init?.redirect).toBe('manual');
+      return messageResponse(JSON.stringify({ found: true, title: '抜錨', artist: 'ナナホシ管弦楽団' }));
+    });
     const { proxy, diagnostics } = setup(fetchMock);
     const res = await proxy.nativeName({ title: '발묘', artist: '나나호시 관현악단' });
     expect(res).toEqual({ kind: 'found', title: '抜錨', artist: 'ナナホシ管弦楽団' });
 
+    diagnostics.record({
+      at: Date.now(),
+      purpose: 'translate',
+      model: 'claude-haiku-5-5',
+      failure: 'ERROR',
+      httpCode: 500,
+      stopReason: null,
+      elapsedMs: 10,
+      linesAsked: 1,
+      linesGot: null,
+      inputTokens: null,
+      outputTokens: null,
+      searches: null,
+      cacheRead: null,
+      cacheWrite: null,
+      detail: 'upstream echoed sk-ant-api03-SECRET.VALUE+1234',
+    });
+
     const entries = diagnostics.list();
-    expect(entries.length).toBe(1);
+    expect(entries.length).toBe(2);
     expect(JSON.stringify(entries)).not.toContain('sk-ant-');
+    expect(entries[0]?.detail).toContain('[redacted]');
   });
 });

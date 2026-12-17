@@ -217,7 +217,15 @@ export function ClaudeSettingsSection() {
               </div>
             )}
             {status?.persistError && (
-              <p className="type-callout text-red">{status.persistError}</p>
+              <p className="type-callout text-red">
+                {status.persistError.includes('OS secure storage unavailable')
+                  ? t('aiLyrics.persistUnavailable')
+                  : status.persistError.includes('Failed to encrypt')
+                    ? t('aiLyrics.persistEncryptFailed')
+                    : status.persistError.includes('Failed to write')
+                      ? t('aiLyrics.persistWriteFailed')
+                      : status.persistError}
+              </p>
             )}
           </div>
         )}

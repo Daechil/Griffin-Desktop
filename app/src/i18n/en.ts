@@ -550,6 +550,9 @@ export const en = {
   'lossless.reopenBrowser': 'Reopen browser',
   'lossless.completing': 'Completing…',
   'lossless.waiting': 'Waiting…',
+  'lossless.persistUnavailable': 'OS secure storage is unavailable; the previous session was preserved.',
+  'lossless.persistEncryptFailed': 'Failed to encrypt the session; the previous session was preserved.',
+  'lossless.persistWriteFailed': 'Failed to write the lossless settings file to disk.',
 
   // Griffin AI Lyrics, Claude Settings & Song Meaning
   'aiLyrics.sectionTitle': 'AI Lyrics & Translation',
@@ -564,6 +567,9 @@ export const en = {
   'aiLyrics.statusNotSet': 'Not set',
   'aiLyrics.keyPlaceholderReplace': 'Enter new sk-ant-... key to replace',
   'aiLyrics.keyRejectedNote': 'Anthropic rejected this key or its credit balance is empty.',
+  'aiLyrics.persistUnavailable': 'OS secure storage is unavailable; your existing Claude API key was preserved.',
+  'aiLyrics.persistEncryptFailed': 'Failed to encrypt the Claude API key; your existing key was preserved.',
+  'aiLyrics.persistWriteFailed': 'Failed to write the Claude API key store to disk; your existing key was preserved.',
   'aiLyrics.modelTitle': 'Claude Model',
   'aiLyrics.modelAria': 'Claude model',
   'aiLyrics.modelHaiku': 'Claude Haiku 5.5 (Fast & low cost)',
@@ -649,6 +655,9 @@ export const en = {
   'meaning.keyLines': 'Key Lines',
   'meaning.webBackground': 'Web Background',
   'meaning.confidence': '{level} confidence',
+  'meaning.confidenceHigh': 'High',
+  'meaning.confidenceMedium': 'Medium',
+  'meaning.confidenceLow': 'Low',
   'meaning.expressionNotes': 'Expression Notes',
 
   // Settings Index & Navigation

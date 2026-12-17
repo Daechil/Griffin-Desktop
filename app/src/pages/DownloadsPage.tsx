@@ -93,8 +93,10 @@ const SORT_OPTIONS: { value: DownloadsSort; labelKey: I18nKey }[] = [
   { value: 'largest', labelKey: 'downloads.sortLargest' },
 ];
 
-const DOWNLOADS_SOURCE = { title: 'Downloads', type: 'other' as const };
-const DOWNLOADS_CONTEXT: ListContext = { source: DOWNLOADS_SOURCE };
+const getDownloadsSource = () => ({ title: i18nT('nav.downloads'), type: 'other' as const });
+const getDownloadsContext = (): ListContext => ({ source: getDownloadsSource() });
+const isDownloadsSource = (src: { title?: string; type?: string } | null | undefined) =>
+  src?.type === 'other' && (src.title === i18nT('nav.downloads') || src.title === 'Downloads' || src.title === '다운로드');
 const DOWNLOADS_TABLE_COLS =
   'grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,36fr)_minmax(0,22fr)_minmax(0,24fr)_minmax(0,18fr)]';
 const DOWNLOADS_SONG_CELL = 'flex h-full min-w-0 items-center gap-3';
@@ -589,7 +591,9 @@ export default function DownloadsPage() {
   const togglePlay = usePlayer((s) => s.togglePlay);
   const { playNext } = usePlayer.getState();
 
-  const heroCurrent = activeSource?.type === DOWNLOADS_SOURCE.type && activeSource?.title === DOWNLOADS_SOURCE.title && Boolean(nowPlaying);
+  const downloadsSource = getDownloadsSource();
+  const downloadsContext = getDownloadsContext();
+  const heroCurrent = isDownloadsSource(activeSource) && Boolean(nowPlaying);
   const heroPlaying = heroCurrent && playerPlaying;
 
   return (
@@ -617,7 +621,7 @@ export default function DownloadsPage() {
               disabled={filteredTracks.length === 0}
               aria-label={t('downloads.shuffleAria')}
               title={t('common.shuffle')}
-              onClick={() => shuffleList(filteredTracks, DOWNLOADS_CONTEXT)}
+              onClick={() => shuffleList(filteredTracks, downloadsContext)}
             >
               <Shuffle size={18} strokeWidth={2.2} />
             </button>
@@ -625,7 +629,7 @@ export default function DownloadsPage() {
               type="button"
               className={detailButton.pill}
               disabled={filteredTracks.length === 0}
-              onClick={() => playList(filteredTracks, 0, DOWNLOADS_CONTEXT)}
+              onClick={() => playList(filteredTracks, 0, downloadsContext)}
             >
               <PlayIcon size={18} />
               <span>{t('common.play')}</span>
@@ -785,7 +789,7 @@ export default function DownloadsPage() {
                   type="button"
                   onClick={() => {
                     const chosen = filteredEntries.filter((e) => selectedIds.has(e.videoId)).map((e) => e.track);
-                    playNext(chosen, DOWNLOADS_SOURCE);
+                    playNext(chosen, downloadsSource);
                     toast(t('downloads.playingNextCount', { count: chosen.length }));
                     exitSelection();
                   }}
@@ -851,10 +855,10 @@ export default function DownloadsPage() {
         view === 'grid' ? (
           <ul className={`${seeAllGrid} mt-0!`} aria-label={t('downloads.songsGridAria')}>
             {filteredEntries.map((entry, idx) => {
-              const isCurrent = isTrackRowCurrent(nowPlaying, activeSource, entry.track, { source: DOWNLOADS_SOURCE });
+              const isCurrent = isTrackRowCurrent(nowPlaying, activeSource, entry.track, { source: downloadsSource });
               const isPlaying = isCurrent && playerPlaying;
               const checked = selectedIds.has(entry.videoId);
-              const onTogglePlay = () => (isCurrent ? togglePlay() : playList(filteredTracks, idx, DOWNLOADS_CONTEXT));
+              const onTogglePlay = () => (isCurrent ? togglePlay() : playList(filteredTracks, idx, downloadsContext));
               return (
                 <li key={entry.videoId} data-current={isCurrent || undefined} className="group flex min-w-0 flex-col">
                   <div className="group/art relative mb-2 overflow-hidden rounded-artwork-md bg-quinary artwork-stroke">
@@ -904,7 +908,7 @@ export default function DownloadsPage() {
                         </div>
                         <TrackMenu
                           track={entry.track}
-                          source={DOWNLOADS_SOURCE}
+                          source={downloadsSource}
                           className="absolute top-2 right-2 z-3 grid size-7 place-items-center rounded-full bg-thin-material text-white opacity-0 transition-opacity duration-100 ease-in group-hover/art:opacity-100 group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] focus-visible:opacity-100 focus-visible:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg data-open:opacity-100 data-open:[backdrop-filter:saturate(180%)_blur(16px)]"
                         />
                       </>
@@ -947,7 +951,7 @@ export default function DownloadsPage() {
               </div>
             </div>
             {filteredEntries.map((entry, idx) => {
-              const isCurrent = isTrackRowCurrent(nowPlaying, activeSource, entry.track, { source: DOWNLOADS_SOURCE });
+              const isCurrent = isTrackRowCurrent(nowPlaying, activeSource, entry.track, { source: downloadsSource });
               const isPlaying = isCurrent && playerPlaying;
               const checked = selectedIds.has(entry.videoId);
               return (
@@ -959,7 +963,7 @@ export default function DownloadsPage() {
                     if (selecting) toggleSelectId(entry.videoId);
                   }}
                   onDoubleClick={() => {
-                    if (!selecting) (isCurrent ? togglePlay() : playList(filteredTracks, idx, DOWNLOADS_CONTEXT));
+                    if (!selecting) (isCurrent ? togglePlay() : playList(filteredTracks, idx, downloadsContext));
                   }}
                   className={`group/row relative grid h-[56px] items-center rounded-row px-2 transition-colors hover:bg-tracklist-hover data-current:bg-[color-mix(in_srgb,var(--systemPrimary)_12%,transparent)] ${DOWNLOADS_TABLE_COLS} before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:border-t-[0.5px] before:border-t-divider first:before:border-t-transparent`}
                 >
@@ -994,7 +998,7 @@ export default function DownloadsPage() {
                           onClick={(e) => {
                             e.stopPropagation();
                             if (isCurrent) togglePlay();
-                            else playList(filteredTracks, idx, DOWNLOADS_CONTEXT);
+                            else playList(filteredTracks, idx, downloadsContext);
                           }}
                           aria-label={isPlaying ? t('trackList.pauseTrack', { title: entry.track.title }) : t('trackList.playTrack', { title: entry.track.title })}
                           className="absolute inset-0 grid place-items-center rounded-artwork-sm bg-lockup-hover text-white opacity-0 transition-opacity duration-100 group-hover/row:opacity-100 focus-visible:opacity-100"
@@ -1065,7 +1069,7 @@ export default function DownloadsPage() {
                     {!selecting && (
                       <TrackMenu
                         track={entry.track}
-                        source={DOWNLOADS_SOURCE}
+                        source={downloadsSource}
                         className={
                           (entry.track.durationSec ?? 0) > 0
                             ? 'absolute end-1 hidden size-7 place-items-center rounded-full text-primary group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid'
@@ -1089,7 +1093,7 @@ export default function DownloadsPage() {
         >
           {albumGroups.map((group) => {
             const isGroupCurrent = group.tracks.some((tr) =>
-              isTrackRowCurrent(nowPlaying, activeSource, tr, { source: DOWNLOADS_SOURCE }),
+              isTrackRowCurrent(nowPlaying, activeSource, tr, { source: downloadsSource }),
             );
             const isGroupPlaying = isGroupCurrent && playerPlaying;
             const songCountLabel =
@@ -1127,7 +1131,7 @@ export default function DownloadsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => (isGroupCurrent ? togglePlay() : playList(group.tracks, 0, DOWNLOADS_CONTEXT))}
+                  onClick={() => (isGroupCurrent ? togglePlay() : playList(group.tracks, 0, downloadsContext))}
                   className="grid size-8 place-items-center rounded-full bg-quaternary text-primary hover:brightness-125"
                   aria-label={isGroupPlaying ? t('trackList.pauseTrack', { title: group.title }) : t('trackList.playTrack', { title: group.title })}
                   title={isGroupPlaying ? t('common.pause') : t('downloads.playDownloaded')}
@@ -1157,7 +1161,7 @@ export default function DownloadsPage() {
                   <div className="pointer-events-none absolute inset-0 z-2 rounded-[inherit] bg-lockup-hover opacity-0 transition-opacity duration-100 ease-in group-focus-visible/art:opacity-100 group-hover/art:opacity-100">
                     <button
                       type="button"
-                      onClick={() => (isGroupCurrent ? togglePlay() : playList(group.tracks, 0, DOWNLOADS_CONTEXT))}
+                      onClick={() => (isGroupCurrent ? togglePlay() : playList(group.tracks, 0, downloadsContext))}
                       aria-label={isGroupPlaying ? t('trackList.pauseTrack', { title: group.title }) : t('trackList.playTrack', { title: group.title })}
                       className="pointer-events-auto absolute bottom-2.5 left-2.5 grid size-[30px] place-items-center rounded-full bg-thin-material text-white group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg"
                     >
@@ -1201,7 +1205,7 @@ export default function DownloadsPage() {
         >
           {artistGroups.map((group) => {
             const isArtistCurrent = group.tracks.some((tr) =>
-              isTrackRowCurrent(nowPlaying, activeSource, tr, { source: DOWNLOADS_SOURCE }),
+              isTrackRowCurrent(nowPlaying, activeSource, tr, { source: downloadsSource }),
             );
             const isArtistPlaying = isArtistCurrent && playerPlaying;
             const songCountLabel =
@@ -1239,7 +1243,7 @@ export default function DownloadsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => (isArtistCurrent ? togglePlay() : playList(group.tracks, 0, DOWNLOADS_CONTEXT))}
+                  onClick={() => (isArtistCurrent ? togglePlay() : playList(group.tracks, 0, downloadsContext))}
                   className="grid size-8 place-items-center rounded-full bg-quaternary text-primary hover:brightness-125"
                   aria-label={isArtistPlaying ? t('downloads.pauseByArtistAria', { name: group.name }) : t('downloads.playByArtistAria', { name: group.name })}
                   title={isArtistPlaying ? t('common.pause') : t('downloads.playDownloaded')}
@@ -1260,7 +1264,7 @@ export default function DownloadsPage() {
                   <div className="pointer-events-none absolute inset-0 z-2 grid place-items-center rounded-full bg-lockup-hover opacity-0 transition-opacity duration-100 ease-in group-focus-visible/art:opacity-100 group-hover/art:opacity-100">
                     <button
                       type="button"
-                      onClick={() => (isArtistCurrent ? togglePlay() : playList(group.tracks, 0, DOWNLOADS_CONTEXT))}
+                      onClick={() => (isArtistCurrent ? togglePlay() : playList(group.tracks, 0, downloadsContext))}
                       aria-label={isArtistPlaying ? t('downloads.pauseByArtistAria', { name: group.name }) : t('downloads.playByArtistAria', { name: group.name })}
                       className="pointer-events-auto grid size-10 place-items-center rounded-full bg-thin-material text-white group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg"
                     >

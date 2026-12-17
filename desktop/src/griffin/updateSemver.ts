@@ -132,12 +132,29 @@ export function isAllowedDownloadUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
-  if (url.protocol !== 'https:' || url.username || url.password) return false;
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
   const host = url.hostname.toLowerCase();
   if (host === 'github.com') {
-    const path = url.pathname;
-    if (path.split('/').includes('..')) return false;
-    return path.toLowerCase().startsWith(`/${GRIFFIN_UPDATE_REPO.toLowerCase()}/releases/`);
+    const rawPath = url.pathname;
+    if (rawPath.includes('\\')) return false;
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      return false;
+    }
+    if (decodedPath.includes('\\') || decodedPath.includes('\0')) return false;
+    const rawSegments = rawPath.split('/');
+    for (const seg of rawSegments) {
+      let decodedSeg: string;
+      try {
+        decodedSeg = decodeURIComponent(seg);
+      } catch {
+        return false;
+      }
+      if (decodedSeg === '..' || decodedSeg.includes('/') || decodedSeg.includes('\\')) return false;
+    }
+    return decodedPath.toLowerCase().startsWith(`/${GRIFFIN_UPDATE_REPO.toLowerCase()}/releases/`);
   }
   return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
 }

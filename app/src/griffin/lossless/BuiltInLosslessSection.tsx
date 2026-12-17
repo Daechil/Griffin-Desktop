@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Toggle } from '@/pages/IntegrationSettings';
 import { settingsUi } from '@/pages/settingsStyles';
-import { useT } from '@/i18n';
+import { useLocale, useT } from '@/i18n';
 import { ensureLosslessLoaded, useGriffinLossless } from './losslessStore';
 import type { LosslessProviderId, LosslessProviderSnapshot } from './types';
 
 /** Formats session expiry time: short time when today, short date + time otherwise. */
-function formatSessionEnd(ms: number): string {
+function formatSessionEnd(ms: number, locale: string): string {
   const date = new Date(ms);
   const now = new Date();
   const sameDay =
@@ -14,8 +14,8 @@ function formatSessionEnd(ms: number): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   return sameDay
-    ? date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    ? date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleString(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 /**
@@ -23,6 +23,7 @@ function formatSessionEnd(ms: number): string {
  */
 export function BuiltInLosslessSection() {
   const t = useT();
+  const locale = useLocale((s) => s.locale);
   const loaded = useGriffinLossless((s) => s.loaded);
   const snapshot = useGriffinLossless((s) => s.snapshot);
   const setEnabled = useGriffinLossless((s) => s.setEnabled);
@@ -42,7 +43,7 @@ export function BuiltInLosslessSection() {
   const statusLine = (provider: LosslessProviderSnapshot, autoVerify: boolean): { text: string; tone: string; dot: string } => {
     if (provider.verified) {
       const until = provider.expiresAtMs
-        ? t('lossless.verifiedUntil', { time: formatSessionEnd(provider.expiresAtMs) })
+        ? t('lossless.verifiedUntil', { time: formatSessionEnd(provider.expiresAtMs, locale) })
         : t('lossless.verified');
       return { text: until, tone: 'text-secondary', dot: 'bg-green' };
     }
@@ -142,7 +143,15 @@ export function BuiltInLosslessSection() {
 
       {snapshot.lastPersistError && (
         <p className={`${settingsUi.footer} text-red`}>
-          {t('lossless.secureStorageWarning', { error: snapshot.lastPersistError })}
+          {t('lossless.secureStorageWarning', {
+            error: snapshot.lastPersistError.includes('OS secure storage unavailable')
+              ? t('lossless.persistUnavailable')
+              : snapshot.lastPersistError.includes('Failed to encrypt')
+                ? t('lossless.persistEncryptFailed')
+                : snapshot.lastPersistError.includes('Failed to write')
+                  ? t('lossless.persistWriteFailed')
+                  : snapshot.lastPersistError,
+          })}
         </p>
       )}
 

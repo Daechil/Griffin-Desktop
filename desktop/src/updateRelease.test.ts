@@ -82,6 +82,10 @@ describe('updateRelease', () => {
     );
     // Does not pick MSI or portable zip for NSIS updates.
     expect(pickAsset([asset('Griffin-2.2.0-windows-x64.msi'), asset('Griffin-3.0.0-windows-x64-portable.zip')], 'nsis', 'x64')).toBeNull();
+    // Rejects path traversal or directory separators in release asset filenames.
+    expect(pickAsset([asset('../Griffin-3.0.0-windows-x64-setup.exe')], 'nsis', 'x64')).toBeNull();
+    expect(pickAsset([asset('sub/Griffin-3.0.0-windows-x64-setup.exe')], 'nsis', 'x64')).toBeNull();
+    expect(pickAsset([asset('sub\\Griffin-3.0.0-windows-x64-setup.exe')], 'nsis', 'x64')).toBeNull();
   });
 
   it('lets Apple silicon fall back to the Intel build, but not the other way', () => {

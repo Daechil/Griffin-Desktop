@@ -1293,6 +1293,7 @@ export class ClaudeProxy {
           'Content-Type': 'application/json; charset=utf-8',
         },
         body,
+        redirect: 'manual',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       bodyText = await response.text();

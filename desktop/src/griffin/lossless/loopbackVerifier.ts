@@ -71,6 +71,26 @@ export interface LoopbackVerificationOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
+/**
+ * Allows only HTTPS URLs on trusted verification hosts (`api.zarz.moe` and Cloudflare Turnstile),
+ * with no userinfo or non-default port.
+ */
+export function isAllowedVerifyUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return false;
+  const host = parsed.hostname.toLowerCase();
+  return (
+    host === 'api.zarz.moe' ||
+    host === 'challenges.cloudflare.com' ||
+    host.endsWith('.challenges.cloudflare.com')
+  );
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -383,6 +403,9 @@ export async function runLoopbackVerification(
     // Broker granted a session outright — no browser needed!
     if (!challengeUrl) {
       return { silent: true };
+    }
+    if (!isAllowedVerifyUrl(challengeUrl)) {
+      throw new Error('Blocked verification URL');
     }
 
     onRelayReady?.(relayUrl);

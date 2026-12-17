@@ -1,9 +1,11 @@
 import { app, BrowserWindow, clipboard, ipcMain, net, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
+import { sanitizeUserAgent } from '@bitchord/shared/griffin/addonUserAgent';
 import { desktopT } from '../../i18n';
 import { settingsNow } from '../../tray';
 import {
+  isAllowedVerifyUrl,
   runLoopbackVerification,
   type InAppWindowHandle,
   type InAppWindowOptions,
@@ -70,23 +72,41 @@ function openIsolatedVerifyWindow(
   });
 
   let settled = false;
-  const checkNavigation = (event: Electron.Event, url: string) => {
-    const grant = extractGrantFromNavigation(url, opts.callbackUrl);
-    if (!grant) return;
-    event.preventDefault();
+  const deliverGrant = (grant: string) => {
     if (settled) return;
     settled = true;
     opts.onGrant(grant);
     if (!win.isDestroyed()) win.close();
   };
 
+  const checkNavigation = (event: Electron.Event, url: string) => {
+    const grant = extractGrantFromNavigation(url, opts.callbackUrl);
+    if (grant) {
+      event.preventDefault();
+      deliverGrant(grant);
+      return;
+    }
+    if (!isAllowedVerifyUrl(url)) {
+      event.preventDefault();
+    }
+  };
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    const grant = extractGrantFromNavigation(url, opts.callbackUrl);
+    if (grant) deliverGrant(grant);
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', checkNavigation);
   win.webContents.on('will-redirect', checkNavigation);
   win.on('closed', () => {
     if (!settled) opts.onClosed();
   });
 
-  void win.loadURL(opts.challengeUrl);
+  if (isAllowedVerifyUrl(opts.challengeUrl)) {
+    void win.loadURL(opts.challengeUrl);
+  } else {
+    win.close();
+  }
 
   return {
     close() {
@@ -105,7 +125,7 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
   });
 
   const electronFetch = (input: string, init: RequestInit) => net.fetch(input, init);
-  const userAgent = () => process.env.GRIFFIN_LOSSLESS_UA?.trim() || ZARZ_DEFAULT_USER_AGENT;
+  const userAgent = () => sanitizeUserAgent(process.env.GRIFFIN_LOSSLESS_UA) ?? ZARZ_DEFAULT_USER_AGENT;
 
   const tidalSession = new ZarzSession({
     appVersion: TIDAL_APP_VERSION,

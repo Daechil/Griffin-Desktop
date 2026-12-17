@@ -55,7 +55,7 @@ export interface ClaudeDiagnosticsEntry {
 
 const MAX_ENTRIES = 50;
 const MAX_DETAIL_CHARS = 300;
-const SECRET_PATTERN = /sk-ant-[A-Za-z0-9_-]+/g;
+const SECRET_PATTERN = /sk-ant-[^\s"'`,;:)}]+/gi;
 
 function sanitizeDetail(detail: string | null | undefined): string | null {
   if (!detail) return null;
@@ -102,10 +102,12 @@ export class ClaudeDiagnosticsLog {
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown;
       if (Array.isArray(parsed)) {
-        const disk = parsed.filter(
-          (item): item is ClaudeDiagnosticsEntry =>
-            Boolean(item && typeof item === 'object' && typeof (item as ClaudeDiagnosticsEntry).at === 'number'),
-        );
+        const disk = parsed
+          .filter(
+            (item): item is ClaudeDiagnosticsEntry =>
+              Boolean(item && typeof item === 'object' && typeof (item as ClaudeDiagnosticsEntry).at === 'number'),
+          )
+          .map((item) => ({ ...item, detail: sanitizeDetail(item.detail) }));
         this.entries = [...this.entries, ...disk].slice(0, MAX_ENTRIES);
       }
     } catch {

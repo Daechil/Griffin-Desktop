@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createLoopbackServer,
+  isAllowedVerifyUrl,
   runLoopbackVerification,
   type LosslessVerifyStage,
 } from './loopbackVerifier';
@@ -171,6 +172,33 @@ describe('loopbackVerifier', () => {
       await new Promise<void>((r) => second?.server.close(() => r()) ?? r());
       await new Promise<void>((r) => first.server.close(() => r()));
     }
+  });
+
+  it('strictly restricts verification URLs to HTTPS api.zarz.moe and Cloudflare Turnstile hosts', async () => {
+    expect(isAllowedVerifyUrl('https://api.zarz.moe/v2/challenge?id=abc')).toBe(true);
+    expect(isAllowedVerifyUrl('https://challenges.cloudflare.com/turnstile/v0/api.js')).toBe(true);
+    expect(isAllowedVerifyUrl('https://sub.challenges.cloudflare.com/check')).toBe(true);
+    expect(isAllowedVerifyUrl('http://api.zarz.moe/v2/challenge?id=abc')).toBe(false);
+    expect(isAllowedVerifyUrl('javascript:alert(1)')).toBe(false);
+    expect(isAllowedVerifyUrl('file:///C:/Windows/win.ini')).toBe(false);
+    expect(isAllowedVerifyUrl('https://api.zarz.moe.evil.com/challenge')).toBe(false);
+    expect(isAllowedVerifyUrl('https://api.zarz.moe@evil.com/challenge')).toBe(false);
+    expect(isAllowedVerifyUrl('https://api.zarz.moe:8443/v2/challenge')).toBe(false);
+
+    const openBrowser = vi.fn(async () => {});
+    const openInAppWindow = vi.fn(() => ({ close() {} }));
+    await expect(
+      runLoopbackVerification({
+        label: 'Tidal',
+        preferredPort: 0,
+        fetchChallenge: async () => 'javascript:alert(1)',
+        completeGrant: async () => {},
+        openBrowser,
+        openInAppWindow,
+      }),
+    ).rejects.toThrow('Blocked verification URL');
+    expect(openBrowser).not.toHaveBeenCalled();
+    expect(openInAppWindow).not.toHaveBeenCalled();
   });
 });
 

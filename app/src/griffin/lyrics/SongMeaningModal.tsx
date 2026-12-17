@@ -214,8 +214,17 @@ export function SongMeaningModal({
                       {t('meaning.webBackground')}
                     </h3>
                     {background?.confidence && (
-                      <span className="rounded-pill bg-quaternary px-2 py-0.5 text-[11px] font-medium text-secondary capitalize">
-                        {t('meaning.confidence', { level: background.confidence })}
+                      <span className="rounded-pill bg-quaternary px-2 py-0.5 text-[11px] font-medium text-secondary">
+                        {t('meaning.confidence', {
+                          level:
+                            background.confidence.toLowerCase() === 'high'
+                              ? t('meaning.confidenceHigh')
+                              : background.confidence.toLowerCase() === 'medium'
+                                ? t('meaning.confidenceMedium')
+                                : background.confidence.toLowerCase() === 'low'
+                                  ? t('meaning.confidenceLow')
+                                  : background.confidence,
+                        })}
                       </span>
                     )}
                   </div>

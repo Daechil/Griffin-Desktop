@@ -87,6 +87,16 @@ export function pickAsset(assets: unknown, kind: InstallKind, arch: string): Upd
     if (!raw || typeof raw !== 'object') return [];
     const asset = raw as Record<string, unknown>;
     if (typeof asset.name !== 'string' || typeof asset.browser_download_url !== 'string') return [];
+    if (
+      !asset.name ||
+      asset.name !== asset.name.trim() ||
+      asset.name.includes('/') ||
+      asset.name.includes('\\') ||
+      asset.name.includes('\0') ||
+      asset.name.includes('..')
+    ) {
+      return [];
+    }
     if (asset.state !== undefined && asset.state !== 'uploaded') return [];
     const digest = typeof asset.digest === 'string' ? asset.digest.replace(/^sha256:/, '') : null;
     return [
