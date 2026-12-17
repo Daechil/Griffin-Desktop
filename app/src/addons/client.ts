@@ -1,7 +1,17 @@
 import { BridgeCallError } from '@bitchord/shared/bridge';
 import { getBridge } from '@/extension/bridge';
 import { trackLog } from '@/playback/trackLog';
-import { parseManifest, parseSearch, parseStream, isPlayable, QUALITY_KEY, type AddonManifest, type AddonStream, type AddonTrack } from './models';
+import {
+  parseManifest,
+  parseSearch,
+  parseStream,
+  isPlayable,
+  QUALITY_KEY,
+  sanitizeUserAgent,
+  type AddonManifest,
+  type AddonStream,
+  type AddonTrack,
+} from './models';
 
 /**
  * One addon server, and every question this app asks it (AddonClient.kt).
@@ -131,12 +141,17 @@ export class AddonClient {
   /** Learned from the manifest or a `401 WWW-Authenticate: BitChord`; until then nothing is sent. */
   private authRequired = false;
 
+  /** GRIFFIN: optional per-addon custom User-Agent (sanitized). */
+  readonly userAgent: string | undefined;
+
   /** [pickedQuality]: the `quality` value chosen for this addon, or null for its first option. */
   constructor(
     rawBaseUrl: string,
     private readonly pickedQuality: string | null = null,
+    userAgent?: string | null,
   ) {
     this.baseUrl = normalizeBase(rawBaseUrl);
+    this.userAgent = sanitizeUserAgent(userAgent);
   }
 
   /** What the addon says it is, or a failure saying why it can't be used. */
@@ -221,7 +236,16 @@ export class AddonClient {
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       let response;
       try {
-        response = await bridge.call('addon.fetch', { url, auth: this.authRequired }, { timeoutMs: CALL_TIMEOUT_MS });
+        // GRIFFIN: pass optional sanitized per-addon custom User-Agent to main process
+        response = await bridge.call(
+          'addon.fetch',
+          {
+            url,
+            auth: this.authRequired,
+            ...(this.userAgent ? { userAgent: this.userAgent, headers: { 'User-Agent': this.userAgent } } : {}),
+          },
+          { timeoutMs: CALL_TIMEOUT_MS },
+        );
       } catch (error) {
         if (error instanceof BridgeCallError) {
           if (error.code === 'unauthenticated' || error.code === 'forbidden') throw new AddonRejected(error.message);

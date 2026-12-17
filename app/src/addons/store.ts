@@ -3,7 +3,15 @@ import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
 import { trackLog } from '@/playback/trackLog';
 import { AddonClient, AddonNotFound, AddonRejected, AddonUnavailable, endpoint, manifestUrl, normalizeBase, redact } from './client';
-import { displayNameOf, isPlayable, parseManifest, qualityOptions, type AddonManifest, type AddonQualityOption } from './models';
+import {
+  displayNameOf,
+  isPlayable,
+  parseManifest,
+  qualityOptions,
+  sanitizeUserAgent,
+  type AddonManifest,
+  type AddonQualityOption,
+} from './models';
 
 /**
  * The user's addons (SourceRegistry.kt, addons only: the desktop app's other
@@ -24,6 +32,8 @@ export interface AddonConfig {
   bitchordAuth: boolean | null;
   /** The manifest's `allowDownloads` as it last said; null or absent until read, which counts as allowed. */
   downloadsAllowed?: boolean | null;
+  // GRIFFIN: optional per-addon custom User-Agent override
+  userAgent?: string;
 }
 
 export type AddonHealth =
@@ -97,14 +107,15 @@ export const lengthSlackSec = () => useAddons.getState().lengthSlackSec;
 
 // ── Clients: one per source, kept while its address and pick are unchanged ──────
 
-const clients = new Map<string, { client: AddonClient; baseUrl: string; picked: string | null }>();
+const clients = new Map<string, { client: AddonClient; baseUrl: string; picked: string | null; userAgent: string | undefined }>();
 
 export function clientFor(source: AddonConfig): AddonClient {
   const held = clients.get(source.id);
-  if (held && held.baseUrl === source.baseUrl && held.picked === source.pickedQuality) return held.client;
+  const ua = sanitizeUserAgent(source.userAgent);
+  if (held && held.baseUrl === source.baseUrl && held.picked === source.pickedQuality && held.userAgent === ua) return held.client;
   held?.client.clear();
-  const client = new AddonClient(source.baseUrl, source.pickedQuality);
-  clients.set(source.id, { client, baseUrl: source.baseUrl, picked: source.pickedQuality });
+  const client = new AddonClient(source.baseUrl, source.pickedQuality, ua);
+  clients.set(source.id, { client, baseUrl: source.baseUrl, picked: source.pickedQuality, userAgent: ua });
   return client;
 }
 
@@ -160,6 +171,8 @@ export function ensureAddonsLoaded(): Promise<void> {
                 pickedQuality: s.pickedQuality ?? null,
                 bitchordAuth: s.bitchordAuth ?? null,
                 downloadsAllowed: s.downloadsAllowed ?? null,
+                // GRIFFIN: restore optional per-addon custom User-Agent
+                ...(sanitizeUserAgent(s.userAgent) ? { userAgent: sanitizeUserAgent(s.userAgent) } : {}),
               },
             ]
           : [];
@@ -204,6 +217,19 @@ export const addonsEditor = {
   setPickedQuality(id: string, picked: string | null) {
     publish(useAddons.getState().sources.map((s) => (s.id === id ? { ...s, pickedQuality: picked } : s)));
   },
+  // GRIFFIN: update optional per-addon custom User-Agent (trimmed & sanitized; omitted when empty)
+  setUserAgent(id: string, rawUserAgent: string | null | undefined) {
+    const userAgent = sanitizeUserAgent(rawUserAgent);
+    publish(
+      useAddons.getState().sources.map((s) => {
+        if (s.id !== id) return s;
+        const next = { ...s };
+        if (userAgent) next.userAgent = userAgent;
+        else delete next.userAgent;
+        return next;
+      }),
+    );
+  },
   /** Moves [id] one place up (-1) or down (+1): the order they're asked in. */
   move(id: string, by: -1 | 1) {
     const list = [...useAddons.getState().sources];
@@ -240,7 +266,7 @@ export function recordPolicy(id: string, manifest: AddonManifest | null): void {
  * The manifest first, then the pasted document itself, then a bare `/search`:
  * an addon that never published a manifest still works.
  */
-export async function identifyAddon(raw: string, existing?: AddonConfig): Promise<AddonConfig> {
+export async function identifyAddon(raw: string, existing?: AddonConfig, rawUserAgent?: string | null): Promise<AddonConfig> {
   let parsed: URL;
   try {
     parsed = new URL(raw.trim());
@@ -249,7 +275,9 @@ export async function identifyAddon(raw: string, existing?: AddonConfig): Promis
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new AddonRejected('Addons are reached over HTTP(S)');
   const base = normalizeBase(raw);
-  const probe = new AddonClient(base);
+  // GRIFFIN: use optional custom User-Agent during addon identification too
+  const userAgent = sanitizeUserAgent(rawUserAgent ?? existing?.userAgent);
+  const probe = new AddonClient(base, null, userAgent);
   const fromManifest = (manifest: AddonManifest): AddonConfig => {
     const options = qualityOptions(manifest);
     return {
@@ -262,6 +290,7 @@ export async function identifyAddon(raw: string, existing?: AddonConfig): Promis
       pickedQuality: options.some((o) => o.value === existing?.pickedQuality) ? existing!.pickedQuality : null,
       bitchordAuth: manifest.requiresBitChordAuth,
       downloadsAllowed: manifest.downloadsAllowed,
+      ...(userAgent ? { userAgent } : {}),
     };
   };
 

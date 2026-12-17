@@ -161,6 +161,8 @@ export interface DiscordNowPlaying {
 /** An addon request (desktop only). `auth` sends BitChord's token and proof (addon auth). */
 export interface AddonFetchParams extends HttpRequest {
   auth?: boolean;
+  // GRIFFIN: optional per-addon custom User-Agent override
+  userAgent?: string;
 }
 
 /** The addon's answer; `authed` is whether it went with credentials (it may have asked for them with a 401). */

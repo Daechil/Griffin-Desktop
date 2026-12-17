@@ -1,0 +1,807 @@
+{
+  "schemaVersion": 1,
+  "referenceCommit": "969924f3",
+  "matches": [
+    {
+      "id": "accents-turkish-target",
+      "name": "Turkish accented target matches unaccented upload",
+      "target": { "title": "Şımarık", "artist": "Tarkan" },
+      "candidate": { "title": "Simarik", "artist": "Tarkan", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "accents-turkish-candidate",
+      "name": "Unaccented target matches Turkish accented upload",
+      "target": { "title": "Simarik", "artist": "Tarkan" },
+      "candidate": { "title": "Şımarık", "artist": "Tarkan", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "accents-artist",
+      "name": "Accented artist matches unaccented spelling",
+      "target": { "title": "Nilüfer", "artist": "Müslüm Gürses" },
+      "candidate": { "title": "Nilüfer", "artist": "Muslum Gurses", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "accents-different-title",
+      "name": "Different Turkish title does not match",
+      "target": { "title": "Şımarık", "artist": "Tarkan" },
+      "candidate": { "title": "Kuzu Kuzu", "artist": "Tarkan", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "backing-inst-dot",
+      "name": "Inst. backing track is not vocal",
+      "target": { "title": "밤편지", "artist": "IU" },
+      "candidate": { "title": "밤편지 (Inst.)", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "backing-kr-inst",
+      "name": "인스트 backing track is not vocal",
+      "target": { "title": "밤편지", "artist": "IU" },
+      "candidate": { "title": "밤편지 (인스트)", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "backing-kr-banju",
+      "name": "반주 backing track is not vocal",
+      "target": { "title": "밤편지", "artist": "IU" },
+      "candidate": { "title": "밤편지 (반주)", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "backing-kr-acoustic",
+      "name": "어쿠스틱 take is not vocal",
+      "target": { "title": "밤편지", "artist": "IU" },
+      "candidate": { "title": "밤편지 (어쿠스틱)", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "backing-bare-trailing-inst",
+      "name": "Bare trailing Inst is not vocal",
+      "target": { "title": "Song", "artist": "IU" },
+      "candidate": { "title": "Song Inst", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "backing-alias-inst-instrumental",
+      "name": "Inst. matches Instrumental across spellings",
+      "target": { "title": "밤편지 (Inst.)", "artist": "IU" },
+      "candidate": { "title": "밤편지 (Instrumental)", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "backing-alias-live-kr",
+      "name": "라이브 matches Live across spellings",
+      "target": { "title": "Song (라이브)", "artist": "IU" },
+      "candidate": { "title": "Song (Live)", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "whole-bracket-nice-dream-exact",
+      "name": "Whole-parenthetical (Nice Dream) matches itself",
+      "target": { "title": "(Nice Dream)", "artist": "Radiohead" },
+      "candidate": { "title": "(Nice Dream)", "artist": "Radiohead", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "whole-bracket-nice-dream-bare",
+      "name": "Whole-parenthetical (Nice Dream) matches bare Nice Dream",
+      "target": { "title": "(Nice Dream)", "artist": "Radiohead" },
+      "candidate": { "title": "Nice Dream", "artist": "Radiohead", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "whole-bracket-sic",
+      "name": "Whole-parenthetical (sic) matches itself",
+      "target": { "title": "(sic)", "artist": "Slipknot" },
+      "candidate": { "title": "(sic)", "artist": "Slipknot", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "whole-bracket-nice-dream-acoustic-rejected",
+      "name": "Whole-parenthetical (Nice Dream) rejects (Acoustic) take",
+      "target": { "title": "(Nice Dream)", "artist": "Radiohead" },
+      "candidate": { "title": "(Nice Dream) (Acoustic)", "artist": "Radiohead", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "pt-br-featuring",
+      "name": "Portuguese featuring (part. Clara Lima) strips guest credit cleanly",
+      "target": { "title": "O Mundo É Mal (part. Clara Lima)", "artist": "Djonga" },
+      "candidate": { "title": "O Mundo É Mal", "artist": "Djonga, Clara Lima", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "pt-br-part-of-me-kept",
+      "name": "English Part of Me is not stripped by PT-BR featuring rule",
+      "target": { "title": "Part of Me", "artist": "Katy Perry" },
+      "candidate": { "title": "Part of Me", "artist": "Katy Perry", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "pt-br-part-2-kept",
+      "name": "Numbered Part. 2 is not stripped by PT-BR featuring rule",
+      "target": { "title": "Song Part. 2", "artist": "Artist" },
+      "candidate": { "title": "Song", "artist": "Artist", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "bol4-some-vs-someday",
+      "name": "Banned substring match: BOL4 Some rejects Someday",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Someday (feat. Ha Hyun Sang)", "artist": "BOL4", "durationSec": 182, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "bol4-mr-factory-rejected",
+      "name": "BOL4 썸 탈꺼야 rejects MR 팩토리 backing track",
+      "target": { "title": "썸 탈꺼야", "artist": "볼빨간사춘기 (BOL4)", "durationSec": 181 },
+      "candidate": { "title": "썸 탈꺼야 (MR)", "artist": "MR 팩토리", "durationSec": 182, "album": "MR 반주 공장 vol.16" },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-mr-rejected",
+      "name": "BOL4 Some rejects (MR) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (MR)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-banju-rejected",
+      "name": "BOL4 Some rejects (반주) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (반주)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-kr-musicbox-rejected",
+      "name": "BOL4 Some rejects (오르골) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (오르골)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-jp-musicbox-rejected",
+      "name": "BOL4 Some rejects (オルゴール) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (オルゴール)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-kr-piano-rejected",
+      "name": "BOL4 Some rejects (피아노) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (피아노)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-kr-karaoke-rejected",
+      "name": "BOL4 Some rejects (노래방) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (노래방)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-off-vocal-rejected",
+      "name": "BOL4 Some rejects (Off Vocal) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (Off Vocal)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-self-cover-rejected",
+      "name": "BOL4 Some rejects (Self Cover) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (Self Cover)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "take-english-ver-rejected",
+      "name": "BOL4 Some rejects (English Ver.) take",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some (English Ver.)", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-mr-factory-rejected-unless-requested",
+      "name": "Plain request rejects MR 반주 공장 album",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some", "artist": "BOL4", "durationSec": null, "album": "MR 반주 공장 vol.16" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-mr-factory-allowed-when-requested",
+      "name": "Matching MR 반주 공장 album is accepted when requested",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181, "album": "MR 반주 공장 vol.16" },
+      "candidate": { "title": "Some", "artist": "BOL4", "durationSec": null, "album": "MR 반주 공장 vol.16" },
+      "expectedMatch": true
+    },
+    {
+      "id": "album-cover-collection-rejected",
+      "name": "Plain request rejects Cover Collection album",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some", "artist": "BOL4", "durationSec": null, "album": "Aoryn Cover Collection" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-karaoke-rejected",
+      "name": "Plain request rejects KARAOKE album",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some", "artist": "BOL4", "durationSec": null, "album": "ZZang KARAOKE 2024" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-music-box-hits-rejected",
+      "name": "Plain request rejects Music Box Hits album",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some", "artist": "BOL4", "durationSec": null, "album": "Music Box Hits" },
+      "expectedMatch": false
+    },
+    {
+      "id": "piano-man-exception",
+      "name": "Piano Man title and album exception passes",
+      "target": { "title": "Piano Man", "artist": "Billy Joel" },
+      "candidate": { "title": "Piano Man", "artist": "Billy Joel", "durationSec": null, "album": "Piano Man" },
+      "expectedMatch": true
+    },
+    {
+      "id": "captain-jack-piano-man-album-null",
+      "name": "Captain Jack from Piano Man album matches null album",
+      "target": { "title": "Captain Jack", "artist": "Billy Joel", "album": "Piano Man" },
+      "candidate": { "title": "Captain Jack", "artist": "Billy Joel", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "captain-jack-piano-take-rejected",
+      "name": "Captain Jack from Piano Man album rejects explicit (Piano) take",
+      "target": { "title": "Captain Jack", "artist": "Billy Joel", "album": "Piano Man" },
+      "candidate": { "title": "Captain Jack (Piano)", "artist": "Billy Joel", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "required-album-take-inst-rejects-vocal",
+      "name": "Request from Inst album rejects vocal track",
+      "target": { "title": "Captain Jack", "artist": "Billy Joel", "album": "Inst" },
+      "candidate": { "title": "Captain Jack", "artist": "Billy Joel", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "required-album-take-inst-accepts-inst",
+      "name": "Request from Inst album accepts Inst album track",
+      "target": { "title": "Captain Jack", "artist": "Billy Joel", "album": "Inst" },
+      "candidate": { "title": "Captain Jack", "artist": "Billy Joel", "durationSec": null, "album": "Inst" },
+      "expectedMatch": true
+    },
+    {
+      "id": "eve-dramaturgy-rejects-vocaloid-album",
+      "name": "Eve Dramaturgy rejects Eve Vocaloid 01 Hatsune Miku row",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve, Hatsune Miku", "durationSec": 239, "album": "Eve Vocaloid 01" },
+      "expectedMatch": false
+    },
+    {
+      "id": "eve-dramaturgy-rejects-cjk-miku",
+      "name": "Eve Dramaturgy rejects 初音ミク bracket row",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy（初音ミク）", "artist": "Eve", "durationSec": 238, "album": "Bunka" },
+      "expectedMatch": false
+    },
+    {
+      "id": "eve-dramaturgy-rejects-feat-miku",
+      "name": "Eve Dramaturgy rejects Eve feat. Miku row",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve feat. Miku", "durationSec": 238, "album": "Bunka" },
+      "expectedMatch": false
+    },
+    {
+      "id": "eve-dramaturgy-rejects-music-box-jp",
+      "name": "Eve ドラマツルギー rejects JP オルゴール arrangement",
+      "target": { "title": "ドラマツルギー", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "ドラマツルギー（オルゴール）", "artist": "Eve", "durationSec": 216, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "ambiguous-name-flower-allowed",
+      "name": "Ambiguous album name Flower does not trigger voice synth filter",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Flower" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ambiguous-name-miku-album-allowed",
+      "name": "Ambiguous standalone album name Miku does not trigger voice synth filter",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Miku" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ambiguous-cjk-kafu-allowed",
+      "name": "Ambiguous CJK name 可不 without engine does not trigger voice synth filter",
+      "target": { "title": "Song", "artist": "A" },
+      "candidate": { "title": "Song", "artist": "A", "durationSec": null, "album": "可不" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ambiguous-cjk-cevio-kafu-rejected",
+      "name": "CeVIO 可不 triggers voice synth filter",
+      "target": { "title": "Song", "artist": "A" },
+      "candidate": { "title": "Song", "artist": "A", "durationSec": null, "album": "CeVIO 可不" },
+      "expectedMatch": false
+    },
+    {
+      "id": "ambiguous-cjk-synthv-rejected",
+      "name": "SynthV album triggers voice synth filter on Chinese original",
+      "target": { "title": "可不可以", "artist": "张紫豪" },
+      "candidate": { "title": "可不可以", "artist": "张紫豪", "durationSec": null, "album": "SynthV" },
+      "expectedMatch": false
+    },
+    {
+      "id": "non-original-artist-karaoke-rejected",
+      "name": "Non-original artist Eve, Karaoke is rejected",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve, Karaoke", "durationSec": 238, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "non-original-artist-mr-factory-rejected",
+      "name": "Non-original artist Eve, MR 팩토리 is rejected",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve, MR 팩토리", "durationSec": 238, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "non-original-artist-piano-rejected",
+      "name": "Non-original artist Eve, Piano is rejected",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve, Piano", "durationSec": 238, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "non-original-artist-mobile-melody-rejected",
+      "name": "Non-original artist Eve, Mobile Melody is rejected",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238 },
+      "candidate": { "title": "Dramaturgy", "artist": "Eve, Mobile Melody", "durationSec": 238, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "mr-honorific-kanye-mr-hudson",
+      "name": "Mr Hudson honorific is not treated as MR backing track",
+      "target": { "title": "Paranoid", "artist": "Kanye West, Mr Hudson" },
+      "candidate": { "title": "Paranoid (feat. Mr Hudson)", "artist": "Kanye West", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "mr-mr-album-safe",
+      "name": "Mr. Morale album does not trigger MR backing track",
+      "target": { "title": "N95", "artist": "Kendrick Lamar" },
+      "candidate": { "title": "N95", "artist": "Kendrick Lamar", "durationSec": null, "album": "Mr. Morale & The Big Steppers" },
+      "expectedMatch": true
+    },
+    {
+      "id": "mr-dash-take-matches-inst",
+      "name": "썸 탈꺼야 - MR matches 썸 탈꺼야 (Inst.)",
+      "target": { "title": "썸 탈꺼야 (Inst.)", "artist": "BOL4" },
+      "candidate": { "title": "썸 탈꺼야 - MR", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "mr-dash-take-rejects-vocal",
+      "name": "썸 탈꺼야 - MR rejects vocal request",
+      "target": { "title": "썸 탈꺼야", "artist": "BOL4" },
+      "candidate": { "title": "썸 탈꺼야 - MR", "artist": "BOL4", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "spaced-recorded-in-st-albans",
+      "name": "Recorded In St. Albans does not trigger Inst. marker",
+      "target": { "title": "Song", "artist": "A" },
+      "candidate": { "title": "Song (Recorded In St. Albans)", "artist": "A", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "dashed-lofi-rejected",
+      "name": "Lo–Fi en-dash take rejected against plain track",
+      "target": { "title": "Song", "artist": "A" },
+      "candidate": { "title": "Song (Lo–Fi)", "artist": "A", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "hyphenated-rework-matches-unhyphenated",
+      "name": "Re-work matches Rework",
+      "target": { "title": "Song (Rework)", "artist": "A" },
+      "candidate": { "title": "Song (Re-work)", "artist": "A", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "waiver-single-word-blocked",
+      "name": "Single-word title ROBOT never waives artist credit",
+      "target": { "title": "ROBOT", "artist": "Lee Young Ji", "durationSec": 210 },
+      "candidate": { "title": "Robot", "artist": "Space 92", "durationSec": 210, "album": "ROBOT" },
+      "expectedMatch": false
+    },
+    {
+      "id": "waiver-cross-script-blocked",
+      "name": "Cross-script multi-word title never waives artist credit",
+      "target": { "title": "Stay With Me", "artist": "이영지", "durationSec": 172 },
+      "candidate": { "title": "Stay With Me", "artist": "Sam Smith", "durationSec": 172, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "waiver-latin-same-album-1s-allowed",
+      "name": "Multi-word Latin film credit waives artist on exact album within 1s",
+      "target": { "title": "Jhak Maar Ke", "artist": "Pritam", "durationSec": 233, "album": "Desi Boyz" },
+      "candidate": { "title": "Jhak Maar Ke", "artist": "Neeraj Shridhar", "durationSec": 233, "album": "Desi Boyz" },
+      "expectedMatch": true
+    },
+    {
+      "id": "waiver-missing-album-blocked",
+      "name": "Credit waiver blocked without matching album",
+      "target": { "title": "Jhak Maar Ke", "artist": "Pritam", "durationSec": 233, "album": null },
+      "candidate": { "title": "Jhak Maar Ke", "artist": "Neeraj Shridhar", "durationSec": 233, "album": "Desi Boyz" },
+      "expectedMatch": false
+    },
+    {
+      "id": "waiver-2s-drift-blocked",
+      "name": "Credit waiver blocked at 2s duration drift (CREDIT_OVERRIDE_SEC = 1)",
+      "target": { "title": "Jhak Maar Ke", "artist": "Pritam", "durationSec": 235, "album": "Desi Boyz" },
+      "candidate": { "title": "Jhak Maar Ke", "artist": "Neeraj Shridhar", "durationSec": 233, "album": "Desi Boyz" },
+      "expectedMatch": false
+    },
+    {
+      "id": "waiver-hangul-artist-blocked",
+      "name": "Credit waiver blocked when target artist has Hangul",
+      "target": { "title": "Jhak Maar Ke", "artist": "프리탐 (Pritam)", "durationSec": 233, "album": "Desi Boyz" },
+      "candidate": { "title": "Jhak Maar Ke", "artist": "Neeraj Shridhar", "durationSec": 233, "album": "Desi Boyz" },
+      "expectedMatch": false
+    },
+    {
+      "id": "waiver-mr-factory-artist-blocked",
+      "name": "Credit waiver blocked when candidate artist is MR 팩토리",
+      "target": { "title": "Jhak Maar Ke", "artist": "Pritam", "durationSec": 233, "album": "Desi Boyz" },
+      "candidate": { "title": "Jhak Maar Ke", "artist": "MR 팩토리", "durationSec": 233, "album": "Desi Boyz" },
+      "expectedMatch": false
+    },
+    {
+      "id": "desktop-matcher-decorated-new-version",
+      "name": "Decorated YouTube New Version title matches plain catalogue New Version",
+      "target": { "title": "Tera Mera Rishta -  New Version (From \"Awarapan 2\")", "artist": "Mithoon, Saaj Bhatt, Sayeed Quadri & Mustafa Zahid" },
+      "candidate": { "title": "Tera Mera Rishta - New Version", "artist": "Mithoon", "durationSec": 365, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "desktop-matcher-new-version-rejects-plain",
+      "name": "New Version request rejects plain listing",
+      "target": { "title": "Tera Mera Rishta -  New Version (From \"Awarapan 2\")", "artist": "Mithoon, Saaj Bhatt, Sayeed Quadri & Mustafa Zahid" },
+      "candidate": { "title": "Tera Mera Rishta", "artist": "Mithoon", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "desktop-matcher-album-version-neutral",
+      "name": "Album Version is neutral packaging and matches plain listing",
+      "target": { "title": "Song Title (Album Version)", "artist": "An Artist" },
+      "candidate": { "title": "Song Title", "artist": "An Artist", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "explicit-conflict-rejected",
+      "name": "Explicit candidate rejected for clean target",
+      "target": { "title": "Song", "artist": "Eve", "durationSec": 238, "album": "Bunka", "isExplicit": false },
+      "candidate": { "title": "Song", "artist": "Eve", "durationSec": 238, "album": "Bunka", "explicit": true },
+      "expectedMatch": false
+    }
+  ],
+  "sharesArtist": [
+    { "id": "alias-iu", "name": "아이유(IU) matches IU", "wanted": "아이유(IU)", "got": "IU", "expected": true },
+    { "id": "alias-akmu", "name": "악뮤(AKMU) matches AKMU", "wanted": "악뮤(AKMU)", "got": "AKMU", "expected": true },
+    { "id": "alias-bts", "name": "BTS (방탄소년단) matches BTS", "wanted": "BTS (방탄소년단)", "got": "BTS", "expected": true },
+    { "id": "alias-rain", "name": "비(Rain) matches Rain", "wanted": "비(Rain)", "got": "Rain", "expected": true },
+    { "id": "single-cjk-rain", "name": "1-char CJK artist 비 matches 비", "wanted": "비", "got": "비", "expected": true },
+    { "id": "channel-topic-not-alias", "name": "Channel label (Topic) is not an alias", "wanted": "Tarkan (Topic)", "got": "Someone (Topic)", "expected": false },
+    { "id": "opening-bracket-gidle", "name": "(G)I-DLE matches GIDLE", "wanted": "(G)I-DLE", "got": "GIDLE", "expected": true },
+    { "id": "opening-bracket-g-idle", "name": "G-IDLE matches (G)I-DLE", "wanted": "G-IDLE", "got": "(G)I-DLE", "expected": true },
+    { "id": "opening-bracket-kr-gidle", "name": "(여자)아이들((G)I-DLE) matches (G)I-DLE", "wanted": "(여자)아이들((G)I-DLE)", "got": "(G)I-DLE", "expected": true },
+    { "id": "opening-bracket-multi-gidle", "name": "Someone, (G)I-DLE matches GIDLE", "wanted": "Someone, (G)I-DLE", "got": "GIDLE", "expected": true },
+    { "id": "opening-bracket-not-fragment", "name": "(여자)아이들 does not match fragment 여자", "wanted": "(여자)아이들", "got": "여자", "expected": false },
+    { "id": "one-letter-v-match", "name": "One-letter artist V matches V", "wanted": "V", "got": "V", "expected": true },
+    { "id": "one-letter-v-mismatch", "name": "One-letter artist V does not match Somebody", "wanted": "V", "got": "Somebody", "expected": false },
+    { "id": "initials-ar-rahman", "name": "A. R. Rahman matches AR Rahman", "wanted": "A. R. Rahman", "got": "AR Rahman", "expected": true },
+    { "id": "spaced-lee-youngji", "name": "LEE YOUNGJI matches Lee Young Ji", "wanted": "LEE YOUNGJI", "got": "Lee Young Ji", "expected": true },
+    { "id": "spaced-park-hyoshin", "name": "Park Hyoshin matches Park Hyo Shin", "wanted": "Park Hyoshin", "got": "Park Hyo Shin", "expected": true },
+    { "id": "spaced-jungkook", "name": "Jung Kook matches Jungkook", "wanted": "Jung Kook", "got": "Jungkook", "expected": true },
+    { "id": "spaced-lee-youngji-rejects-trip-lee", "name": "LEE YOUNGJI rejects Trip Lee", "wanted": "LEE YOUNGJI", "got": "Trip Lee", "expected": false },
+    { "id": "queen-rejects-qotsa", "name": "Queen rejects Queens of the Stone Age", "wanted": "Queen", "got": "Queens of the Stone Age", "expected": false },
+    { "id": "short-joined-ab-rejected", "name": "Short 2-char joined A B does not match AB", "wanted": "A B", "got": "AB", "expected": false }
+  ],
+  "parseTitle": [
+    { "id": "with-stay-with-me", "name": "Stay With Me preserves with", "raw": "Stay With Me", "expectedCore": "staywithme" },
+    { "id": "with-you", "name": "With You preserves with", "raw": "With You", "expectedCore": "withyou" },
+    { "id": "bracketed-with-guest", "name": "Song (with Someone) strips bracketed guest", "raw": "Song (with Someone)", "expectedCore": "song" },
+    { "id": "whole-bracket-nice-dream", "name": "(Nice Dream) preserved as core with empty context", "raw": "(Nice Dream)", "expectedCore": "nicedream", "expectedContextEmpty": true },
+    { "id": "whole-bracket-sic", "name": "(sic) preserved as core", "raw": "(sic)", "expectedCore": "sic" },
+    { "id": "whole-bracket-hangul", "name": "(꿈) preserved as core", "raw": "(꿈)", "expectedCore": "꿈" },
+    { "id": "whole-bracket-remastered", "name": "(Nice Dream) (Remastered 2009) keeps title", "raw": "(Nice Dream) (Remastered 2009)", "expectedCore": "nicedream" },
+    { "id": "whole-bracket-acoustic", "name": "(Nice Dream) (Acoustic) keeps title and acoustic version", "raw": "(Nice Dream) (Acoustic)", "expectedCore": "nicedream", "expectedVersions": ["acoustic"] },
+    { "id": "packaging-only-official-video", "name": "(Official Video) yields empty core", "raw": "(Official Video)", "expectedCore": "" },
+    { "id": "packaging-only-feat", "name": "(feat. IU) yields empty core", "raw": "(feat. IU)", "expectedCore": "" },
+    { "id": "packaging-only-live", "name": "(Live) yields empty core", "raw": "(Live)", "expectedCore": "" },
+    { "id": "inst-normalized", "name": "밤편지 (Inst.) normalizes to instrumental", "raw": "밤편지 (Inst.)", "expectedCore": "밤편지", "expectedVersions": ["instrumental"] },
+    { "id": "mr-mr-core", "name": "Mr.Mr. keeps mrmr core", "raw": "Mr.Mr.", "expectedCore": "mrmr", "expectedVersions": [] },
+    { "id": "recorded-in-st-albans", "name": "Recorded In St. Albans has no version markers", "raw": "Song (Recorded In St. Albans)", "expectedCore": "song", "expectedVersions": [] },
+    { "id": "re-mix-space", "name": "Song (re mix) yields mix", "raw": "Song (re mix)", "expectedCore": "song", "expectedVersions": ["mix"] },
+    { "id": "re-make-space", "name": "Song (re make) yields no version markers", "raw": "Song (re make)", "expectedCore": "song", "expectedVersions": [] },
+    { "id": "lo-dot-fi", "name": "Song (lo.fi) yields no version markers", "raw": "Song (lo.fi)", "expectedCore": "song", "expectedVersions": [] },
+    { "id": "lo-unicode-hyphen-fi", "name": "Song (Lo‐Fi) yields lofi", "raw": "Song (Lo‐Fi)", "expectedCore": "song", "expectedVersions": ["lofi"] },
+    { "id": "re-dash-mix", "name": "Song (re-mix) yields remix", "raw": "Song (re-mix)", "expectedCore": "song", "expectedVersions": ["remix"] },
+    { "id": "off-vocal", "name": "Song (Off Vocal) yields instrumental", "raw": "Song (Off Vocal)", "expectedCore": "song", "expectedVersions": ["instrumental"] },
+    { "id": "music-box", "name": "Song (Music Box) yields musicbox", "raw": "Song (Music Box)", "expectedCore": "song", "expectedVersions": ["musicbox"] },
+    { "id": "english-ver", "name": "Song (English Ver.) yields englishver", "raw": "Song (English Ver.)", "expectedCore": "song", "expectedVersions": ["englishver"] },
+    { "id": "lo-underscore-fi", "name": "Song (Lo_Fi) yields no version markers", "raw": "Song (Lo_Fi)", "expectedCore": "song", "expectedVersions": [] },
+    { "id": "lo-slash-fi", "name": "Song (Lo/Fi) yields no version markers", "raw": "Song (Lo/Fi)", "expectedCore": "song", "expectedVersions": [] },
+    { "id": "a-cappella", "name": "Song (A Cappella) yields acappella", "raw": "Song (A Cappella)", "expectedCore": "song", "expectedVersions": ["acappella"] },
+    { "id": "a-capella", "name": "Song (A Capella) yields acapella", "raw": "Song (A Capella)", "expectedCore": "song", "expectedVersions": ["acapella"] },
+    { "id": "mash-up", "name": "Song (Mash Up) yields mashup", "raw": "Song (Mash Up)", "expectedCore": "song", "expectedVersions": ["mashup"] }
+  ],
+  "searchableTitle": [
+    { "id": "artist-prefix-upload", "name": "Artist - Title upload convention", "title": "Mithoon - Tera Mera Rishta (Official Video)", "artist": "Mithoon", "expected": "tera mera rishta" },
+    { "id": "trailing-full-song", "name": "Trailing Full Song stripped", "title": "Paniyon Sa Full Song", "artist": "", "expected": "paniyon sa" },
+    { "id": "bare-song-title-kept", "name": "Track named Song keeps its name", "title": "Song", "artist": "", "expected": "song" },
+    { "id": "paranoid-feat-mr-hudson", "name": "Paranoid (feat. Mr Hudson) yields paranoid", "title": "Paranoid (feat. Mr Hudson)", "artist": "", "expected": "paranoid" }
+  ],
+  "primaryArtist": [
+    { "id": "multi-comma-amp", "name": "First artist from comma and ampersand list", "artist": "Mithoon, Saaj Bhatt & Sayeed Quadri", "expected": "mithoon" },
+    { "id": "feat-artist", "name": "First artist before feat.", "artist": "Arijit Singh feat. Someone", "expected": "arijit singh" },
+    { "id": "youtube-type-label-musica", "name": "YouTube type label Música dropped", "artist": "Música", "expected": "" }
+  ],
+  "queries": [
+    { "id": "hangul-iu-query", "name": "Hangul title 밤편지 stays in queries", "target": { "title": "밤편지", "artist": "아이유(IU)" }, "expectedContains": "밤편지" },
+    { "id": "sic-query", "name": "(sic) produces sic query", "target": { "title": "(sic)", "artist": "Slipknot" }, "expectedContains": "sic" },
+    { "id": "nice-dream-query", "name": "(Nice Dream) produces non-empty queries", "target": { "title": "(Nice Dream)", "artist": "Radiohead" }, "expectedNonEmpty": true },
+    { "id": "hangul-bracket-query", "name": "(꿈) produces non-empty queries", "target": { "title": "(꿈)", "artist": "아이유" }, "expectedNonEmpty": true },
+    { "id": "packaging-only-empty-query", "name": "(Official Video) produces empty queries", "target": { "title": "(Official Video)", "artist": "Radiohead" }, "expectedEmpty": true },
+    {
+      "id": "desktop-matcher-queries",
+      "name": "Decorated film title drops film and extra credits",
+      "target": { "title": "Tera Mera Rishta -  New Version (From \"Awarapan 2\")", "artist": "Mithoon, Saaj Bhatt, Sayeed Quadri & Mustafa Zahid" },
+      "expectedExact": ["tera mera rishta version mithoon", "tera mera rishta version"]
+    }
+  ],
+  "albumVersionMarkers": [
+    { "id": "album-mr-factory", "name": "MR 반주 공장 vol.16 -> instrumental", "album": "MR 반주 공장 vol.16", "expected": ["instrumental"] },
+    { "id": "album-eve-vocaloid", "name": "Eve Vocaloid 01 -> vocaloid", "album": "Eve Vocaloid 01", "expected": ["vocaloid"] },
+    { "id": "album-mr-mr-clean", "name": "Mr.Mr. - The 4th Mini Album -> empty", "album": "Mr.Mr. - The 4th Mini Album", "expected": [] },
+    { "id": "album-mr-morale-clean", "name": "Mr. Morale & The Big Steppers -> empty", "album": "Mr. Morale & The Big Steppers", "expected": [] },
+    { "id": "album-mr-simple-clean", "name": "Mr. Simple -> empty", "album": "Mr. Simple", "expected": [] },
+    { "id": "album-cjk-ke-bu-ke-yi", "name": "可不可以 -> empty", "album": "可不可以", "expected": [] }
+  ],
+  "ranking": [
+    {
+      "id": "album-beats-closer-runtime",
+      "name": "Matching album beats closer compilation runtime",
+      "target": { "title": "Paniyon Sa", "artist": "Atif Aslam", "durationSec": 247, "album": "A" },
+      "candidates": [
+        { "id": "compilation", "title": "Paniyon Sa", "artist": "Atif Aslam, Tulsi Kumar", "durationSec": 246, "album": "B" },
+        { "id": "albumCut", "title": "Paniyon Sa", "artist": "Atif Aslam", "durationSec": 272, "album": "A" }
+      ],
+      "expectedTopId": "albumCut"
+    },
+    {
+      "id": "runtime-beats-when-album-null",
+      "name": "Closer compilation beats loose solo when album unknown",
+      "target": { "title": "Paniyon Sa", "artist": "Atif Aslam", "durationSec": 247, "album": null },
+      "candidates": [
+        { "id": "compilation", "title": "Paniyon Sa", "artist": "Atif Aslam, Tulsi Kumar", "durationSec": 246, "album": "B" },
+        { "id": "albumCut", "title": "Paniyon Sa", "artist": "Atif Aslam", "durationSec": 272, "album": "A" }
+      ],
+      "expectedTopId": "compilation"
+    },
+    {
+      "id": "solo-beats-extra-artist-on-close-runtime",
+      "name": "Solo beats unrequested duet when both have close runtime",
+      "target": { "title": "Paniyon Sa", "artist": "Atif Aslam", "durationSec": 247, "album": null },
+      "candidates": [
+        { "id": "compilation", "title": "Paniyon Sa", "artist": "Atif Aslam, Tulsi Kumar", "durationSec": 246, "album": "B" },
+        { "id": "solo", "title": "Paniyon Sa", "artist": "Atif Aslam", "durationSec": 247, "album": "A" }
+      ],
+      "expectedTopId": "solo"
+    },
+    {
+      "id": "eve-solo-vs-miku",
+      "name": "Eve Dramaturgy ranks only solo when Miku not requested",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": null },
+      "candidates": [
+        { "id": "synth", "title": "Dramaturgy", "artist": "Eve, Hatsune Miku", "durationSec": 239, "album": "Eve Vocaloid 01" },
+        { "id": "solo", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka" }
+      ],
+      "expectedIds": ["solo"]
+    },
+    {
+      "id": "eve-miku-request-picks-synth",
+      "name": "Eve Dramaturgy (feat. Hatsune Miku) ranks only synth",
+      "target": { "title": "Dramaturgy (feat. Hatsune Miku)", "artist": "Eve", "durationSec": 239, "album": null },
+      "candidates": [
+        { "id": "synth", "title": "Dramaturgy", "artist": "Eve, Hatsune Miku", "durationSec": 239, "album": "Eve Vocaloid 01" },
+        { "id": "solo", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka" }
+      ],
+      "expectedIds": ["synth"]
+    },
+    {
+      "id": "shayar-ranked-order",
+      "name": "Every valid copy is ranked, solo ahead of guest duet",
+      "target": { "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248 },
+      "candidates": [
+        { "id": "a", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248, "album": null },
+        { "id": "b", "title": "Shayar", "artist": "Prabhakar Raj, LarkZ", "durationSec": 247, "album": null },
+        { "id": "c", "title": "Something Else", "artist": "Prabhakar Raj", "durationSec": 248, "album": null }
+      ],
+      "expectedIds": ["a", "b"]
+    },
+    {
+      "id": "unnamed-blocks-ranked-for-source",
+      "name": "Unnamed target artist blocks rankedForSource",
+      "target": { "title": "Home", "artist": "Unknown Artist", "durationSec": 200 },
+      "candidates": [
+        { "id": "row", "title": "Home", "artist": "Other Artist", "durationSec": 201, "album": null }
+      ],
+      "sourceOnly": true,
+      "expectedIds": []
+    }
+  ],
+  "identityTiers": [
+    {
+      "id": "multi-artist-alias-suga-bts",
+      "name": "IU, SUGA (BTS) is SHARED_CREDIT (not EXTRA_ARTIST)",
+      "target": { "title": "Eight", "artist": "IU, SUGA" },
+      "candidate": { "title": "Eight", "artist": "IU, SUGA (BTS)", "durationSec": null, "album": null },
+      "expectedTier": "SHARED_CREDIT"
+    },
+    {
+      "id": "multi-artist-alias-iu-kr",
+      "name": "아이유(IU), SUGA is SHARED_CREDIT (not EXTRA_ARTIST)",
+      "target": { "title": "Eight", "artist": "IU, SUGA" },
+      "candidate": { "title": "Eight", "artist": "아이유(IU), SUGA", "durationSec": null, "album": null },
+      "expectedTier": "SHARED_CREDIT"
+    },
+    {
+      "id": "multi-artist-alias-both",
+      "name": "아이유(IU), SUGA (BTS) is SHARED_CREDIT",
+      "target": { "title": "Eight", "artist": "IU, SUGA" },
+      "candidate": { "title": "Eight", "artist": "아이유(IU), SUGA (BTS)", "durationSec": null, "album": null },
+      "expectedTier": "SHARED_CREDIT"
+    },
+    {
+      "id": "multi-artist-extra-suis",
+      "name": "IU, SUGA (BTS), Suis is EXTRA_ARTIST",
+      "target": { "title": "Eight", "artist": "IU, SUGA" },
+      "candidate": { "title": "Eight", "artist": "IU, SUGA (BTS), Suis", "durationSec": null, "album": null },
+      "expectedTier": "EXTRA_ARTIST"
+    },
+    {
+      "id": "multi-artist-feat-suis",
+      "name": "IU, SUGA (feat. Suis) is EXTRA_ARTIST",
+      "target": { "title": "Eight", "artist": "IU, SUGA" },
+      "candidate": { "title": "Eight", "artist": "IU, SUGA (feat. Suis)", "durationSec": null, "album": null },
+      "expectedTier": "EXTRA_ARTIST"
+    },
+    {
+      "id": "renamed-bol4-exact-credit-score",
+      "name": "Renamed BOL4 Some scores 165 with EXACT_CREDIT",
+      "target": { "title": "Some", "artist": "BOL4", "durationSec": 181 },
+      "candidate": { "title": "Some", "artist": "BOL4", "durationSec": 181, "album": null },
+      "expectedTier": "EXACT_CREDIT",
+      "expectedScore": 165
+    }
+  ],
+  "preferred": [
+    {
+      "id": "lossless-guest-cannot-displace-solo",
+      "name": "Lossless guest duet cannot displace solo original",
+      "target": { "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248 },
+      "wantsLossless": true,
+      "sameLengthSec": 2,
+      "candidates": [
+        { "id": "guest", "title": "Shayar", "artist": "Prabhakar Raj, LarkZ", "durationSec": 247, "album": null, "audioQuality": "LOSSLESS", "isHiRes": false },
+        { "id": "original", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248, "album": null, "audioQuality": "HIGH", "isHiRes": false }
+      ],
+      "expectedOrderIds": ["original", "guest"]
+    },
+    {
+      "id": "lossless-peer-ahead-of-lossy",
+      "name": "Same-recording lossless copy leads lossy copy when lossless wanted",
+      "target": { "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248 },
+      "wantsLossless": true,
+      "sameLengthSec": 2,
+      "candidates": [
+        { "id": "ytm", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248, "album": null, "audioQuality": "HIGH", "isHiRes": false },
+        { "id": "tidal", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 247, "album": null, "audioQuality": "LOSSLESS", "isHiRes": false },
+        { "id": "js", "title": "Shayar", "artist": "Prabhakar Raj, LarkZ", "durationSec": 246, "album": null, "audioQuality": "HIGH", "isHiRes": false }
+      ],
+      "expectedOrderIds": ["tidal", "ytm", "js"]
+    },
+    {
+      "id": "without-lossless-confidence-stands",
+      "name": "Without lossless request, matcher confidence order stands",
+      "target": { "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248 },
+      "wantsLossless": false,
+      "sameLengthSec": 2,
+      "candidates": [
+        { "id": "ytm", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248, "album": null, "audioQuality": "HIGH", "isHiRes": false },
+        { "id": "tidal", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248, "album": null, "audioQuality": "LOSSLESS", "isHiRes": false }
+      ],
+      "expectedOrderIds": ["ytm", "tidal"]
+    },
+    {
+      "id": "runtime-disagreement-drops-out",
+      "name": "Rows outside same-recording runtime drop out when an exact row exists",
+      "target": { "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248 },
+      "wantsLossless": false,
+      "sameLengthSec": 2,
+      "candidates": [
+        { "id": "long", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 270, "album": null, "audioQuality": "LOSSLESS", "isHiRes": true },
+        { "id": "same", "title": "Shayar", "artist": "Prabhakar Raj", "durationSec": 248, "album": null, "audioQuality": "HIGH", "isHiRes": false }
+      ],
+      "expectedOrderIds": ["same"]
+    }
+  ],
+  "bestAvailable": [
+    {
+      "id": "hires-different-album-blocked",
+      "name": "Hi-Res 24-bit on different album (Hits) cannot beat 16-bit on matching album (Bunka)",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka" },
+      "answers": [
+        { "id": "hi-hits", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Hits", "bitDepth": 24 },
+        { "id": "cd", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka", "bitDepth": 16 }
+      ],
+      "expectedWinnerId": "cd"
+    },
+    {
+      "id": "hires-extra-artist-blocked",
+      "name": "Hi-Res 24-bit with extra artist (Eve, Suis) cannot beat 16-bit solo",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka" },
+      "answers": [
+        { "id": "hi-guest", "title": "Dramaturgy", "artist": "Eve, Suis", "durationSec": 238, "album": "Bunka", "bitDepth": 24 },
+        { "id": "cd", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka", "bitDepth": 16 }
+      ],
+      "expectedWinnerId": "cd"
+    },
+    {
+      "id": "hires-same-album-remaster-wins",
+      "name": "Hi-Res 24-bit on same album (Bunka [24-bit]) beats 16-bit Bunka",
+      "target": { "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka" },
+      "answers": [
+        { "id": "cd", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka", "bitDepth": 16 },
+        { "id": "hi-bunka", "title": "Dramaturgy", "artist": "Eve", "durationSec": 238, "album": "Bunka [24-bit]", "bitDepth": 24 }
+      ],
+      "expectedWinnerId": "hi-bunka"
+    }
+  ],
+  "unnamedGuard": [
+    { "id": "empty", "artist": "", "expectedUnnamed": true },
+    { "id": "whitespace", "artist": "   ", "expectedUnnamed": true },
+    { "id": "unknown", "artist": "Unknown", "expectedUnnamed": true },
+    { "id": "unknown-artist", "artist": " Unknown Artist ", "expectedUnnamed": true },
+    { "id": "unknown-artists-upper", "artist": "UNKNOWN ARTIST(S)", "expectedUnnamed": true },
+    { "id": "named-single-char", "artist": "비", "expectedUnnamed": false },
+    { "id": "named-latin", "artist": "Eve", "expectedUnnamed": false }
+  ],
+  "translationMatch": [
+    { "id": "tokyo-accented-romaji", "name": "東京 (Tōkyō) matches Tōkyō both ways", "a": "東京 (Tōkyō)", "b": "Tōkyō", "expected": true }
+  ],
+  "foldLatinDistinct": [
+    { "id": "hindi-vowel-marks", "name": "Hindi vowel signs stay distinct under foldLatin", "a": "दिल", "b": "दल" }
+  ],
+  "uniquelyMostCredited": [
+    {
+      "id": "alias-not-second-credit",
+      "name": "아이유(IU) alias is not counted as a second credited artist",
+      "target": { "title": "밤편지", "artist": "아이유", "durationSec": 253 },
+      "candidates": [
+        { "id": "alias", "title": "밤편지", "artist": "아이유(IU)", "durationSec": 253, "album": null },
+        { "id": "plain", "title": "밤편지", "artist": "IU", "durationSec": 253, "album": null }
+      ],
+      "expectedId": null
+    }
+  ]
+}

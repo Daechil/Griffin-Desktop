@@ -28,6 +28,8 @@ import {
   beginUpgrade,
   endUpgrade,
   isPinned,
+  // GRIFFIN: unnamed artist guard on upgrade path
+  isUpgradeAllowedForArtist,
   noteNothingBetter,
   pin,
   refuseUpgrades,
@@ -123,7 +125,14 @@ interface Lookup {
   value: ResolvedAddonStream | null;
 }
 
-const targetOf = (meta: TrackMeta) => ({ title: meta.title, artist: meta.artist, album: meta.album, durationSec: meta.durationSec });
+// GRIFFIN: include videoId for Tier 1 YouTube Music hl=en OriginalNames lookup
+const targetOf = (meta: TrackMeta, videoId?: string) => ({
+  title: meta.title,
+  artist: meta.artist,
+  album: meta.album,
+  durationSec: meta.durationSec,
+  ...(videoId ? { videoId } : {}),
+});
 
 /** A music video's picture: a video-only DASH manifest over the same response's direct URLs. */
 export interface VideoStream {
@@ -439,7 +448,7 @@ export class YouTubeEngine {
       }
       // A YouTube Music track: its addon copy is looked for from the start
       // (SourceResolver). A track put back on YouTube's own copy isn't.
-      const lookup = meta && config.desktop && !youtubeOnly && !isVideo && !isPinned(videoId) ? this.lookUp(meta) : null;
+      const lookup = meta && config.desktop && !youtubeOnly && !isVideo && !isPinned(videoId) ? this.lookUp(videoId, meta) : null;
       const exclusiveRequested = await isExclusiveAudioRequested();
       this.checkCurrent(generation);
       const direct = useAddons.getState().directSourceStream && !inParty;
@@ -569,11 +578,11 @@ export class YouTubeEngine {
   }
 
   /** Starts the track's addon lookup. It runs to an answer, whether or not playback waits for it. */
-  private lookUp(meta: TrackMeta): Lookup {
+  private lookUp(videoId: string, meta: TrackMeta): Lookup {
     const abort = new AbortController();
     this.trackAbort = abort;
     const lookup: Lookup = { promise: Promise.resolve(null), settled: false, value: null };
-    lookup.promise = addonStreamFor(targetOf(meta), abort.signal)
+    lookup.promise = addonStreamFor(targetOf(meta, videoId), abort.signal)
       .catch((error: unknown) => {
         trackLog.w(`addon lookup failed: ${describe(error)}`);
         return null;
@@ -650,6 +659,8 @@ export class YouTubeEngine {
     byHand: boolean,
   ): Promise<boolean> {
     if (!byHand && upgradesRefused(videoId)) return false;
+    // GRIFFIN: unnamed artist guard — keep YouTube original
+    if (!isUpgradeAllowedForArtist(meta.artist)) return false;
     await ensureAddonsLoaded();
     if (!useAddons.getState().playFromAddons || !activeAddons().length) return false;
     const abort = (this.trackAbort ??= new AbortController());
@@ -707,7 +718,7 @@ export class YouTubeEngine {
       trackLog.d(`${late.sourceName}'s ${summary(late.format)} ${why}; asking the others`, videoId);
       exclude = late.configId;
     }
-    const fresh = await addonStreamFor({ ...targetOf(meta), durationSec }, signal, { exclude });
+    const fresh = await addonStreamFor({ ...targetOf(meta, videoId), durationSec }, signal, { exclude });
     if (signal.aborted) return null;
     if (!fresh) {
       trackLog.d(`no better copy of '${meta.title}' on the addons`, videoId);

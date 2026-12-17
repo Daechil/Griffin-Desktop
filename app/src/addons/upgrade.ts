@@ -1,5 +1,13 @@
 import { create } from 'zustand';
-import { isDolbyAtmos, isLossless, type StreamFormat } from './format';
+// GRIFFIN: strict unnamed-artist & same-recording Hi-Res guards (969924f3)
+import {
+  canCompareQualityWith,
+  compareConfidence,
+  isUnnamed,
+  type MatchCandidate,
+  type ScoredMatch,
+} from '@/data/match/trackMatcher';
+import { isBetter, isDolbyAtmos, isLossless, type StreamFormat } from './format';
 
 /**
  * The second look (QualityUpgrade.kt): a YouTube Music track that started on
@@ -41,6 +49,34 @@ export function sameRecording(candidateSec: number | null, playingSec: number | 
 export function targetDuration(expectedSec: number | null, playingSec: number | null): number | null {
   if (expectedSec != null && playingSec != null && Math.abs(expectedSec - playingSec) > SEVERE_MISMATCH_SEC) return expectedSec;
   return playingSec ?? expectedSec;
+}
+
+// GRIFFIN: Unnamed artists never trigger external/addon upgrade substitution
+export function isUpgradeAllowedForArtist(artist: string | null | undefined): boolean {
+  return !isUnnamed(artist);
+}
+
+// GRIFFIN: Only swap to a higher-confidence match or a same-recording peer (DesktopSourceRegistry.betterThan)
+export function canCompareUpgradeQuality<T extends MatchCandidate>(
+  candidate: ScoredMatch<T> | null | undefined,
+  playing: ScoredMatch<T> | null | undefined,
+): boolean {
+  if (!playing || !candidate) return true;
+  return compareConfidence(candidate, playing) < 0 || canCompareQualityWith(candidate, playing);
+}
+
+// GRIFFIN: Cross-source Hi-Res selection restricted to same-recording peers of the top match (DesktopSourceRegistry.bestAvailable)
+export function selectBestAvailable<T extends MatchCandidate, S extends { format: StreamFormat }>(
+  answers: readonly { match: ScoredMatch<T>; stream: S }[],
+): { match: ScoredMatch<T>; stream: S } | null {
+  if (!answers.length) return null;
+  let top = answers[0]!.match;
+  for (const item of answers) {
+    if (compareConfidence(item.match, top) < 0) top = item.match;
+  }
+  const peers = answers.filter((item) => canCompareQualityWith(item.match, top));
+  if (!peers.length) return null;
+  return peers.reduce((best, next) => (isBetter(next.stream.format, best.stream.format) ? next : best));
 }
 
 // ── State ──────────────────────────────────────────────────────────────────────────

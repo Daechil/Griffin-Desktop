@@ -10,6 +10,34 @@
  * comments here only mark where JavaScript needed something different.
  */
 
+import {
+  ARTIST_NOISE_WORDS,
+  compareConfidence,
+  EXTRA_UNREQUESTED_ARTIST,
+  FEATURED_NAMES,
+  GRIFFIN_NOVOCAL_TAKES,
+  GRIFFIN_TRAILING_TAKES,
+  GRIFFIN_VERSION_WORDS,
+  GUEST_ASIDE,
+  hasVoiceSynth,
+  IDENTITY_TIER_RANK,
+  isAllLatinLetters,
+  isMrTake,
+  isUnnamed,
+  nonOriginalArtistMarkers,
+  PT_BR_FEATURING,
+  REQUIRED_ALBUM_TAKES,
+  STRICT_CREDIT_OVERRIDE_SEC,
+  takeMarkers,
+  VERSION_ALIASES,
+  YOUTUBE_TYPE_LABELS,
+  type IdentityTier,
+  type ScoredMatch,
+} from '@/griffin/trackMatcherRules';
+
+// GRIFFIN: re-export strict matching types and helpers for callers and tests
+export { compareConfidence, IDENTITY_TIER_RANK, isUnnamed, type IdentityTier, type ScoredMatch };
+
 /** One row from a catalogue: a YouTube Music search result, a Spotify track, an addon's answer. */
 export interface MatchCandidate {
   title: string;
@@ -29,6 +57,8 @@ export interface MatchTarget {
   isExplicit?: boolean | null;
   /** Music-video timing includes visual intros/outros that catalogue audio omits. */
   isVideo?: boolean;
+  // GRIFFIN: YouTube video ID for hl=en OriginalNames lookup
+  videoId?: string | null;
 }
 
 interface TitleParts {
@@ -44,7 +74,8 @@ const BASE = 100;
 const ARTIST_EXACT = 25;
 const ARTIST_SHARED = 10;
 const CREDITS_DISAGREE = -30;
-const CREDIT_OVERRIDE_SEC = 2;
+// GRIFFIN: strict 1-second artist credit override ceiling (969924f3)
+const CREDIT_OVERRIDE_SEC = STRICT_CREDIT_OVERRIDE_SEC;
 const DURATION_TIGHT = 40;
 const DURATION_LOOSE = 15;
 const ALBUM_EXACT = 35;
@@ -59,7 +90,8 @@ const DASH_PASSES = 3;
 const BRACKETED = /[([]([^()[\]]*)[)\]]/g;
 const BRACKETED_TEST = /[([]([^()[\]]*)[)\]]/;
 const DASH = /\s+[-–—|]+\s+/;
-const FEATURING = /\b(feat|ft|featuring|with)\b.*/g;
+// GRIFFIN: keep "with" in titles ("Stay With Me", "With You"); bracketed "(with X)" is stripped by bracket pass
+const FEATURING = /\b(feat|ft|featuring)\b.*/g;
 const WORD_SPLIT = /[\s.·~〜]+/u;
 const NON_ALNUM = /[^\p{L}\p{N}]/gu;
 const LATIN = /[a-z0-9]/;
@@ -70,24 +102,16 @@ const CJK_CLOSE = /[」』】〉》〕］｝]/g;
 const CJK_CORE_STRIP = /[\s!-/:-@[-`{-~・～〜ー-]+/gu;
 /** Character.UnicodeBlock: HIRAGANA, KATAKANA, CJK_UNIFIED_IDEOGRAPHS, HANGUL_SYLLABLES. */
 const CJK = /[぀-ゟ゠-ヿ一-鿿가-힯]/;
-const ARTIST_SEPARATORS =
-  /\s*(?:[,&/;·|、，×]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*/u;
+const ARTIST_SEPARATORS_SRC =
+  '\\s*(?:[,&/;·|、，×]|\\band\\b|\\bx\\b|\\bvs\\.?\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)\\s*';
+const ARTIST_SEPARATORS = new RegExp(ARTIST_SEPARATORS_SRC, 'u');
+// GRIFFIN: opening brackets are part of artist names like "(G)I-DLE" and "(여자)아이들"
+const OPENING_BRACKET = new RegExp(`(^\\s*|[(\\[]|${ARTIST_SEPARATORS_SRC})[(\\[]` + `([^()\\[\\]]*)[)\\]]`, 'gu');
 
-const VERSION_WORDS = new Set([
-  'remix', 'remixes', 'rmx', 'refix', 'flip', 'bootleg', 'mashup', 'medley',
-  'live', 'concert', 'unplugged', 'acoustic', 'instrumental', 'karaoke',
-  'vocals', 'vocal', 'acapella', 'acappella', 'backing', 'stems', 'stem',
-  'cover', 'demo', 'reprise', 'remake', 'rework', 'extended', 'edit',
-  'version', 'mix', 'dub', 'vip', 'session', 'sessions',
-  'sped', 'slowed', 'reverb', 'nightcore', 'lofi', 'orchestral', 'symphonic',
-  'part', 'pt', 'chapter',
-  'カバー', 'カラオケ', 'リミックス', 'ライブ', 'アコースティック',
-  'インスト', 'バージョン', '歌ってみた', '踊ってみた', '弾いてみた',
-  '翻唱', '现场', '混音',
-  '커버', '라이브', '리믹스',
-]);
-const TRAILING_TAKES = new Set(['instrumental', 'karaoke', 'acapella', 'acappella', 'remix', 'rmx', 'nightcore']);
-const NOVOCAL_TAKES = new Set(['instrumental', 'karaoke', 'acapella', 'acappella', 'backing', 'stems', 'stem']);
+// GRIFFIN: use Griffin strict take vocabularies (969924f3)
+const VERSION_WORDS = GRIFFIN_VERSION_WORDS;
+const TRAILING_TAKES = GRIFFIN_TRAILING_TAKES;
+const NOVOCAL_TAKES = GRIFFIN_NOVOCAL_TAKES;
 const NEUTRAL_SEGMENTS = new Set([
   'albumversion', 'originalversion', 'originalmix', 'singleversion',
   'radioversion', 'radioedit', 'stereoversion', 'monoversion',
@@ -118,6 +142,7 @@ const wordsOf = (text: string) => text.split(WORD_SPLIT).map(strip).filter((w) =
 const sameSet = <T>(a: Set<T>, b: Set<T>) => a.size === b.size && [...a].every((x) => b.has(x));
 const union = <T>(...sets: Iterable<T>[]) => new Set(sets.flatMap((s) => [...s]));
 const intersect = <T>(a: Set<T>, b: Set<T>) => new Set([...a].filter((x) => b.has(x)));
+const diff = <T>(a: Set<T>, b: Set<T>) => new Set([...a].filter((x) => !b.has(x)));
 
 export function normalize(text: string): string {
   return text
@@ -165,7 +190,14 @@ export function searchableTitle(title: string, artist = ''): string {
 }
 
 export function primaryArtist(artist: string): string {
-  return normalize(artist).split(ARTIST_SEPARATORS)[0]?.trim() ?? '';
+  // GRIFFIN: filter YouTube type labels ("Música", "Song", etc.) out of artist queries
+  const primary = normalize(artist).split(ARTIST_SEPARATORS)[0]?.trim() ?? '';
+  return YOUTUBE_TYPE_LABELS.has(primary) ? '' : primary;
+}
+
+// GRIFFIN: check whether an artist name contains filing Latin characters for Western catalogues
+export function hasLatinArtistName(artist: string): boolean {
+  return hasFilingLatin(normalize(artist));
 }
 
 export function sharesArtist(wanted: string, got: string): boolean {
@@ -181,42 +213,161 @@ export function best<T extends MatchCandidate>(candidates: T[], target: MatchTar
 }
 
 export function ranked<T extends MatchCandidate>(candidates: T[], target: MatchTarget): T[] {
+  return rankedScored(candidates, target).map((m) => m.candidate);
+}
+
+// GRIFFIN: ScoredMatch, IdentityTier & same-recording Hi-Res peer guard (969924f3)
+export function canCompareQualityWith<T extends MatchCandidate, U extends MatchCandidate>(
+  row: ScoredMatch<T>,
+  top: ScoredMatch<U>,
+): boolean {
+  if ((row as unknown) === (top as unknown)) return true;
+  const rowIdentity = row.score - row.metadataBonus;
+  const topIdentity = top.score - top.metadataBonus;
+  if (row.identityTier !== top.identityTier || Math.abs(rowIdentity - topIdentity) > 10) return false;
+  if (explicitScore(row.candidate.explicit ?? null, top.candidate.explicit ?? null) === null) return false;
+  if (!row.albumEligible || !top.albumEligible || row.closeDuration !== top.closeDuration) return false;
+  const release = albumKey(row.candidate.album);
+  const other = albumKey(top.candidate.album);
+  if (release !== null && other !== null && release !== other) return false;
+  return (
+    IDENTITY_TIER_RANK[row.identityTier] >= IDENTITY_TIER_RANK.EXACT_CREDIT ||
+    (row.identityTier === 'SHARED_CREDIT' &&
+      artistNameSetKey(artistNames(row.candidate.artist)) === artistNameSetKey(artistNames(top.candidate.artist)))
+  );
+}
+
+/** Apply the runtime cut within the best available album, never across releases. */
+export function eligibleRows<T extends MatchCandidate>(
+  matches: ScoredMatch<T>[],
+  target: MatchTarget,
+  seconds: number,
+): ScoredMatch<T>[] {
+  const albumMatches = matches.filter((m) => m.albumEligible);
+  const release = albumMatches.length ? albumMatches : matches;
+  const close = release.filter((m) => withinSeconds(m.candidate, target, seconds));
+  return close.length ? close : release;
+}
+
+/** Only the best recording's peers may move ahead of it on a quality hint. */
+export function preferredRows<T extends MatchCandidate>(
+  matches: ScoredMatch<T>[],
+  quality: (candidate: T) => number,
+): ScoredMatch<T>[] {
+  const top = matches[0];
+  if (!top) return [];
+  const peers: ScoredMatch<T>[] = [];
+  const fallback: ScoredMatch<T>[] = [];
+  for (const row of matches) {
+    if (canCompareQualityWith(row, top)) peers.push(row);
+    else fallback.push(row);
+  }
+  peers.sort((a, b) => quality(b.candidate) - quality(a.candidate));
+  return [...peers, ...fallback];
+}
+
+export function rankedScored<T extends MatchCandidate>(candidates: T[], target: MatchTarget): ScoredMatch<T>[] {
+  const wanted = parseTitle(target.title, target.artist ?? '');
   const scored = candidates.flatMap((candidate) => {
-    const value = score(candidate, target);
-    return value === null ? [] : [{ candidate, value }];
+    const matched = scoreMatch(candidate, target, wanted);
+    return matched ? [matched] : [];
   });
-  const credited = scored.filter(({ candidate }) => artistScore(target.artist ?? '', candidate.artist) !== null);
-  // Stable: equal scores keep the search's order, as Kotlin's sortedByDescending does.
-  return (credited.length ? credited : scored).sort((a, b) => b.value - a.value).map((s) => s.candidate);
+  const credited = scored.filter((m) => m.identityTier !== 'WAIVED');
+  return (credited.length ? credited : scored).sort(compareConfidence);
+}
+
+/** Strict source-substitution ranking: blocks unnamed artists and requires shared credit. */
+export function rankedForSource<T extends MatchCandidate>(candidates: T[], target: MatchTarget): ScoredMatch<T>[] {
+  if (isUnnamed(target.artist)) return [];
+  return rankedScored(candidates, target).filter(
+    (m) => !isUnnamed(m.candidate.artist) && sharesArtist(target.artist ?? '', m.candidate.artist),
+  );
 }
 
 /** How confident this is the same recording, or null when it is not one. */
 export function score(candidate: MatchCandidate, target: MatchTarget): number | null {
-  const wanted = parseTitle(target.title, target.artist ?? '');
+  return scoreMatch(candidate, target, parseTitle(target.title, target.artist ?? ''))?.score ?? null;
+}
+
+function scoreMatch<T extends MatchCandidate>(candidate: T, target: MatchTarget, wanted: TitleParts): ScoredMatch<T> | null {
   const got = parseTitle(candidate.title, candidate.artist);
   if (!wanted.core.trim() || !got.core.trim()) return null;
+  // GRIFFIN: ban title substring matching — require exact core, romaji match, or cross-script translation
   const isTitleMatch =
     wanted.core === got.core ||
     romajiOf(wanted.core) === romajiOf(got.core) ||
-    isTranslationMatch(wanted, got) ||
-    (!([...wanted.core].length <= 3 || [...got.core].length <= 3) &&
-      (wanted.core.includes(got.core) || got.core.includes(wanted.core)));
+    isTranslationMatch(wanted, got);
   if (!isTitleMatch) return null;
 
+  // GRIFFIN: voice synthesizer presence must match bidirectionally across raw fields
+  if (
+    hasVoiceSynth(normalize, target.title, target.artist ?? '', target.album) !==
+    hasVoiceSynth(normalize, candidate.title, candidate.artist, candidate.album)
+  ) {
+    return null;
+  }
+
+  // GRIFFIN: block non-original artist markers (karaoke, MR factory, music box, etc.) unless requested
+  const artistMarks = nonOriginalArtistMarkers(normalize, candidate.artist);
+  const wantedArtistMarks = nonOriginalArtistMarkers(normalize, target.artist ?? '');
+  for (const mark of artistMarks) if (!wantedArtistMarks.has(mark)) return null;
+
+  // GRIFFIN: REQUIRED_ALBUM_TAKES vs NOVOCAL_TAKES bidirectional/exception rules
   const albumMarks = albumVersionMarkers(candidate.album);
-  const effectiveVersions = union(got.versions, intersect(albumMarks, NOVOCAL_TAKES), intersect(albumMarks, wanted.versions));
-  if (!sameSet(wanted.versions, effectiveVersions)) return null;
+  const targetAlbum = albumVersionMarkers(target.album);
+  const exceptions = diff(union(takeMarkers(wanted.words.join(' ')), targetAlbum), REQUIRED_ALBUM_TAKES);
+  const requested = union(wanted.versions, intersect(targetAlbum, REQUIRED_ALBUM_TAKES));
+  const effectiveVersions = union(
+    got.versions,
+    diff(intersect(albumMarks, NOVOCAL_TAKES), exceptions),
+    intersect(albumMarks, requested),
+  );
+  if (!sameSet(requested, effectiveVersions)) return null;
 
   const creditedArtist = artistScore(target.artist ?? '', candidate.artist);
   const duration = durationScore(target.durationSec ?? null, positive(candidate.durationSec), creditedArtist !== null);
   if (duration === null) return null;
-  const artist =
-    creditedArtist ??
-    (!target.isVideo && withinSeconds(candidate, target, CREDIT_OVERRIDE_SEC) ? CREDITS_DISAGREE : null);
-  if (artist === null) return null;
+  const album = albumScore(target.album ?? null, candidate.album);
+
+  // GRIFFIN: strict artist waiver (<=1s + matching album + >=2 Latin words) & extra-artist penalty (-15)
+  let artist: number;
+  if (creditedArtist === null) {
+    if (
+      !target.isVideo &&
+      album === ALBUM_EXACT &&
+      artistMarks.size === 0 &&
+      withinSeconds(candidate, target, CREDIT_OVERRIDE_SEC) &&
+      canWaiveArtistCredit(target, candidate, wanted)
+    ) {
+      artist = CREDITS_DISAGREE;
+    } else {
+      return null;
+    }
+  } else if (hasExtraArtist(target, candidate)) {
+    artist = EXTRA_UNREQUESTED_ARTIST;
+  } else {
+    artist = creditedArtist;
+  }
+
   const explicit = explicitScore(target.isExplicit ?? null, candidate.explicit ?? null);
   if (explicit === null) return null;
-  return BASE + artist + duration + albumScore(target.album ?? null, candidate.album) + explicit + contextScore(wanted, got);
+
+  let identityTier: IdentityTier;
+  if (artist === ARTIST_EXACT) identityTier = album === ALBUM_EXACT ? 'EXACT_ALL' : 'EXACT_CREDIT';
+  else if (artist === ARTIST_SHARED) identityTier = 'SHARED_CREDIT';
+  else if (artist === EXTRA_UNREQUESTED_ARTIST) identityTier = 'EXTRA_ARTIST';
+  else if (artist === CREDITS_DISAGREE) identityTier = 'WAIVED';
+  else identityTier = 'UNKNOWN';
+
+  const metadataBonus = explicit + contextScore(wanted, got);
+  return {
+    candidate,
+    score: BASE + artist + duration + album + metadataBonus,
+    identityTier,
+    albumEligible: !target.album?.trim() || album === ALBUM_EXACT,
+    closeDuration: duration === DURATION_TIGHT,
+    metadataBonus,
+  };
 }
 
 export function matches(candidate: MatchCandidate, title: string, artist: string, durationSec: number | null = null): boolean {
@@ -236,11 +387,26 @@ export function hasConflictingAlbums(candidates: MatchCandidate[], target: Match
 export function uniquelyMostCreditedCloseMatch<T extends MatchCandidate>(candidates: T[], target: MatchTarget): T | null {
   const close = candidates.filter((c) => withinSeconds(c, target, DURATION_LIMIT_SEC));
   if (close.length < 2) return null;
-  const counted = close.map((c) => ({ c, n: artistNames(c.artist).length }));
+  // GRIFFIN: count credited artists without treating bracketed aliases as extra credits
+  const counted = close.map((c) => ({ c, n: creditedArtists(c.artist).length }));
   const top = Math.max(...counted.map((x) => x.n));
   if (top < 2) return null;
   const winners = counted.filter((x) => x.n === top);
   return winners.length === 1 ? winners[0]!.c : null;
+}
+
+/** "3:45" or "1:02:03" as whole seconds; null for anything else. */
+export function secondsOf(text: string | null | undefined): number | null {
+  if (!text) return null;
+  const parts = text.trim().split(':');
+  if (parts.length < 2 || parts.length > 3) return null;
+  let total = 0;
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    total = total * 60 + Number(trimmed);
+  }
+  return total > 0 ? total : null;
 }
 
 export function withinSeconds(candidate: MatchCandidate, target: MatchTarget, seconds: number): boolean {
@@ -267,9 +433,16 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
   const context = new Set<string>();
   let text = normalize(raw);
 
+  // GRIFFIN: Portuguese featuring ("part. X", "part esp.")
+  text = text.replace(PT_BR_FEATURING, ' ');
+
+  // GRIFFIN: keep whole-parenthetical titles like "(Nice Dream)" and "(sic)"
+  const titleAsides: string[] = [];
   for (let pass = 0; pass < BRACKET_PASSES; pass++) {
     if (!BRACKETED_TEST.test(text)) continue;
     text = text.replace(BRACKETED, (_, inner: string) => {
+      const aside = titleAside(inner);
+      if (aside !== null) titleAsides.push(aside);
       classify(inner, versions, context);
       return ' ';
     });
@@ -288,7 +461,7 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
     if (isArtistName(head, artist)) {
       classify(head, versions, context);
       text = tail;
-    } else if (!hasFilingLatin(head) && hasFilingLatin(tail) && !isArtistName(tail, artist)) {
+    } else if (!hasFilingLatin(head) && hasFilingLatin(tail) && !isArtistName(tail, artist) && !isMrTake(tail)) {
       classify(head, versions, context);
       text = tail;
     } else {
@@ -298,14 +471,22 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
   }
 
   text = text.replace(FEATURING, ' ');
+
+  // GRIFFIN: rescue whole-parenthetical title when nothing remains outside brackets
+  if (titleWords(text).length === 0 && titleAsides.length > 0) {
+    const aside = titleAsides[0]!;
+    text = aside;
+    for (const w of titleWords(aside)) context.delete(w);
+  }
+
   const containsCJK = CJK.test(text);
 
-  let words = text.split(WORD_SPLIT).map(strip).filter((w) => w.length > 0 && !JOINING_WORDS.has(w));
+  let words = titleWords(text);
   while (words.length > 1) {
     const last = words.at(-1)!;
     if (TRAILING_NOISE.has(last)) words = words.slice(0, -1);
     else if (TRAILING_TAKES.has(last)) {
-      versions.add(last);
+      versions.add(VERSION_ALIASES[last] ?? last);
       words = words.slice(0, -1);
     } else break;
   }
@@ -314,12 +495,25 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
   return { words, core, versions, context };
 }
 
+function titleWords(text: string): string[] {
+  return text.split(WORD_SPLIT).map(strip).filter((w) => w.length > 0 && !JOINING_WORDS.has(w));
+}
+
+function titleAside(segment: string): string | null {
+  const aside = segment.replace(FEATURING, ' ');
+  const words = wordsOf(aside);
+  if (!words.length || words.every((w) => NOISE_WORDS.has(w))) return null;
+  if (NEUTRAL_SEGMENTS.has(words.join('')) || takeMarkers(aside).size > 0) return null;
+  return aside;
+}
+
 function classify(segment: string, versions: Set<string>, context: Set<string>): void {
   const words = wordsOf(segment);
   if (!words.length) return;
   if (NEUTRAL_SEGMENTS.has(words.join(''))) return;
-  const marks = words.filter((w) => VERSION_WORDS.has(w));
-  if (marks.length) {
+  // GRIFFIN: use compound/dash/MR-aware takeMarkers with KR/JP/EN aliases
+  const marks = takeMarkers(segment);
+  if (marks.size) {
     marks.forEach((m) => versions.add(m));
     return;
   }
@@ -479,26 +673,91 @@ export function romajiOf(text: string): string {
 
 // ── Artist ─────────────────────────────────────────────────────────────────
 
+const artistNameSetKey = (names: string[][]) => names.map((n) => n.join(' ')).sort().join('|');
+
 function artistScore(wanted: string, got: string): number | null {
   const want = artistNames(wanted);
   const have = artistNames(got);
   if (!want.length || !have.length) return 0;
   if (!sharesArtist(wanted, got)) return null;
-  const key = (names: string[][]) => names.map((n) => n.join(' ')).sort().join('|');
-  return key(want) === key(have) ? ARTIST_EXACT : ARTIST_SHARED;
+  return artistNameSetKey(want) === artistNameSetKey(have) ? ARTIST_EXACT : ARTIST_SHARED;
 }
 
 /** The credited artists, each as its own list of words; a Set in Kotlin, de-duplicated here. */
 export function artistNames(value: string): string[][] {
+  // GRIFFIN: preserve bracketed aliases ("아이유(IU)") and opening-bracket names ("(G)I-DLE")
+  const [credit, asides] = splitAsides(value);
+  return namesIn([credit, ...asides]);
+}
+
+function creditedArtists(value: string): string[][] {
+  const [credit, asides] = splitAsides(value);
+  return namesIn([credit, ...asides.filter((aside) => GUEST_ASIDE.test(aside.trim()))]);
+}
+
+function splitAsides(value: string): [string, string[]] {
+  let outside = foldLatin(normalize(value)).replace(OPENING_BRACKET, '$1$2');
+  const aliases: string[] = [];
+  for (let pass = 0; pass < BRACKET_PASSES; pass++) {
+    outside = outside.replace(BRACKETED, (_, inside: string) => {
+      if (!inside.split(WORD_SPLIT).every((w) => !w || ARTIST_NOISE_WORDS.has(w))) aliases.push(inside);
+      return ' ';
+    });
+  }
+  return [outside, aliases];
+}
+
+function namesIn(credits: string[]): string[][] {
   const seen = new Map<string, string[]>();
-  for (const name of foldLatin(normalize(value)).split(ARTIST_SEPARATORS)) {
-    const words = name.split(WORD_SPLIT).map(strip).filter((w) => [...w].length > 1);
-    if (words.length) seen.set(words.join(' '), words);
+  for (const credit of credits) {
+    for (const name of credit.split(ARTIST_SEPARATORS)) {
+      const words = name.split(WORD_SPLIT).map(strip).filter((w) => w.length > 0);
+      // GRIFFIN: keep 1-char CJK artist names ("비") and 1-char standalone names ("V")
+      const kept = words.filter((w) => [...w].length > 1 || containsCJKChar(w));
+      const finalWords = kept.length ? kept : words;
+      if (finalWords.length) seen.set(finalWords.join(' '), finalWords);
+    }
   }
   return [...seen.values()];
 }
 
-const sameArtist = (a: string[], b: string[]) => runOf(a, b) || runOf(b, a);
+function sameArtist(a: string[], b: string[]): boolean {
+  if (runOf(a, b) || runOf(b, a)) return true;
+  // GRIFFIN: space-insensitive Latin/romanised comparison for 4+ char names ("LEE YOUNGJI" vs "Lee Young Ji")
+  const joined = a.join('');
+  return [...joined].length >= 4 && joined === b.join('');
+}
+
+function canWaiveArtistCredit(target: MatchTarget, row: MatchCandidate, wantedTitle: TitleParts): boolean {
+  if (wantedTitle.words.length < 2) return false;
+  return [target.title, target.artist ?? '', row.title, row.artist, target.album ?? '', row.album ?? ''].every((field) =>
+    isAllLatinLetters(normalize(field)),
+  );
+}
+
+function hasExtraArtist(target: MatchTarget, row: MatchCandidate): boolean {
+  const guests = (title: string): string[][] => {
+    const seen = new Map<string, string[]>();
+    for (const m of normalize(title).matchAll(FEATURED_NAMES)) {
+      for (const n of creditedArtists(m[1] ?? '')) seen.set(n.join(' '), n);
+    }
+    return [...seen.values()];
+  };
+  const featured = guests(row.title);
+  const credits = creditedArtists(row.artist);
+  const extraCredit = credits.length > 1;
+  if (!extraCredit && !featured.length) return false;
+  const asked = [...artistNames(target.artist ?? ''), ...guests(target.title)];
+  const requested = (name: string[]) => asked.some((a) => sameArtist(a, name));
+  if (featured.some((f) => !requested(f))) return true;
+  if (!extraCredit || credits.every(requested)) return false;
+  return normalize(row.artist)
+    .split(ARTIST_SEPARATORS)
+    .some((credit) => {
+      const names = artistNames(credit);
+      return names.length > 0 && !names.some(requested);
+    });
+}
 
 function runOf(outer: string[], inner: string[]): boolean {
   if (!inner.length || inner.length > outer.length) return false;
@@ -530,7 +789,12 @@ function explicitScore(wanted: boolean | null, got: boolean | null): number | nu
 }
 
 export function albumVersionMarkers(album: string | null | undefined): Set<string> {
-  return album?.trim() ? parseTitle(album).versions : new Set();
+  if (!album?.trim()) return new Set();
+  // GRIFFIN: include NOVOCAL_TAKES and voice-synth markers from album names (969924f3)
+  const text = normalize(album);
+  const marks = union(parseTitle(album).versions, intersect(takeMarkers(text), NOVOCAL_TAKES));
+  if (hasVoiceSynth(normalize, album, '', null)) marks.add('vocaloid');
+  return marks;
 }
 
 function albumKey(value: string | null | undefined): string | null {

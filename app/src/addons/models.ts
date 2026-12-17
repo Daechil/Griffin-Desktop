@@ -5,6 +5,16 @@
  * odd field costs that field, never the whole answer.
  */
 
+// GRIFFIN: per-addon custom User-Agent sanitization & configuration support
+import { sanitizeUserAgent } from '@bitchord/shared/griffin/addonUserAgent';
+
+export { sanitizeUserAgent };
+
+export interface AddonUserAgentOption {
+  /** Optional custom HTTP User-Agent header sent for this addon's requests. */
+  userAgent?: string;
+}
+
 // ── Lenient readers ─────────────────────────────────────────────────────────
 
 type Json = Record<string, unknown>;

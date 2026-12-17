@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
@@ -116,8 +116,10 @@ function healthLine(health: AddonHealth | undefined, pending: boolean): { text: 
 
 function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean; last: boolean }) {
   const [confirming, setConfirming] = useState(false);
+  // GRIFFIN: allow editing per-addon custom User-Agent on existing addons
+  const [editingUa, setEditingUa] = useState(false);
   const health = useQuery({
-    queryKey: ['addons', 'health', source.id, source.baseUrl, source.pickedQuality],
+    queryKey: ['addons', 'health', source.id, source.baseUrl, source.pickedQuality, source.userAgent ?? ''],
     queryFn: () => checkHealth(source),
     staleTime: 60_000,
     enabled: source.enabled,
@@ -140,6 +142,8 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
           <span className={`${settingsUi.rowDetail} truncate`}>{host}</span>
           <span className={`${settingsUi.rowDetail} ${line.tone}`}>{line.text}</span>
           {source.bitchordAuth === true && <span className={settingsUi.rowDetail}>Asks for BitChord verification</span>}
+          {/* GRIFFIN: show custom User-Agent badge when configured */}
+          {source.userAgent && <span className={`${settingsUi.rowDetail} truncate`}>User-Agent: {source.userAgent}</span>}
         </div>
       </div>
       <div className="flex flex-none items-center gap-1.5">
@@ -151,6 +155,10 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
             onChange={(value) => addonsEditor.setPickedQuality(source.id, value === source.qualityOptions[0]!.value ? null : value)}
           />
         )}
+        {/* GRIFFIN: edit custom User-Agent button */}
+        <button className={iconButton} onClick={() => setEditingUa(true)} aria-label={`Edit User-Agent for ${addonName(source)}`}>
+          <Pencil size={14} />
+        </button>
         <button className={iconButton} disabled={first} onClick={() => addonsEditor.move(source.id, -1)} aria-label="Ask it earlier">
           <ChevronUp size={16} />
         </button>
@@ -168,6 +176,12 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
           aria-label={`Use ${addonName(source)}`}
         />
       </div>
+      {editingUa && (
+        <EditUserAgentDialog
+          source={source}
+          onClose={() => setEditingUa(false)}
+        />
+      )}
       {confirming && (
         <ConfirmDialog
           title={`Remove ${addonName(source)}?`}
@@ -206,13 +220,55 @@ function AddAddon() {
   );
 }
 
+// GRIFFIN: dialog for editing an existing addon's optional custom User-Agent
+function EditUserAgentDialog({ source, onClose }: { source: AddonConfig; onClose: () => void }) {
+  const [userAgent, setUserAgent] = useState(source.userAgent ?? '');
+  const submit = () => {
+    addonsEditor.setUserAgent(source.id, userAgent);
+    toast(userAgent.trim() ? `Updated User-Agent for ${addonName(source)}` : `Reset User-Agent for ${addonName(source)}`);
+    onClose();
+  };
+  return (
+    <Dialog
+      title={`User-Agent for ${addonName(source)}`}
+      description="Optional custom User-Agent header for this addon's requests. Leave blank to use the default Griffin User-Agent."
+      onClose={onClose}
+      onSubmit={submit}
+      actions={
+        <>
+          <DialogButton onClick={onClose}>Cancel</DialogButton>
+          <DialogButton tone="primary" type="submit">
+            Save
+          </DialogButton>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        <input
+          className={dialogField}
+          type="text"
+          placeholder="Default Griffin User-Agent"
+          value={userAgent}
+          spellCheck={false}
+          autoComplete="off"
+          autoFocus
+          onChange={(e) => setUserAgent(e.currentTarget.value)}
+          aria-label="Custom User-Agent (optional)"
+        />
+      </div>
+    </Dialog>
+  );
+}
+
 function AddAddonDialog({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState('');
+  // GRIFFIN: optional per-addon custom User-Agent field
+  const [userAgent, setUserAgent] = useState('');
   const add = useMutation({
-    mutationFn: async (raw: string) => {
-      const duplicate = duplicateOf(raw);
+    mutationFn: async (input: { raw: string; customUserAgent: string }) => {
+      const duplicate = duplicateOf(input.raw);
       if (duplicate) throw new Error(`${addonName(duplicate)} already uses this address`);
-      return identifyAddon(raw);
+      return identifyAddon(input.raw, undefined, input.customUserAgent);
     },
     onSuccess: (source) => {
       addonsEditor.add(source);
@@ -221,7 +277,7 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
     },
   });
   const submit = () => {
-    if (url.trim() && !add.isPending) add.mutate(url.trim());
+    if (url.trim() && !add.isPending) add.mutate({ raw: url.trim(), customUserAgent: userAgent });
   };
   return (
     <Dialog
@@ -238,7 +294,7 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
         </>
       }
     >
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2">
         <input
           className={dialogField}
           type="url"
@@ -253,6 +309,20 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
           }}
           aria-label="Addon URL"
           aria-invalid={!!add.error}
+        />
+        {/* GRIFFIN: optional custom User-Agent input */}
+        <input
+          className={dialogField}
+          type="text"
+          placeholder="Custom User-Agent (optional)"
+          value={userAgent}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(e) => {
+            setUserAgent(e.currentTarget.value);
+            add.reset();
+          }}
+          aria-label="Custom User-Agent (optional)"
         />
         {add.error && <span className="type-callout text-red">{add.error.message}</span>}
       </div>

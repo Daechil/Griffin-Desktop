@@ -1,0 +1,193 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AddonConfig } from '@/addons/store';
+import type { AddonStream, AddonTrack } from '@/addons/models';
+import {
+  configureOriginalNames,
+  registerTier3Resolver,
+  resetOriginalNamesForTest,
+} from './originalNames';
+
+const manifestMock = vi.fn();
+const searchMock = vi.fn();
+const streamMock = vi.fn();
+
+const testSource: AddonConfig = {
+  id: 'addon-1',
+  baseUrl: 'https://addon.example',
+  label: 'Test Lossless Addon',
+  enabled: true,
+  qualityOptions: [],
+  pickedQuality: null,
+  bitchordAuth: null,
+  downloadsAllowed: true,
+};
+
+vi.mock('@/addons/store', () => ({
+  ensureAddonsLoaded: async () => {},
+  useAddons: { getState: () => ({ playFromAddons: true }) },
+  activeAddons: () => [testSource],
+  addonById: (id: string) => (id === testSource.id ? testSource : null),
+  addonName: (s: AddonConfig) => s.label,
+  clientFor: () => ({
+    manifest: manifestMock,
+    search: searchMock,
+    stream: streamMock,
+    clearCompletedTrackCalls: () => {},
+  }),
+  lengthSlackSec: () => 5,
+  recordPolicy: () => {},
+}));
+
+const { addonStreamFor } = await import('@/addons/resolve');
+
+const makeRow = (overrides: Partial<AddonTrack> & { id: string; title: string; artist: string }): AddonTrack => ({
+  album: '',
+  durationSec: 180,
+  artwork: null,
+  format: 'flac',
+  audioQuality: 'LOSSLESS',
+  streamURL: null,
+  isDolbyAtmos: false,
+  isHiRes: false,
+  ...overrides,
+});
+
+const flacStream = (id: string): AddonStream => ({
+  url: `https://cdn.example/${id}.flac`,
+  format: 'flac',
+  qualityText: 'LOSSLESS FLAC',
+  statedCodec: 'flac',
+  statedContainer: 'flac',
+  mimeType: 'audio/flac',
+  transport: null,
+  isEncrypted: false,
+  sampleRateHz: 44_100,
+  bits: 16,
+  kbps: null,
+  isDolbyAtmos: false,
+  error: null,
+});
+
+describe('addonStreamFor strict guards & OriginalNames fallback integration', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetOriginalNamesForTest();
+    manifestMock.mockReset().mockResolvedValue({ downloadsAllowed: true });
+    searchMock.mockReset();
+    streamMock.mockReset().mockImplementation(async (id: string) => flacStream(id));
+  });
+
+  afterEach(() => {
+    resetOriginalNamesForTest();
+  });
+
+  it('unnamed artist guard skips addon search and OriginalNames completely', async () => {
+    const fetchYouTubeEnglish = vi.fn();
+    const searchAppleMusic = vi.fn();
+    configureOriginalNames({ transport: { fetchYouTubeEnglish, searchAppleMusic } });
+
+    for (const artist of ['', 'Unknown', ' Unknown Artist ', 'UNKNOWN ARTIST(S)']) {
+      const result = await addonStreamFor({ title: 'Dramaturgy', artist, durationSec: 238, album: null });
+      expect(result).toBeNull();
+    }
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(fetchYouTubeEnglish).not.toHaveBeenCalled();
+    expect(searchAppleMusic).not.toHaveBeenCalled();
+  });
+
+  it('retries localized Hangul miss with English OriginalNames within ±3s', async () => {
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue({ title: 'Through the Night', artist: 'IU' }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    searchMock.mockImplementation(async (query: string) => {
+      if (query.toLowerCase().includes('through the night')) {
+        return [
+          makeRow({ id: 'far', title: 'Through the Night', artist: 'IU', durationSec: 260 }),
+          makeRow({ id: 'near', title: 'Through the Night', artist: 'IU', durationSec: 255 }),
+        ];
+      }
+      return [];
+    });
+
+    const resolved = await addonStreamFor({
+      videoId: 'BzYnNdJhZQw',
+      title: '밤편지',
+      artist: '아이유(IU)',
+      durationSec: 253,
+      album: null,
+    });
+    expect(resolved?.trackId).toBe('near');
+  });
+
+  it('matches spaced Lee Young Ji via LEE YOUNGJI fallback while rejecting Trip Lee', async () => {
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue({ title: 'ROBOT', artist: 'LEE YOUNGJI' }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    searchMock.mockImplementation(async (query: string) => {
+      switch (query.toLowerCase()) {
+        case 'robot':
+          return [makeRow({ id: 'wrong', title: 'Robot', artist: 'Trip Lee', durationSec: 210 })];
+        case 'robot lee youngji':
+          return [
+            makeRow({ id: 'wrong-trip', title: 'Robot', artist: 'Trip Lee', durationSec: 210 }),
+            makeRow({ id: 'right-robot', title: 'ROBOT', artist: 'Lee Young Ji', durationSec: 210 }),
+          ];
+        default:
+          return [];
+      }
+    });
+
+    const resolved = await addonStreamFor({
+      videoId: 'RobotYtId11',
+      title: 'ROBOT',
+      artist: '이영지',
+      durationSec: 210,
+      album: null,
+    });
+    expect(resolved?.trackId).toBe('right-robot');
+  });
+
+  it('never awaits Tier 3 during realtime playback, but permits Tier 3 on offline download', async () => {
+    const tier3 = vi.fn().mockResolvedValue({ kind: 'found', title: 'Some', artist: 'BOL4' });
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue(null),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    registerTier3Resolver(tier3);
+    searchMock.mockImplementation(async (query: string) => {
+      if (query.toLowerCase().includes('some')) {
+        return [makeRow({ id: 'bol4-some', title: 'Some', artist: 'BOL4', durationSec: 181 })];
+      }
+      return [];
+    });
+
+    // Realtime playback path: Tier 3 is NOT called
+    const live = await addonStreamFor({ title: '썸 탈꺼야', artist: '볼빨간사춘기', durationSec: 181, album: null });
+    expect(live).toBeNull();
+    expect(tier3).not.toHaveBeenCalled();
+
+    // Offline download path: Tier 3 IS permitted
+    const download = await addonStreamFor(
+      { title: '썸 탈꺼야', artist: '볼빨간사춘기', durationSec: 181, album: null },
+      undefined,
+      { forDownload: true },
+    );
+    expect(download?.trackId).toBe('bol4-some');
+    expect(tier3).toHaveBeenCalledTimes(1);
+  });
+});

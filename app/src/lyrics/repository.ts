@@ -7,6 +7,8 @@ import { artistForLyricsSearch, forLyricsSearch, sourceById, type LyricsSourceId
 import { writeLrc } from './lrc';
 import { writeTtml } from './ttml';
 import { desktop } from '@/desktop';
+// GRIFFIN: multilingual OriginalNames fallback when localized/CJK lyrics lookup misses
+import { forCrossCatalogue } from '@/griffin/originalNames';
 import { useDownloads } from '@/playback/downloadedStore';
 
 /**
@@ -161,96 +163,118 @@ export async function lookupLyrics(
   }
   if (!sequence.length) return null;
 
-  const query: providers.LyricsQuery = {
-    videoId: track.videoId,
-    title: forLyricsSearch(track.title),
-    artist: artistForLyricsSearch(track.artist),
-    durationMs: track.durationMs,
-    album: track.album,
-    isrc: isrcs.get(track.videoId) ?? null,
-  };
-  let hit: providers.BiniHit | null = null;
-  if (!query.isrc && sequence.includes('bini')) {
-    hit = await withTimeout(providers.biniIdentify(query).catch(() => null), IDENTIFY_TIMEOUT_MS);
-    if (hit?.isrc) {
-      remember(track.videoId, hit.isrc);
-      query.isrc = hit.isrc;
+  const runPass = async (title: string, artist: string): Promise<LyricsResult | null> => {
+    const query: providers.LyricsQuery = {
+      videoId: track.videoId,
+      title: forLyricsSearch(title),
+      artist: artistForLyricsSearch(artist),
+      durationMs: track.durationMs,
+      album: track.album,
+      isrc: isrcs.get(track.videoId) ?? null,
+    };
+    let hit: providers.BiniHit | null = null;
+    if (!query.isrc && sequence.includes('bini')) {
+      hit = await withTimeout(providers.biniIdentify(query).catch(() => null), IDENTIFY_TIMEOUT_MS);
+      if (hit?.isrc) {
+        remember(track.videoId, hit.isrc);
+        query.isrc = hit.isrc;
+      }
     }
-  }
 
-  const documents = new Map<string, Promise<string | null>>();
-  const get: providers.SharedGet = (url) => {
-    let pending = documents.get(url);
-    if (!pending) {
-      pending = lyricsGet(url);
-      documents.set(url, pending);
-    }
-    return pending;
-  };
+    const documents = new Map<string, Promise<string | null>>();
+    const get: providers.SharedGet = (url) => {
+      let pending = documents.get(url);
+      if (!pending) {
+        pending = lyricsGet(url);
+        documents.set(url, pending);
+      }
+      return pending;
+    };
 
-  const fetchFrom = (source: LyricsSourceId): Promise<Parsed | null> => {
-    switch (source) {
-      case 'lrc-red':
-        return providers.lrcRed(query, get);
-      case 'bini':
-        return providers.bini(query, get, hit).then((found) => {
-          remember(track.videoId, found?.isrc);
-          return found;
+    const fetchFrom = (source: LyricsSourceId): Promise<Parsed | null> => {
+      switch (source) {
+        case 'lrc-red':
+          return providers.lrcRed(query, get);
+        case 'bini':
+          return providers.bini(query, get, hit).then((found) => {
+            remember(track.videoId, found?.isrc);
+            return found;
+          });
+        case 'better-lyrics':
+          return providers.betterLyrics(query);
+        case 'better-lyrics-portato':
+          return providers.betterLyricsPortato(query);
+        case 'lyrics-plus':
+          return providers.lyricsPlus(query);
+        case 'unison':
+          return providers.unison(query);
+        case 'youtube-captions':
+          return providers.youtubeCaptions(query);
+        case 'youtube-music':
+          return providers.youtubeMusicLyrics(query);
+        case 'kugou':
+          return providers.kugou(query);
+        case 'lrclib':
+          return providers.lrclib(query);
+        case 'genius':
+          return providers.genius(query);
+      }
+    };
+
+    const run = (source: LyricsSourceId) => {
+      onSource?.(source, 'pending');
+      return fetchFrom(source)
+        .catch(() => null)
+        .then((parsed) => {
+          // An instrumental's notice is no lyrics, from whichever source relays it (QQ through Portato, KuGou).
+          const result = parsed?.lines.some((l) => l.text.trim()) && !isInstrumentalNotice(parsed.lines) ? toResult(source, parsed) : null;
+          onSource?.(source, result ? 'found' : 'missing');
+          return result;
         });
-      case 'better-lyrics':
-        return providers.betterLyrics(query);
-      case 'better-lyrics-portato':
-        return providers.betterLyricsPortato(query);
-      case 'lyrics-plus':
-        return providers.lyricsPlus(query);
-      case 'unison':
-        return providers.unison(query);
-      case 'youtube-captions':
-        return providers.youtubeCaptions(query);
-      case 'youtube-music':
-        return providers.youtubeMusicLyrics(query);
-      case 'kugou':
-        return providers.kugou(query);
-      case 'lrclib':
-        return providers.lrclib(query);
-      case 'genius':
-        return providers.genius(query);
+    };
+
+    // Genius starts lazily: only if it's reached.
+    const racing = sequence.map((source) => ({ source, job: source === 'genius' ? null : run(source) }));
+    let lineSynced: LyricsResult | null = null;
+    let plain: LyricsResult | null = null;
+    let foundWinner: LyricsResult | null = null;
+    for (const entry of racing) {
+      if (entry.source === 'genius' && (lineSynced || plain)) continue;
+      const found = await (entry.job ?? run(entry.source));
+      if (!found) continue;
+      if (found.wordSynced) {
+        foundWinner = found;
+        break;
+      }
+      if (found.synced && !preferSyllables) {
+        foundWinner = found;
+        break;
+      }
+      if (found.synced) lineSynced ??= found;
+      else plain ??= found;
     }
+    return foundWinner ?? lineSynced ?? plain;
   };
 
-  const run = (source: LyricsSourceId) => {
-    onSource?.(source, 'pending');
-    return fetchFrom(source)
-      .catch(() => null)
-      .then((parsed) => {
-        // An instrumental's notice is no lyrics, from whichever source relays it (QQ through Portato, KuGou).
-        const result = parsed?.lines.some((l) => l.text.trim()) && !isInstrumentalNotice(parsed.lines) ? toResult(source, parsed) : null;
-        onSource?.(source, result ? 'found' : 'missing');
-        return result;
-      });
-  };
-
-  // Genius starts lazily: only if it's reached.
-  const racing = sequence.map((source) => ({ source, job: source === 'genius' ? null : run(source) }));
-  let lineSynced: LyricsResult | null = null;
-  let plain: LyricsResult | null = null;
-  let winner: LyricsResult | null = null;
-  for (const entry of racing) {
-    if (entry.source === 'genius' && (lineSynced || plain)) continue;
-    const found = await (entry.job ?? run(entry.source));
-    if (!found) continue;
-    if (found.wordSynced) {
-      winner = found;
-      break;
-    }
-    if (found.synced && !preferSyllables) {
-      winner = found;
-      break;
-    }
-    if (found.synced) lineSynced ??= found;
-    else plain ??= found;
+  let winner = await runPass(track.title, track.artist);
+  // GRIFFIN: on a full miss, retry with resolved English/original names (free tiers only, never blocks on Tier 3)
+  if (!winner && !only) {
+    await forCrossCatalogue({
+      videoId: track.videoId,
+      title: track.title,
+      artist: track.artist,
+      durationSec: track.durationMs > 0 ? Math.round(track.durationMs / 1000) : null,
+      allowTier3: false,
+      onCandidate: async (alt) => {
+        const retried = await runPass(alt.title, alt.artist);
+        if (retried) {
+          winner = retried;
+          return true;
+        }
+        return false;
+      },
+    });
   }
-  winner ??= lineSynced ?? plain;
   cache.set(key, { at: Date.now(), result: winner });
   return winner;
 }

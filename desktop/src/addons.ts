@@ -12,6 +12,8 @@ import {
   type BridgeRequest,
   type BridgeResponse,
 } from '@bitchord/shared/bridge';
+// GRIFFIN: default Griffin User-Agent & sanitized per-addon User-Agent header builder
+import { defaultGriffinUserAgent, resolveAddonRequestHeaders } from '@bitchord/shared/griffin/addonUserAgent';
 
 /**
  * Addons on the desktop app (AddonClient.kt and AddonAuth.kt on Android).
@@ -327,7 +329,8 @@ function authState(): AddonAuthState {
 
 // ---- Addon requests --------------------------------------------------------------
 
-const USER_AGENT = () => `BitChord/v${app.getVersion()} (desktop; ${process.platform})`;
+// GRIFFIN: default Griffin User-Agent (overridden when an addon configures a custom UA)
+const USER_AGENT = () => defaultGriffinUserAgent(app.getVersion(), process.platform);
 
 /**
  * One addon GET. A `401` carrying `WWW-Authenticate: BitChord` is the addon
@@ -349,7 +352,8 @@ async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
   let authRetries = 0;
   let rejected: string | null = null;
   for (;;) {
-    const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': USER_AGENT(), ...(params.headers ?? {}) };
+    // GRIFFIN: apply sanitized per-addon custom User-Agent or default Griffin UA
+    const headers = resolveAddonRequestHeaders(USER_AGENT(), params.headers, params.userAgent);
     let sentToken: string | null = null;
     if (auth) {
       Object.assign(headers, await authHeaders(url, rejected));

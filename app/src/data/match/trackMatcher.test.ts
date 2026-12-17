@@ -32,9 +32,11 @@ describe('TrackMatcher', () => {
     expect(matches(song('좋은 날', 'IU'), '좋은날', 'IU')).toBe(true);
   });
 
-  it('keeps substring matching strict for short Unicode titles', () => {
+  it('bans title substring matching across all lengths (Griffin strict rule)', () => {
+    // GRIFFIN: substring matching is intentionally banned (969924f3) so "Some" never matches "Someday".
     expect(matches(song('愛情', 'Artist'), '愛', 'Artist')).toBe(false);
     expect(matches(song('봄날', 'Artist'), '봄', 'Artist')).toBe(false);
+    expect(matches(song('Someday (feat. Ha Hyun Sang)', 'BOL4', '3:02'), 'Some', 'BOL4', 181)).toBe(false);
   });
 
   it('matches a film credit against a bare catalogue listing', () => {
@@ -59,17 +61,34 @@ describe('TrackMatcher', () => {
     expect(matches(song('Numb / Encore', 'Jay-Z & Linkin Park'), 'Numb / Encore', 'Linkin Park')).toBe(true);
   });
 
-  it('accepts a composer credit against a singer credit on an exact runtime, and only then', () => {
-    expect(matches(song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53'), 'Jhak Maar Ke', 'Pritam', 233)).toBe(true);
-    expect(matches(song('Jhak Maar Ke', 'Leo Lz Mix', '4:01'), 'Jhak Maar Ke', 'Pritam', 233)).toBe(false);
-    expect(matches(song('Jhak Maar Ke', 'Neeraj Shridhar'), 'Jhak Maar Ke', 'Pritam')).toBe(false);
-    expect(matches(song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53'), 'Jhak Maar Ke', 'Pritam', null)).toBe(false);
+  it('accepts a composer credit against a singer credit only on exact album and <=1s runtime (Griffin strict waiver)', () => {
+    // GRIFFIN: updated from upstream (969924f3) — artist credit waiver strictly requires >=2 Latin words,
+    // matching album, and CREDIT_OVERRIDE_SEC = 1. Without a matching album, different artists are rejected.
+    expect(
+      best([song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53', 'Desi Boyz')], {
+        title: 'Jhak Maar Ke',
+        artist: 'Pritam',
+        durationSec: 233,
+        album: 'Desi Boyz',
+      }),
+    ).not.toBeNull();
+    expect(matches(song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53'), 'Jhak Maar Ke', 'Pritam', 233)).toBe(false);
+    expect(matches(song('Jhak Maar Ke', 'Leo Lz Mix', '4:01', 'Desi Boyz'), 'Jhak Maar Ke', 'Pritam', 233)).toBe(false);
+    expect(matches(song('Jhak Maar Ke', 'Neeraj Shridhar', undefined, 'Desi Boyz'), 'Jhak Maar Ke', 'Pritam')).toBe(false);
+    expect(matches(song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53', 'Desi Boyz'), 'Jhak Maar Ke', 'Pritam', null)).toBe(false);
   });
 
   it('prefers a credited match over a runtime-vouched one', () => {
-    const vouched = song('Jhak Maar Ke', 'Some Uploader', '3:53');
-    const credited = song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53');
-    expect(best([vouched, credited], { title: 'Jhak Maar Ke', artist: 'Pritam, Neeraj Shridhar', durationSec: 233 })).toBe(credited);
+    const vouched = song('Jhak Maar Ke', 'Some Uploader', '3:53', 'Desi Boyz');
+    const credited = song('Jhak Maar Ke', 'Neeraj Shridhar', '3:53', 'Desi Boyz');
+    expect(
+      best([vouched, credited], {
+        title: 'Jhak Maar Ke',
+        artist: 'Pritam, Neeraj Shridhar',
+        durationSec: 233,
+        album: 'Desi Boyz',
+      }),
+    ).toBe(credited);
   });
 
   it('refuses an artist whose name merely contains the one asked for', () => {

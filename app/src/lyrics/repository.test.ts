@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
+import { configureOriginalNames, resetOriginalNamesForTest } from '@/griffin/originalNames';
 import { line } from './model';
-import { lookupLyrics } from './repository';
+import { forgetLyrics, lookupLyrics } from './repository';
 import { useLyricsSettings } from './settings';
 
 vi.mock('./http', () => ({ lyricsGet: async () => null }));
 vi.mock('./providers', () => ({
-  lrclib: async () => ({ lines: [line(1000, 'line timed')], ttml: '<tt/>' }),
+  lrclib: async (query: { title: string }) =>
+    query.title === '밤편지' ? null : { lines: [line(1000, 'line timed')], ttml: '<tt/>' },
   // QQ's stand-in for an instrumental: "this song has no lyrics, please enjoy".
   betterLyricsPortato: async () => ({
     lines: [line(0, '此歌曲为没有填词的纯音乐，请您欣赏', { words: [{ startMs: 0, endMs: 5000, text: '此歌曲为没有填词的纯音乐，请您欣赏', syllables: [] }] })],
@@ -33,5 +35,27 @@ describe('lookupLyrics', () => {
     const track = { videoId: 'instrumenta', title: 'Instrumental', artist: 'Artist', durationMs: 180_000, album: null };
 
     expect((await lookupLyrics(track))?.source).toBe('lrclib');
+  });
+
+  // GRIFFIN: multilingual OriginalNames fallback on Hangul lyrics miss
+  it('retries with OriginalNames when a Hangul lyrics lookup misses', async () => {
+    forgetLyrics();
+    localStorage.clear();
+    resetOriginalNamesForTest();
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue({ title: 'Through the Night', artist: 'IU' }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    try {
+      useLyricsSettings.setState({ order: ['lrclib'], disabled: [], preferSyllables: false });
+      const track = { videoId: 'BzYnNdJhZQw', title: '밤편지', artist: '아이유(IU)', durationMs: 253_000, album: null };
+      expect((await lookupLyrics(track))?.source).toBe('lrclib');
+    } finally {
+      resetOriginalNamesForTest();
+    }
   });
 });

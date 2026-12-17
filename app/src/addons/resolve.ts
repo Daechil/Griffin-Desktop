@@ -1,9 +1,25 @@
-import { queries, ranked, sharesArtist, withinSeconds, type MatchTarget } from '@/data/match/trackMatcher';
+import {
+  canCompareQualityWith,
+  compareConfidence,
+  eligibleRows,
+  isUnnamed,
+  preferredRows,
+  queries,
+  rankedForSource,
+  sharesArtist,
+  withinSeconds,
+  type MatchCandidate,
+  type MatchTarget,
+  type ScoredMatch,
+} from '@/data/match/trackMatcher';
+// GRIFFIN: multilingual OriginalNames fallback (Tier 1 YT hl=en, Tier 2 Apple Music US ±3s, offline Tier 3)
+import { FALLBACK_LENGTH_SEC, forCrossCatalogue } from '@/griffin/originalNames';
 import { trackLog } from '@/playback/trackLog';
 import { AddonNotFound } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, statesNothingLossy, summary, unplayable, type StreamFormat } from './format';
 import type { AddonStream, AddonTrack } from './models';
 import { activeAddons, addonById, addonName, clientFor, ensureAddonsLoaded, lengthSlackSec, recordPolicy, useAddons, type AddonConfig } from './store';
+import { selectBestAvailable } from './upgrade';
 
 /**
  * From a queued track to an addon's copy of it (SourceResolver.kt). The
@@ -26,6 +42,8 @@ export interface ResolvedAddonStream {
   trackId: string;
   /** Not what was asked for (lossy when lossless was wanted): a floor, used if nothing better turns up. */
   belowRequest: boolean;
+  // GRIFFIN: preserve ScoredMatch for cross-source same-recording Hi-Res guard
+  match?: ScoredMatch<MatchCandidate>;
 }
 
 /** Search rows asked for per query (MATCH_CANDIDATES), rows opened per source (STREAM_ATTEMPTS). */
@@ -144,18 +162,25 @@ const emptyStream: AddonStream = {
 
 // ── Matching a queued track ──────────────────────────────────────────────────────
 
-const candidate = (row: AddonTrack) => ({ title: row.title, artist: row.artist, durationSec: row.durationSec, album: row.album || null });
+const candidate = (row: AddonTrack): MatchCandidate => ({
+  title: row.title,
+  artist: row.artist,
+  durationSec: row.durationSec,
+  album: row.album || null,
+});
 
-/**
- * Rows in the order worth opening (SourceResolver.preferred): the same
- * recording by runtime first, then lossless ahead of lossy and hi-res ahead
- * of CD quality. Immersive rows go last: this computer can't decode them.
- */
-function preferred(matches: AddonTrack[], target: MatchTarget, sameLengthSec: number): AddonTrack[] {
-  const sameLength = matches.filter((m) => withinSeconds(candidate(m), target, sameLengthSec));
-  const eligible = sameLength.length ? sameLength : matches;
-  const rank = (m: AddonTrack) => (m.isDolbyAtmos ? -1 : qualityTier(`${m.audioQuality} ${m.format}`) !== 'LOSSLESS' ? 0 : m.isHiRes ? 2 : 1);
-  return [...eligible].sort((a, b) => rank(b) - rank(a));
+// GRIFFIN: same-recording Hi-Res peer guard (DesktopSourceRegistry.preferredScored)
+export function preferredScored<T extends MatchCandidate & { row: AddonTrack }>(
+  matches: ScoredMatch<T>[],
+  target: MatchTarget,
+  sameLengthSec: number,
+  wantsLossless = true,
+): ScoredMatch<T>[] {
+  const eligible = eligibleRows(matches, target, sameLengthSec);
+  if (!wantsLossless) return eligible;
+  const rank = (m: AddonTrack) =>
+    m.isDolbyAtmos ? -1 : qualityTier(`${m.audioQuality} ${m.format}`) !== 'LOSSLESS' ? 0 : m.isHiRes ? 2 : 1;
+  return preferredRows(eligible, (c) => rank(c.row));
 }
 
 /** Segmented (DASH/HLS) copies a download can assemble into one file. */
@@ -179,53 +204,107 @@ async function matchAndStream(
   signal?: AbortSignal,
   opts: { forDownload?: boolean; requireLossless?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
+  // GRIFFIN: unnamed artist guard — keep YouTube original, never substitute via addon
+  if (isUnnamed(target.artist)) return null;
   const client = clientFor(source);
   const name = addonName(source);
   // Refreshes the stored policy (auth, quality choices) from the cached manifest, as the phone does per request.
   void client.manifest().then((m) => recordPolicy(source.id, m), () => {});
-  for (const query of queries(target)) {
-    if (signal?.aborted) return null;
-    let found: AddonTrack[];
-    try {
-      found = await client.search(query, target.title, target.artist ?? '');
-    } catch (error) {
-      trackLog.w(`${name}: search failed: ${describe(error)}`);
-      return null;
-    }
-    const usable = found.filter((r) => r.id && r.title).slice(0, MATCH_CANDIDATES);
-    usable.forEach((row) => remember(source.id, row));
-    let matches = ranked(usable.map((row) => ({ ...candidate(row), row })), target).map((m) => m.row);
-    if (target.artist) matches = matches.filter((m) => sharesArtist(target.artist!, m.artist));
-    // The bar for standing in for one recording: the same runtime, to the second or so.
-    const strict = target.durationSec != null;
-    const slack = lengthSlackSec();
-    if (strict) {
-      const outside = matches.filter((m) => !withinSeconds(candidate(m), target, slack));
-      if (outside.length) {
-        trackLog.d(`${name}: ${outside.length} match(es) for '${target.title}' outside ±${slack}s of ${target.durationSec}s`);
-      }
-      matches = matches.filter((m) => withinSeconds(candidate(m), target, slack));
-    }
-    if (!matches.length) continue;
 
-    let floor: ResolvedAddonStream | null = null;
-    for (const match of preferred(matches, target, strict ? Math.max(SAME_RECORDING_SEC, slack) : SAME_RECORDING_SEC).slice(0, STREAM_ATTEMPTS)) {
-      if (signal?.aborted) return null;
-      const stream = await streamOf(source, match.id);
-      if (!stream) continue;
-      if (opts.forDownload && stream.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(stream.format.codec ?? '')) continue;
-      const served = stream.format;
-      if (opts.requireLossless && isLossless(served) !== true) continue;
-      if (isLossless(served) === true || statesNothingLossy(served)) {
-        trackLog.d(`${name} matched '${match.title}' by '${match.artist}' (${match.durationSec ?? '?'}s) → ${summary(served)}`);
-        return stream;
+  type RowCandidate = MatchCandidate & { row: AddonTrack };
+  const strict = target.durationSec != null;
+  const slack = lengthSlackSec();
+  let failed = false;
+
+  const searchWith = async (
+    asked: MatchTarget,
+    lengthLimit: number,
+    requireTargetArtistWhenUntimed = false,
+  ): Promise<ScoredMatch<RowCandidate>[]> => {
+    for (const query of queries(asked)) {
+      if (signal?.aborted) return [];
+      let found: AddonTrack[];
+      try {
+        found = await client.search(query, asked.title, asked.artist ?? '');
+      } catch (error) {
+        failed = true;
+        trackLog.w(`${name}: search failed: ${describe(error)}`);
+        return [];
       }
-      trackLog.d(`${name} offered ${summary(served)} for '${match.title}'; looking further`);
-      if (!floor || isBetter(served, floor.format)) floor = { ...stream, belowRequest: true };
+      const usable = found.filter((r) => r.id && r.title).slice(0, MATCH_CANDIDATES);
+      usable.forEach((row) => remember(source.id, row));
+      let matches = rankedForSource(
+        usable.map((row): RowCandidate => ({ ...candidate(row), row })),
+        asked,
+      );
+      // The bar for standing in for one recording: the same runtime, to the second or so.
+      if (strict) {
+        const outside = matches.filter((m) => !withinSeconds(m.candidate, target, lengthLimit));
+        if (outside.length) {
+          trackLog.d(`${name}: ${outside.length} match(es) for '${asked.title}' outside ±${lengthLimit}s of ${target.durationSec}s`);
+        }
+        matches = matches.filter((m) => withinSeconds(m.candidate, target, lengthLimit));
+      } else if (requireTargetArtistWhenUntimed) {
+        matches = matches.filter((m) => sharesArtist(target.artist ?? '', m.candidate.artist));
+      }
+      if (matches.length) return matches;
     }
-    return floor;
+    return [];
+  };
+
+  let matches = await searchWith(target, slack);
+
+  // GRIFFIN: multilingual OriginalNames fallback when localized/CJK search returns 0 matches
+  if (!matches.length && !failed && !signal?.aborted) {
+    await forCrossCatalogue({
+      videoId: target.videoId,
+      title: target.title,
+      artist: target.artist ?? '',
+      durationSec: target.durationSec,
+      // Never await Tier 3 on realtime playback; only allow on offline/download paths.
+      allowTier3: Boolean(opts.forDownload),
+      signal,
+      onCandidate: async (alt) => {
+        if (isUnnamed(alt.artist)) return false;
+        const altTarget: MatchTarget = { ...target, title: alt.title, artist: alt.artist };
+        matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, true);
+        if (matches.length) {
+          trackLog.d(`${name}: '${target.title}' -> '${alt.title}' / '${alt.artist}' matched`);
+        }
+        return matches.length > 0 || failed;
+      },
+    });
   }
-  return null;
+
+  if (!matches.length) return null;
+
+  const ordered = preferredScored(matches, target, strict ? Math.max(SAME_RECORDING_SEC, slack) : SAME_RECORDING_SEC, true);
+  const top = ordered.reduce<ScoredMatch<RowCandidate> | null>(
+    (best, cur) => (!best || compareConfidence(cur, best) < 0 ? cur : best),
+    null,
+  );
+  let floor: ResolvedAddonStream | null = null;
+  for (const entry of ordered.slice(0, STREAM_ATTEMPTS)) {
+    if (signal?.aborted) return null;
+    if (floor && top && !canCompareQualityWith(entry, top)) break;
+    const match = entry.candidate.row;
+    const stream = await streamOf(source, match.id);
+    if (!stream) continue;
+    if (opts.forDownload && stream.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(stream.format.codec ?? '')) continue;
+    const served = stream.format;
+    if (opts.requireLossless && isLossless(served) !== true) continue;
+    const withMatch: ResolvedAddonStream = {
+      ...stream,
+      match: { ...entry, candidate: candidate(match) },
+    };
+    if (isLossless(served) === true || statesNothingLossy(served)) {
+      trackLog.d(`${name} matched '${match.title}' by '${match.artist}' (${match.durationSec ?? '?'}s) → ${summary(served)}`);
+      return withMatch;
+    }
+    trackLog.d(`${name} offered ${summary(served)} for '${match.title}'; looking further`);
+    if (!floor || isBetter(served, floor.format)) floor = { ...withMatch, belowRequest: true };
+  }
+  return floor;
 }
 
 /**
@@ -246,7 +325,8 @@ export async function addonStreamFor(
   }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
   await ensureAddonsLoaded();
-  if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo) return null;
+  // GRIFFIN: skip all addon matching when target artist is unnamed
+  if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo || isUnnamed(target.artist)) return null;
   let sources = activeAddons().filter((source) => source.id !== exclude);
   // An addon that does not allow downloads is never asked for a copy to save.
   if (forDownload && sources.length) {
@@ -263,6 +343,12 @@ export async function addonStreamFor(
         const answer = answers[i];
         if (answer === undefined) return;
         if (answer && !answer.belowRequest) return resolve(answer);
+      }
+      // GRIFFIN: compare quality across addons only among same-recording peers
+      const scored = answers.flatMap((answer) => (answer?.match ? [{ match: answer.match, stream: answer }] : []));
+      if (scored.length) {
+        const picked = selectBestAvailable(scored);
+        if (picked) return resolve(picked.stream);
       }
       let best: ResolvedAddonStream | null = null;
       for (const answer of answers) if (answer && (!best || isBetter(answer.format, best.format))) best = answer;
@@ -318,7 +404,8 @@ export async function searchAddons(query: string): Promise<{ key: string; row: A
  */
 export async function warmAddonSearch(target: MatchTarget): Promise<void> {
   await ensureAddonsLoaded();
-  if (!useAddons.getState().playFromAddons) return;
+  // GRIFFIN: do not pre-warm addon searches for unnamed artists
+  if (!useAddons.getState().playFromAddons || isUnnamed(target.artist)) return;
   const query = queries(target)[0];
   if (!query) return;
   for (const source of activeAddons()) void clientFor(source).search(query, target.title, target.artist ?? '').catch(() => {});

@@ -1,13 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import manifestFixture from '../../../fixtures/addon/manifest.json';
 import searchFixture from '../../../fixtures/addon/search-let-down.json';
 import streamFixture from '../../../fixtures/addon/stream-let-down.json';
 import { ranked, sharesArtist, withinSeconds } from '@/data/match/trackMatcher';
-import { endpoint, manifestUrl, normalizeBase, redact } from './client';
+import { defaultGriffinUserAgent, resolveAddonRequestHeaders } from '@bitchord/shared/griffin/addonUserAgent';
+import { extensionQueryKey } from '@/extension/useExtension';
+import { queryClient } from '@/lib/queryClient';
+import { AddonClient, endpoint, manifestUrl, normalizeBase, redact } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, summary, unplayable } from './format';
 import { mimeTypeFor } from './media';
-import { asFlag, parseManifest, parseSearch, parseStream, qualityOptions } from './models';
+import { asFlag, parseManifest, parseSearch, parseStream, qualityOptions, sanitizeUserAgent } from './models';
 import { parseTrackKey, trackKey } from './resolve';
+import { clientFor, type AddonConfig } from './store';
 
 const TOKEN = 'eyJ2Ijo3.abc-DEF_123';
 
@@ -115,5 +119,82 @@ describe('manifest switches and keys', () => {
     const key = trackKey('cfg-1', 'tidal:58990515::x');
     expect(parseTrackKey(key)).toEqual({ configId: 'cfg-1', trackId: 'tidal:58990515::x' });
     expect(parseTrackKey('dQw4w9WgXcQ')).toBeNull();
+  });
+});
+
+// GRIFFIN: optional per-addon custom User-Agent tests
+describe('per-addon custom User-Agent', () => {
+  it('trims valid User-Agent values and strips CR/LF injection & control chars', () => {
+    expect(sanitizeUserAgent('  MyCustomClient/2.0  ')).toBe('MyCustomClient/2.0');
+    expect(sanitizeUserAgent('')).toBeUndefined();
+    expect(sanitizeUserAgent('   \t  ')).toBeUndefined();
+    expect(sanitizeUserAgent(undefined)).toBeUndefined();
+    expect(sanitizeUserAgent('CustomUA/1.0\r\nX-Injected: evil')).toBe('CustomUA/1.0');
+    expect(sanitizeUserAgent('\r\nX-Injected: evil')).toBeUndefined();
+    expect(sanitizeUserAgent('Good\u0000Agent\u007f/3.0')).toBe('GoodAgent/3.0');
+  });
+
+  it('resolves request headers with custom UA or falls back to default Griffin UA', () => {
+    const fallbackUa = defaultGriffinUserAgent('3.0.0-beta.1', 'win32');
+    expect(fallbackUa).toBe('Griffin/v3.0.0-beta.1 (desktop; win32)');
+    expect(resolveAddonRequestHeaders(fallbackUa)['User-Agent']).toBe(fallbackUa);
+    expect(resolveAddonRequestHeaders(fallbackUa, undefined, '  CustomAddonUA/1.2  ')['User-Agent']).toBe('CustomAddonUA/1.2');
+    expect(resolveAddonRequestHeaders(fallbackUa, undefined, '   ')['User-Agent']).toBe(fallbackUa);
+    expect(resolveAddonRequestHeaders(fallbackUa, { 'user-agent': 'Injected/1\r\nX-Bad: 1' })['User-Agent']).toBe('Injected/1');
+  });
+
+  it('passes sanitized custom User-Agent through AddonClient and omits when unset', async () => {
+    const call = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ id: 'demo', name: 'Demo', resources: ['search', 'stream'] }),
+      bodyEncoding: 'text',
+      url: 'https://addon.example/manifest.json',
+      authed: false,
+    });
+    queryClient.setQueryData(extensionQueryKey, { bridge: { call } });
+    try {
+      const withCustomUa = new AddonClient('https://addon.example', null, '  GriffinCustom/9.9\r\nX-Bad: 1 ');
+      await withCustomUa.manifest();
+      expect(call).toHaveBeenLastCalledWith(
+        'addon.fetch',
+        {
+          url: 'https://addon.example/manifest.json',
+          auth: false,
+          userAgent: 'GriffinCustom/9.9',
+          headers: { 'User-Agent': 'GriffinCustom/9.9' },
+        },
+        expect.any(Object),
+      );
+
+      const withDefaultUa = new AddonClient('https://addon.example', null, '   ');
+      await withDefaultUa.manifest();
+      expect(call).toHaveBeenLastCalledWith(
+        'addon.fetch',
+        { url: 'https://addon.example/manifest.json', auth: false },
+        expect.any(Object),
+      );
+    } finally {
+      queryClient.removeQueries({ queryKey: extensionQueryKey });
+    }
+  });
+
+  it('recreates AddonClient in clientFor when source.userAgent changes', () => {
+    const base: AddonConfig = {
+      id: 'ua-cache-test',
+      label: 'UA Test',
+      baseUrl: 'https://ua.example',
+      enabled: true,
+      qualityOptions: [],
+      pickedQuality: null,
+      bitchordAuth: null,
+      userAgent: 'AgentA/1.0',
+    };
+    const first = clientFor(base);
+    expect(first.userAgent).toBe('AgentA/1.0');
+    expect(clientFor({ ...base, userAgent: '  AgentA/1.0  ' })).toBe(first);
+    const second = clientFor({ ...base, userAgent: 'AgentB/2.0' });
+    expect(second).not.toBe(first);
+    expect(second.userAgent).toBe('AgentB/2.0');
   });
 });
