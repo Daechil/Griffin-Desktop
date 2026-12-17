@@ -410,14 +410,118 @@ export interface Radio {
  * is playing: a music video's station stays on music videos, a song's on the
  * catalogue cuts. The seed's own row says which of the two it is.
  */
+/**
+ * Walks a raw YouTube Music `/next` JSON payload and extracts each
+ * `playlistPanelVideoRenderer`'s explicit flag while preserving own-field presence:
+ * - `badges` own array containing an EXPLICIT badge -> `true`
+ * - `badges` own array with no EXPLICIT badge (e.g. `[]`) -> `false`
+ * - `badges` omitted or non-array -> `null` (unknown)
+ *
+ * Necessary because `youtubei.js@18.1.0` `PlaylistPanelVideo` calls
+ * `Parser.parseArray(data.badges)`, which turns missing `badges` into `observe([])` (P2-1).
+ */
+export function extractRawPanelExplicitMap(raw: unknown): Map<string, boolean | null> {
+  const map = new Map<string, boolean | null>();
+  const record = (row: Raw): void => {
+    const videoId = typeof row.videoId === 'string' ? row.videoId : null;
+    if (!videoId) return;
+    const hasOwnBadges = Object.prototype.hasOwnProperty.call(row, 'badges') && Array.isArray(row.badges);
+    const explicit: boolean | null = hasOwnBadges
+      ? (row.badges as unknown[]).some((b) => /explicit/i.test(JSON.stringify(b)))
+      : null;
+    const prev = map.get(videoId);
+    if (prev === undefined || (prev === null && typeof explicit === 'boolean')) {
+      map.set(videoId, explicit);
+    }
+  };
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (!node || typeof node !== 'object') return;
+    const rec = node as Raw;
+    if (Object.prototype.hasOwnProperty.call(rec, 'playlistPanelVideoRenderer')) {
+      const row = rec.playlistPanelVideoRenderer;
+      if (row && typeof row === 'object' && !Array.isArray(row)) {
+        record(row as Raw);
+      }
+    }
+    for (const v of Object.values(rec)) visit(v);
+  };
+  visit(raw);
+  return map;
+}
+
+interface UpNextPanelResult {
+  contents: Raw[];
+  rawExplicitByVideoId?: Map<string, boolean | null>;
+}
+
+/**
+ * Fetches the YouTube Music up-next `PlaylistPanel` while preserving raw `badges`
+ * field presence before `youtubei.js`'s `PlaylistPanelVideo` normalizes missing
+ * `badges` into `observe([])` (P2-1).
+ */
+async function fetchUpNextPanel(
+  yt: Awaited<ReturnType<typeof getMusicClient>>,
+  videoId: string,
+  automix: boolean,
+): Promise<UpNextPanelResult> {
+  const actions = (
+    yt as { actions?: { execute?: (endpoint: string, args: Record<string, unknown>) => Promise<{ data?: unknown }> } }
+  ).actions;
+  if (typeof actions?.execute === 'function') {
+    const { Parser, YTNodes } = await import('youtubei.js/web');
+    const response = await actions.execute('/next', { videoId, client: 'YTMUSIC', parse: false });
+    const rawData = response?.data;
+    const rawExplicitByVideoId = extractRawPanelExplicitMap(rawData);
+    const parsed = Parser.parseResponse(rawData as never);
+    const tabs = parsed.contents_memo?.getType(YTNodes.Tab);
+    const tab = tabs?.[0];
+    const musicQueue = tab?.content?.as(YTNodes.MusicQueue);
+    const playlistPanel = musicQueue?.content?.as(YTNodes.PlaylistPanel);
+    if (playlistPanel) {
+      if (!playlistPanel.playlist_id && automix) {
+        const automixPreview = playlistPanel.contents.firstOfType(YTNodes.AutomixPreviewVideo);
+        if (automixPreview?.playlist_video?.endpoint) {
+          const page = await automixPreview.playlist_video.endpoint.call(actions as never, {
+            videoId,
+            client: 'YTMUSIC',
+            parse: false,
+          });
+          const pageRaw = page?.data;
+          const pageExplicitMap = extractRawPanelExplicitMap(pageRaw);
+          for (const [id, flag] of pageExplicitMap) {
+            const prev = rawExplicitByVideoId.get(id);
+            if (prev === undefined || typeof flag === 'boolean') {
+              rawExplicitByVideoId.set(id, flag);
+            }
+          }
+          const pageParsed = Parser.parseResponse(pageRaw as never);
+          const automixPanel = pageParsed.contents_memo?.getType(YTNodes.PlaylistPanel)?.[0];
+          if (automixPanel) {
+            return { contents: automixPanel.contents as unknown as Raw[], rawExplicitByVideoId };
+          }
+        }
+      }
+      return { contents: playlistPanel.contents as unknown as Raw[], rawExplicitByVideoId };
+    }
+  }
+  const panel = await yt.music.getUpNext(videoId, automix);
+  return { contents: panel.contents as unknown as Raw[] };
+}
+
 export async function fetchRadio(videoId: string): Promise<Radio> {
   const yt = await getMusicClient();
-  const panel = await yt.music.getUpNext(videoId, true);
-  const rows = panel.contents as unknown as Raw[];
+  const panel = await fetchUpNextPanel(yt, videoId, true);
+  const rows = panel.contents;
   const seedCut = rows.flatMap(panelCuts).find((cut) => cut.video_id === videoId);
   const seedIsVideo = seedCut ? isMusicVideo(seedCut) : false;
   return {
-    candidates: rows.map((raw) => panelCandidate(raw, seedIsVideo)).filter((c): c is Candidate => c !== null),
+    candidates: rows
+      .map((raw) => panelCandidate(raw, seedIsVideo, panel.rawExplicitByVideoId))
+      .filter((c): c is Candidate => c !== null),
     seedIsVideo,
   };
 }
@@ -445,16 +549,36 @@ function hasExplicitConflict(
   );
 }
 
+/**
+ * Reads the explicit flag of a `PlaylistPanelVideo`, preferring the raw `/next`
+ * own-property badge map so `youtubei.js`'s `observe([])` default for missing
+ * `badges` never turns unknown (`null`) into clean (`false`) (P2-1).
+ */
+function panelExplicitOf(
+  item: YTNodes.PlaylistPanelVideo,
+  rawExplicitByVideoId?: Map<string, boolean | null>,
+): boolean | null {
+  if (rawExplicitByVideoId && item.video_id && rawExplicitByVideoId.has(item.video_id)) {
+    return rawExplicitByVideoId.get(item.video_id) ?? null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(item, 'badges') || !Array.isArray(item.badges)) {
+    return null;
+  }
+  return item.badges.some((b) => /explicit/i.test(JSON.stringify(b)));
+}
+
 /** One watch-queue row as a track: the catalogue song (the cut with an album), or its music video for [wantVideo]. */
-function panelCandidate(raw: Raw, wantVideo = false): Candidate | null {
+function panelCandidate(
+  raw: Raw,
+  wantVideo = false,
+  rawExplicitByVideoId?: Map<string, boolean | null>,
+): Candidate | null {
   const panelVideos = panelCuts(raw);
   const item = panelVideos.find((c) => isMusicVideo(c) === wantVideo) ?? panelVideos[0];
   if (!item?.video_id) return null;
   const thumbs = [...(item.thumbnail ?? [])].sort((a, b) => b.width - a.width);
-  // GRIFFIN: preserve null when explicit badge metadata is absent (A4).
-  const explicit = Array.isArray(item.badges)
-    ? item.badges.some((b) => /explicit/i.test(JSON.stringify(b)))
-    : null;
+  // GRIFFIN: preserve null when explicit badge metadata is absent (A4 / P2-1).
+  const explicit = panelExplicitOf(item, rawExplicitByVideoId);
   return {
     track: {
       videoId: item.video_id,
@@ -472,10 +596,14 @@ function panelCandidate(raw: Raw, wantVideo = false): Candidate | null {
 }
 
 /** Reads the explicit flag of the specific cut matching [videoId] in a watch-queue row (null when absent). */
-function panelCutExplicit(raw: Raw, videoId: string): boolean | null {
+function panelCutExplicit(
+  raw: Raw,
+  videoId: string,
+  rawExplicitByVideoId?: Map<string, boolean | null>,
+): boolean | null {
   const cut = panelCuts(raw).find((c) => c.video_id === videoId);
-  if (!cut || !Array.isArray(cut.badges)) return null;
-  return cut.badges.some((b) => /explicit/i.test(JSON.stringify(b)));
+  if (!cut) return null;
+  return panelExplicitOf(cut, rawExplicitByVideoId);
 }
 
 // ---- Player links ---------------------------------------------------------------
@@ -487,10 +615,10 @@ function panelCutExplicit(raw: Raw, videoId: string): boolean | null {
  */
 export async function fetchTrackLinks(videoId: string): Promise<Track | null> {
   const yt = await getMusicClient();
-  const panel = await yt.music.getUpNext(videoId, false);
+  const panel = await fetchUpNextPanel(yt, videoId, false);
   // The row holding this video, by either of its cuts; its catalogue cut names the album.
-  const row = (panel.contents as unknown as Raw[]).find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
-  return (row && panelCandidate(row)?.track) ?? null;
+  const row = panel.contents.find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
+  return (row && panelCandidate(row, false, panel.rawExplicitByVideoId)?.track) ?? null;
 }
 
 /**
@@ -504,14 +632,32 @@ export async function fetchAudioVersion(
   sourceExplicit: boolean | null = null,
 ): Promise<Track | null> {
   const yt = await getMusicClient();
+  // GRIFFIN (P1-3): preserve confirmed non-null explicit flags per videoId across official lookup and search passes.
+  const confirmedExplicitByVideoId = new Map<string, boolean>();
+  const rememberExplicit = (id: string | null | undefined, flag: boolean | null | undefined): void => {
+    if (id && typeof flag === 'boolean') confirmedExplicitByVideoId.set(id, flag);
+  };
+  rememberExplicit(videoId, sourceExplicit);
 
   // 1. The paired version (YouTube's own Song/Video switch).
   try {
-    const panel = await yt.music.getUpNext(videoId, true);
-    const row = (panel.contents as unknown as Raw[]).find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
-    const cut = row ? panelCandidate(row, false) : null;
+    const panel = await fetchUpNextPanel(yt, videoId, true);
+    const row = panel.contents.find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
+    if (row) {
+      for (const cutNode of panelCuts(row)) {
+        rememberExplicit(cutNode.video_id, panelExplicitOf(cutNode, panel.rawExplicitByVideoId));
+      }
+    }
+    const cut = row ? panelCandidate(row, false, panel.rawExplicitByVideoId) : null;
     const resolvedSourceExplicit =
-      typeof sourceExplicit === 'boolean' ? sourceExplicit : (row ? panelCutExplicit(row, videoId) : null);
+      typeof sourceExplicit === 'boolean'
+        ? sourceExplicit
+        : (confirmedExplicitByVideoId.get(videoId) ??
+          (row ? panelCutExplicit(row, videoId, panel.rawExplicitByVideoId) : null));
+    rememberExplicit(videoId, resolvedSourceExplicit);
+    if (cut) {
+      rememberExplicit(cut.track.videoId, cut.track.explicit);
+    }
     if (
       cut &&
       cut.track.videoId !== videoId &&
@@ -530,9 +676,14 @@ export async function fetchAudioVersion(
   try {
     // Recover the video's metadata from its watch-queue entry (automix off,
     // which still names the title and artists).
-    const panel = await yt.music.getUpNext(videoId, false);
-    const row = (panel.contents as unknown as Raw[]).find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
-    const videoTrack = row ? panelCandidate(row, true)?.track : null;
+    const panel = await fetchUpNextPanel(yt, videoId, false);
+    const row = panel.contents.find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
+    if (row) {
+      for (const cutNode of panelCuts(row)) {
+        rememberExplicit(cutNode.video_id, panelExplicitOf(cutNode, panel.rawExplicitByVideoId));
+      }
+    }
+    const videoTrack = row ? panelCandidate(row, true, panel.rawExplicitByVideoId)?.track : null;
     const seed: Track = videoTrack ?? {
       videoId,
       title: '',
@@ -550,9 +701,8 @@ export async function fetchAudioVersion(
     const resolvedExplicit =
       typeof sourceExplicit === 'boolean'
         ? sourceExplicit
-        : typeof seed.explicit === 'boolean'
-          ? seed.explicit
-          : null;
+        : (confirmedExplicitByVideoId.get(videoId) ?? (typeof seed.explicit === 'boolean' ? seed.explicit : null));
+    rememberExplicit(videoId, resolvedExplicit);
     const target: MatchTarget = {
       title: seed.title,
       artist: seed.artists.map((a) => a.name).join(', '),
@@ -565,7 +715,16 @@ export async function fetchAudioVersion(
     const queriesList = queries(target);
     for (const q of queriesList) {
       const candidates = await searchSongs(q);
-      const candObjs = candidates.map((t) => ({
+      // Apply confirmed explicit flags per videoId so a previously rejected candidate cannot slip through without badges (P1-3).
+      const enriched = candidates.map((t) => {
+        const effective = typeof t.explicit === 'boolean' ? t.explicit : (confirmedExplicitByVideoId.get(t.videoId) ?? null);
+        rememberExplicit(t.videoId, effective);
+        return effective === t.explicit ? t : { ...t, explicit: effective };
+      });
+      const eligible = enriched.filter(
+        (t) => t.videoId !== videoId && !hasExplicitConflict(resolvedExplicit, t.explicit),
+      );
+      const candObjs = eligible.map((t) => ({
         title: t.title,
         artist: t.artists.map((a) => a.name).join(', '),
         durationSec: t.durationSec,
@@ -575,7 +734,7 @@ export async function fetchAudioVersion(
       const match = best(candObjs, target);
       if (match) {
         const idx = candObjs.indexOf(match);
-        const found = idx >= 0 ? candidates[idx] : undefined;
+        const found = idx >= 0 ? eligible[idx] : undefined;
         if (found && found.videoId !== videoId && !hasExplicitConflict(resolvedExplicit, found.explicit)) {
           return found;
         }

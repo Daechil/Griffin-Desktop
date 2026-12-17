@@ -210,6 +210,8 @@ export interface BridgeMethods {
       capabilities: Capability[];
     };
   };
+  /** Cancels an in-flight bridge request by its original request id (sender-scoped, P2-4). */
+  'bridge.cancel': { params: { requestId: string }; result: { cancelled: boolean } };
   'yt.fetch': { params: YtFetchParams; result: HttpResponse };
   /** `refresh` re-reads the accounts from YouTube instead of the extension's short cache. */
   'yt.authState': { params: { refresh?: boolean }; result: YtAuthState };
@@ -280,6 +282,7 @@ export type BridgeErrorCode =
   | 'forbidden' // the caller's origin isn't allowed, or a host permission is missing
   | 'protocol' // envelope version mismatch
   | 'network'
+  | 'aborted' // cancelled by caller signal or bridge timeout
   | 'unauthenticated' // a signed-in call while not signed in (or disconnected)
   | 'permission' // a lyric host the user hasn't granted yet
   | 'internal';

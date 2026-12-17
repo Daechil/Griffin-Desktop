@@ -5,7 +5,7 @@ import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { errorResponse, isBridgeRequest, type BridgeEvent, type Capability } from '@bitchord/shared/bridge';
+import { errorResponse, isBridgeRequest, okResponse, type BridgeEvent, type BridgeRequest, type Capability } from '@bitchord/shared/bridge';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { handleAddonRequest, isAddonRequest, mediaScheme, serveAddonMedia } from './addons';
 import * as discord from '../../extension/lib/discord';
@@ -226,11 +226,57 @@ function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.
   return isTrustedMainFrameEvent(event, mainWindow, PAGE_ORIGIN);
 }
 
+function bridgeSenderKey(event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }): string {
+  const frameId = event.senderFrame?.routingId ?? 'main';
+  return `${event.sender.id}:${frameId}`;
+}
+
 function serveBridge(): void {
+  const addonInFlight = new Map<string, { controller: AbortController; senderKey: string }>();
+
+  const cancelAddon = (requestId: string, senderKey: string): boolean => {
+    const entry = addonInFlight.get(requestId);
+    if (!entry || entry.senderKey !== senderKey) return false;
+    addonInFlight.delete(requestId);
+    entry.controller.abort(new DOMException('Bridge request cancelled', 'AbortError'));
+    return true;
+  };
+
   ipcMain.handle('bitchord-bridge:call', async (event, message: unknown) => {
     if (!isBridgeRequest(message)) return null;
     if (!fromPage(event)) return errorResponse(message.id, 'forbidden', 'Only the BitChord page may use the bridge.');
-    return (isAddonRequest(message) ? handleAddonRequest(message) : dispatch(message)).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
+    const senderKey = bridgeSenderKey(event);
+    if (message.method === 'bridge.cancel') {
+      const targetId = (message as BridgeRequest<'bridge.cancel'>).params?.requestId;
+      if (typeof targetId === 'string' && cancelAddon(targetId, senderKey)) {
+        return okResponse<'bridge.cancel'>(message.id, { cancelled: true });
+      }
+      return dispatch(message, { senderKey }).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
+    }
+    if (isAddonRequest(message)) {
+      const controller = new AbortController();
+      addonInFlight.set(message.id, { controller, senderKey });
+      try {
+        return await handleAddonRequest(message, controller.signal);
+      } catch (error: unknown) {
+        return errorResponse(message.id, 'internal', String(error));
+      } finally {
+        if (addonInFlight.get(message.id)?.controller === controller) {
+          addonInFlight.delete(message.id);
+        }
+      }
+    }
+    return dispatch(message, { senderKey }).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
+  });
+
+  // GRIFFIN (P2-4): fire-and-forget request-ID cancellation from renderer preload with sender verification.
+  ipcMain.on('bitchord-bridge:cancel', (event, message: unknown) => {
+    if (!isBridgeRequest(message) || message.method !== 'bridge.cancel') return;
+    if (!fromPage(event)) return;
+    const senderKey = bridgeSenderKey(event);
+    const targetId = (message as BridgeRequest<'bridge.cancel'>).params?.requestId;
+    if (typeof targetId === 'string' && cancelAddon(targetId, senderKey)) return;
+    void dispatch(message, { senderKey }).catch(() => {});
   });
 
   const onCookie = createCookieWatcher(broadcast);

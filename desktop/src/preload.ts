@@ -258,6 +258,11 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window || event.origin !== location.origin) return;
   if (!isBridgeRequest(event.data)) return;
   const request = event.data;
+  // GRIFFIN (P2-4): propagate request-ID cancellation immediately to Electron main process.
+  if (request.method === 'bridge.cancel') {
+    ipcRenderer.send('bitchord-bridge:cancel', request);
+    return;
+  }
   ipcRenderer
     .invoke('bitchord-bridge:call', request)
     .then((response: unknown) => {

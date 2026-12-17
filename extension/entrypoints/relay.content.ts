@@ -29,6 +29,10 @@ export default defineContentScript({
       if (event.source !== window || event.origin !== location.origin) return;
       if (!isBridgeRequest(event.data)) return;
       const request = event.data;
+      if (request.method === 'bridge.cancel') {
+        void browser.runtime.sendMessage(request).catch(() => {});
+        return;
+      }
       browser.runtime
         .sendMessage(request)
         .then((response: BridgeResponse) => window.postMessage(response, location.origin))

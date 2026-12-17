@@ -65,33 +65,34 @@ function unwrap<M extends BridgeMethod>(response: BridgeResponse<M>): ResultOf<M
 
 /**
  * Runs `start`, settling with its result unless the timeout or the abort
- * signal fires first. `start` receives `settle` and returns a cleanup.
+ * signal fires first. `start` receives `settle` and returns a cleanup that is
+ * told whether the call was cancelled (abort/timeout) rather than settled.
  */
 function withDeadline<T>(
   options: CallOptions | undefined,
-  start: (settle: (outcome: { value: T } | { error: unknown }) => void) => () => void,
+  start: (settle: (outcome: { value: T } | { error: unknown }) => void) => (cancelled: boolean) => void,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let done = false;
-    let cleanup = () => {};
-    const finish = (outcome: { value: T } | { error: unknown }) => {
+    let cleanup: (cancelled: boolean) => void = () => {};
+    const finish = (outcome: { value: T } | { error: unknown }, cancelled = false) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       options?.signal?.removeEventListener('abort', onAbort);
-      cleanup();
+      cleanup(cancelled);
       if ('value' in outcome) resolve(outcome.value);
       else reject(outcome.error);
     };
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const timer = setTimeout(
-      () => finish({ error: new BridgeCallError('timeout', `No answer from the extension within ${timeoutMs} ms`) }),
+      () => finish({ error: new BridgeCallError('timeout', `No answer from the extension within ${timeoutMs} ms`) }, true),
       timeoutMs,
     );
-    const onAbort = () => finish({ error: options?.signal?.reason ?? new DOMException('Aborted', 'AbortError') });
+    const onAbort = () => finish({ error: options?.signal?.reason ?? new DOMException('Aborted', 'AbortError') }, true);
     if (options?.signal?.aborted) return onAbort();
     options?.signal?.addEventListener('abort', onAbort, { once: true });
-    cleanup = start(finish);
+    cleanup = start((outcome) => finish(outcome, false));
   });
 }
 
@@ -179,7 +180,17 @@ export function externalBridge(extensionId: string): Bridge | null {
             settle({ error });
           }
         });
-        return () => {};
+        return (cancelled) => {
+          if (cancelled && method !== 'bridge.cancel') {
+            try {
+              runtime.sendMessage(extensionId, envelope('bridge.cancel', { requestId: request.id }), () => {
+                void runtime.lastError;
+              });
+            } catch {
+              // Best-effort cancellation notification.
+            }
+          }
+        };
       });
     },
     subscribe(listener) {
@@ -214,7 +225,16 @@ export function relayBridge(target: Window = window): Bridge {
         };
         target.addEventListener('message', onMessage);
         target.postMessage(request, target.location.origin);
-        return () => target.removeEventListener('message', onMessage);
+        return (cancelled) => {
+          target.removeEventListener('message', onMessage);
+          if (cancelled && method !== 'bridge.cancel') {
+            try {
+              target.postMessage(envelope('bridge.cancel', { requestId: request.id }), target.location.origin);
+            } catch {
+              // Best-effort cancellation notification.
+            }
+          }
+        };
       });
     },
     subscribe(listener) {

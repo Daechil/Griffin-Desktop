@@ -339,7 +339,10 @@ const USER_AGENT = () => defaultGriffinUserAgent(app.getVersion(), process.platf
  * final and says why. Everything else (404, 429, 5xx) goes back to the page,
  * whose client reads them (addons/client.ts).
  */
-async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
+async function addonFetch(params: AddonFetchParams, signal?: AbortSignal): Promise<AddonFetchResult> {
+  if (signal?.aborted) {
+    throw new AddonError('The addon request was cancelled', 'aborted');
+  }
   let url: URL;
   try {
     url = new URL(params.url);
@@ -352,6 +355,9 @@ async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
   let authRetries = 0;
   let rejected: string | null = null;
   for (;;) {
+    if (signal?.aborted) {
+      throw new AddonError('The addon request was cancelled', 'aborted');
+    }
     // GRIFFIN: apply sanitized per-addon custom User-Agent or default Griffin UA
     const headers = resolveAddonRequestHeaders(USER_AGENT(), params.headers, params.userAgent);
     let sentToken: string | null = null;
@@ -360,17 +366,33 @@ async function addonFetch(params: AddonFetchParams): Promise<AddonFetchResult> {
       sentToken = headers[TOKEN_HEADER] ?? null;
     }
     let response: Response;
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(new DOMException('Addon request timed out', 'TimeoutError')),
+      45_000,
+    );
+    const onAbort = () => controller.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
       response = await net.fetch(url.toString(), {
         method: params.method ?? 'GET',
         headers,
         credentials: 'omit',
         // A cold-caching addon can take half a minute before it answers at all (AddonClient.kt).
-        signal: AbortSignal.timeout(45_000),
+        signal: controller.signal,
       });
     } catch (error) {
+      if (signal?.aborted) {
+        throw new AddonError('The addon request was cancelled', 'aborted');
+      }
       const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
       throw new AddonError(timedOut ? 'The addon didn’t answer in time' : `Couldn’t reach the addon: ${String(error)}`, 'network');
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', onAbort);
     }
     const challenge = response.status === 401 ? response.headers.get('www-authenticate') : null;
     if (challenge && /^\s*BitChord/i.test(challenge)) {
@@ -395,11 +417,11 @@ export function isAddonRequest(request: BridgeRequest): boolean {
   return request.method.startsWith('addon.');
 }
 
-export async function handleAddonRequest(request: BridgeRequest): Promise<BridgeResponse> {
+export async function handleAddonRequest(request: BridgeRequest, signal?: AbortSignal): Promise<BridgeResponse> {
   try {
     switch (request.method) {
       case 'addon.fetch':
-        return okResponse<'addon.fetch'>(request.id, await addonFetch((request as BridgeRequest<'addon.fetch'>).params));
+        return okResponse<'addon.fetch'>(request.id, await addonFetch((request as BridgeRequest<'addon.fetch'>).params, signal));
       case 'addon.checkAuth':
         await authHeaders(new URL((request as BridgeRequest<'addon.checkAuth'>).params.url), null);
         return okResponse<'addon.checkAuth'>(request.id, authState());

@@ -42,14 +42,16 @@ function forbidden(url: string): Error {
  *   response, as it would from YouTube's own site, but never the cookies or
  *   the signature that produced it.
  */
-export async function ytFetch(request: YtFetchParams): Promise<HttpResponse> {
-  if (request.auth) return signedYtFetch(request);
+export async function ytFetch(request: YtFetchParams, signal?: AbortSignal): Promise<HttpResponse> {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  if (request.auth) return signedYtFetch(request, signal);
   if (!ALLOWED.some((pattern) => pattern.test(request.url))) throw forbidden(request.url);
   ruleReady ??= installExtensionFetchRule().catch((error: unknown) => {
     ruleReady = null;
     throw error;
   });
   await ruleReady;
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
 
   const body =
     request.body === undefined ? undefined : request.bodyEncoding === 'base64' ? toBytes(request.body) : request.body;
@@ -58,14 +60,16 @@ export async function ytFetch(request: YtFetchParams): Promise<HttpResponse> {
     headers: request.headers ?? {},
     body: body as BodyInit | undefined,
     credentials: 'omit',
+    ...(signal && { signal }),
   });
   return serialise(response);
 }
 
-async function signedYtFetch(request: YtFetchParams): Promise<HttpResponse> {
+async function signedYtFetch(request: YtFetchParams, signal?: AbortSignal): Promise<HttpResponse> {
   const stats = STATS.test(request.url) && (request.method ?? 'GET') === 'GET';
   if (!stats && !ALLOWED_SIGNED.some((pattern) => pattern.test(request.url))) throw forbidden(request.url);
   const identity = await activeIdentity();
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
   if (!identity) throw new SignedOutError('Not signed in to YouTube Music.');
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(request.headers ?? {})) {
@@ -75,7 +79,7 @@ async function signedYtFetch(request: YtFetchParams): Promise<HttpResponse> {
     request.body === undefined ? undefined : request.bodyEncoding === 'base64' ? toBytes(request.body) : request.body;
   const response = await signedFetch(
     request.url,
-    { method: request.method ?? 'GET', headers, body: body as BodyInit | undefined },
+    { method: request.method ?? 'GET', headers, body: body as BodyInit | undefined, ...(signal && { signal }) },
     identity,
     // A stats ping is signed for YouTube Music, whichever host it goes to, as the web client's are.
     stats ? MUSIC_ORIGIN : undefined,

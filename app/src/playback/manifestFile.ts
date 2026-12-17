@@ -319,24 +319,79 @@ function resolveRelativeUrl(ref: string, base: string | null): string {
   return new URL(ref, base).toString();
 }
 
-// GRIFFIN: upper cap on expanded DASH segments and ISO-8601 duration parser for negative `r` repeat calculation.
+// GRIFFIN: upper cap on expanded DASH segments and exact decimal-rational ISO-8601 duration parser (A5 / P2-2).
 export const MAX_DASH_SEGMENTS = 10_000;
 
-function parseIsoDurationSecAllowZero(attr: string | null | undefined): number | null {
-  if (!attr) return null;
-  const isoMatch = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?$/i.exec(attr.trim());
-  if (!isoMatch || (!isoMatch[1] && !isoMatch[2] && !isoMatch[3] && !isoMatch[4])) return null;
-  const sec =
-    Number(isoMatch[1] ?? 0) * 86_400 +
-    Number(isoMatch[2] ?? 0) * 3_600 +
-    Number(isoMatch[3] ?? 0) * 60 +
-    Number(isoMatch[4] ?? 0);
-  return Number.isFinite(sec) && sec >= 0 ? sec : null;
+interface ExactRational {
+  num: bigint;
+  den: bigint;
 }
 
-function parseIsoDurationSec(attr: string | null | undefined): number | null {
-  const sec = parseIsoDurationSecAllowZero(attr);
-  return sec !== null && sec > 0 ? sec : null;
+function parseNonNegDecimalRational(raw: string | null | undefined): ExactRational | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const m = /^(\d+)(?:\.(\d+))?$|^\.(\d+)$/.exec(trimmed);
+  if (!m) return null;
+  const intPart = m[1] ?? '0';
+  const fracRaw = m[2] ?? m[3] ?? '';
+  const fracPart = fracRaw.replace(/0+$/, '');
+  const den = 10n ** BigInt(fracPart.length);
+  const num = BigInt(intPart) * den + (fracPart ? BigInt(fracPart) : 0n);
+  return { num, den };
+}
+
+function parseIsoDurationRationalAllowZero(attr: string | null | undefined): ExactRational | null {
+  if (!attr) return null;
+  const isoMatch = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?|\.\d+)S)?$/i.exec(attr.trim());
+  if (!isoMatch || (!isoMatch[1] && !isoMatch[2] && !isoMatch[3] && !isoMatch[4])) return null;
+  const wholeSec =
+    BigInt(isoMatch[1] ?? 0) * 86_400n +
+    BigInt(isoMatch[2] ?? 0) * 3_600n +
+    BigInt(isoMatch[3] ?? 0) * 60n;
+  if (!isoMatch[4]) return { num: wholeSec, den: 1n };
+  const secRat = parseNonNegDecimalRational(isoMatch[4]);
+  if (!secRat) return null;
+  return { num: wholeSec * secRat.den + secRat.num, den: secRat.den };
+}
+
+function parseIsoDurationRational(attr: string | null | undefined): ExactRational | null {
+  const rat = parseIsoDurationRationalAllowZero(attr);
+  return rat !== null && rat.num > 0n ? rat : null;
+}
+
+function subtractPositiveRational(a: ExactRational, b: ExactRational): ExactRational | null {
+  const num = a.num * b.den - b.num * a.den;
+  if (num <= 0n) return null;
+  return { num, den: a.den * b.den };
+}
+
+function addRational(a: ExactRational, b: ExactRational): ExactRational {
+  return { num: a.num * b.den + b.num * a.den, den: a.den * b.den };
+}
+
+function multiplyRational(a: ExactRational, b: ExactRational): ExactRational {
+  return { num: a.num * b.num, den: a.den * b.den };
+}
+
+function numberToNonNegRational(value: number): ExactRational | null {
+  if (!Number.isFinite(value) || value < 0) return null;
+  if (Number.isInteger(value)) return { num: BigInt(value), den: 1n };
+  const s = value.toString();
+  const expIdx = s.search(/[eE]/);
+  if (expIdx < 0) return parseNonNegDecimalRational(s);
+  const mantissa = parseNonNegDecimalRational(s.slice(0, expIdx));
+  if (!mantissa) return null;
+  const exp = Number.parseInt(s.slice(expIdx + 1), 10);
+  if (!Number.isSafeInteger(exp)) return null;
+  if (exp >= 0) return { num: mantissa.num * 10n ** BigInt(exp), den: mantissa.den };
+  return { num: mantissa.num, den: mantissa.den * 10n ** BigInt(-exp) };
+}
+
+function ceilPositiveRationalDivBig(a: ExactRational, b: ExactRational): bigint | null {
+  if (a.num <= 0n || b.num <= 0n) return null;
+  const qNum = a.num * b.den;
+  const qDen = a.den * b.num;
+  return (qNum + qDen - 1n) / qDen;
 }
 
 export type ParsedDashPlan =
@@ -394,30 +449,30 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
       base,
     );
 
-    // GRIFFIN: DASH-IF timing model — compute period end via presentationTimeOffset + periodDuration * timescale
-    // and reject multi-period manifests when period end is unknown (A5).
-    const timescale = Number(segTemplate.getAttribute('timescale') ?? 1);
-    if (!Number.isFinite(timescale) || timescale <= 0) {
+    // GRIFFIN: DASH-IF timing model — compute period end via exact rational presentationTimeOffset + periodDuration * timescale
+    // so fractional durations (e.g. PT10.4S / 2 -> 6) never truncate AND exact boundaries (e.g. PT4.4S * 100 / 110 -> 4) never overshoot (A5 / P2-2).
+    const timescaleAttr = segTemplate.getAttribute('timescale');
+    const timescale = timescaleAttr === null ? 1 : Number(timescaleAttr);
+    const timescaleRat = timescaleAttr === null ? { num: 1n, den: 1n } : numberToNonNegRational(timescale);
+    if (!Number.isFinite(timescale) || timescale <= 0 || !timescaleRat || timescaleRat.num <= 0n) {
       throw new Error('Invalid DASH timescale');
     }
     const ptoRaw = segTemplate.getAttribute('presentationTimeOffset');
     const presentationTimeOffset = ptoRaw === null ? 0 : Number(ptoRaw);
-    if (!Number.isFinite(presentationTimeOffset) || presentationTimeOffset < 0) {
+    const ptoRat = ptoRaw === null ? { num: 0n, den: 1n } : numberToNonNegRational(presentationTimeOffset);
+    if (!Number.isFinite(presentationTimeOffset) || presentationTimeOffset < 0 || !ptoRat) {
       throw new Error('Invalid DASH presentationTimeOffset');
     }
 
-    const mpdDur = parseIsoDurationSec(doc.documentElement.getAttribute('mediaPresentationDuration'));
-    let periodDurationSec = parseIsoDurationSec(period?.getAttribute('duration'));
-    if (periodDurationSec === null) {
-      const curStart = parseIsoDurationSecAllowZero(period?.getAttribute('start'));
+    const mpdDur = parseIsoDurationRational(doc.documentElement.getAttribute('mediaPresentationDuration'));
+    let periodDuration = parseIsoDurationRational(period?.getAttribute('duration'));
+    if (periodDuration === null) {
+      const curStart = parseIsoDurationRationalAllowZero(period?.getAttribute('start'));
       if (mpdDur !== null) {
-        const effective = curStart !== null ? mpdDur - curStart : mpdDur;
-        periodDurationSec = effective > 0 ? effective : null;
+        periodDuration = curStart !== null ? subtractPositiveRational(mpdDur, curStart) : mpdDur;
       }
     }
-    // GRIFFIN (A5): retain full floating-point precision until the final Math.ceil division
-    // so fractional durations (e.g. 10.4s at timescale=1, d=2 -> 6 segments) are never truncated.
-    const periodDurationTicks = periodDurationSec !== null ? periodDurationSec * timescale : null;
+    const periodDurationTicks = periodDuration !== null ? multiplyRational(periodDuration, timescaleRat) : null;
 
     const media: string[] = [];
     const timeline = segTemplate.querySelector('SegmentTimeline');
@@ -452,21 +507,37 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
         if (cur.r >= 0) {
           count = cur.r + 1;
         } else {
+          const timeRat = numberToNonNegRational(time);
+          const dRat = numberToNonNegRational(cur.d);
+          if (!timeRat || !dRat || dRat.num <= 0n) {
+            throw new Error('Invalid DASH segment duration');
+          }
           const next = entries[idx + 1];
           if (next) {
             if (next.t === null || next.t <= time) {
               throw new Error('DASH negative repeat requires a valid next S@t');
             }
-            count = Math.ceil((next.t - time) / cur.d);
+            const nextRat = numberToNonNegRational(next.t);
+            const span = nextRat ? subtractPositiveRational(nextRat, timeRat) : null;
+            const countBig = span ? ceilPositiveRationalDivBig(span, dRat) : null;
+            if (countBig === null || countBig <= 0n || countBig > BigInt(MAX_DASH_SEGMENTS)) {
+              throw new Error('DASH segment count exceeds safety limit');
+            }
+            count = Number(countBig);
           } else {
-            if (periodDurationTicks === null || periodDurationTicks <= 0) {
+            if (periodDurationTicks === null || periodDurationTicks.num <= 0n) {
               throw new Error('DASH negative repeat requires a valid Period or MPD duration');
             }
-            const endTick = presentationTimeOffset + periodDurationTicks;
-            if (endTick <= time) {
+            const endTick = addRational(ptoRat, periodDurationTicks);
+            const remaining = subtractPositiveRational(endTick, timeRat);
+            if (!remaining) {
               throw new Error('DASH negative repeat exceeds Period duration');
             }
-            count = Math.ceil((endTick - time) / cur.d);
+            const countBig = ceilPositiveRationalDivBig(remaining, dRat);
+            if (countBig === null || countBig <= 0n || countBig > BigInt(MAX_DASH_SEGMENTS)) {
+              throw new Error('DASH segment count exceeds safety limit');
+            }
+            count = Number(countBig);
           }
         }
 
@@ -484,12 +555,14 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
       }
     } else {
       const duration = Number(segTemplate.getAttribute('duration') ?? 0);
-      const totalSec = periodDurationSec ?? 0;
-      const count = duration > 0 && totalSec > 0 ? Math.ceil((totalSec * timescale) / duration) : 0;
-      if (count <= 0) throw new Error('DASH manifest has no segment timeline');
-      if (!Number.isSafeInteger(count) || count > MAX_DASH_SEGMENTS) {
+      const durationRat = duration > 0 ? numberToNonNegRational(duration) : null;
+      const countBig =
+        durationRat && periodDurationTicks ? ceilPositiveRationalDivBig(periodDurationTicks, durationRat) : null;
+      if (countBig === null || countBig <= 0n) throw new Error('DASH manifest has no segment timeline');
+      if (countBig > BigInt(MAX_DASH_SEGMENTS)) {
         throw new Error('DASH segment count exceeds safety limit');
       }
+      const count = Number(countBig);
       for (let i = 0; i < count; i++) {
         media.push(
           resolveRelativeUrl(expandDashTemplate(mediaTmpl, { id: repId, bandwidth, number: startNumber + i }), base),

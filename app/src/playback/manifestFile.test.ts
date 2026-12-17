@@ -332,5 +332,45 @@ describe('parseDashSegments (P1-11 negative r & bounds)', () => {
       expect(fractionalPlan.media).toHaveLength(6);
       expect(fractionalPlan.media[5]).toBe('https://cdn.example/seg_6.m4s');
     }
+
+    // P2-2: exact rational boundary avoids IEEE-754 overshoot:
+    // PT4.4S at timescale=100, t=0, d=110, r=-1 -> 4.4 * 100 / 110 = 4 exact (NOT 4.000000000000001 -> 5!)
+    const exactBoundaryMpd = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT4.4S">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="100" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="110" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const exactBoundaryPlan = parseDashSegments(exactBoundaryMpd, null);
+    expect('media' in exactBoundaryPlan).toBe(true);
+    if ('media' in exactBoundaryPlan) {
+      expect(exactBoundaryPlan.media).toHaveLength(4);
+      expect(exactBoundaryPlan.media[3]).toBe('https://cdn.example/seg_4.m4s');
+    }
+
+    // P2-2: duration-based SegmentTemplate without SegmentTimeline also uses exact rational math
+    const exactDurationTemplateMpd = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT4.4S">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="100" duration="110" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1"/>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const exactDurPlan = parseDashSegments(exactDurationTemplateMpd, null);
+    expect('media' in exactDurPlan).toBe(true);
+    if ('media' in exactDurPlan) {
+      expect(exactDurPlan.media).toHaveLength(4);
+    }
   });
 });

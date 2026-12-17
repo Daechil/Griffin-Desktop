@@ -40,6 +40,13 @@ const handle = createDispatcher({
   broadcast: (event) => broadcast(event),
 });
 
+function senderKeyOf(sender: Browser.runtime.MessageSender): string {
+  const origin = originOf(sender) ?? 'unknown';
+  const tabId = sender.tab?.id ?? 'no-tab';
+  const frameId = sender.frameId ?? 0;
+  return `${sender.id ?? ''}|${origin}|${tabId}|${frameId}`;
+}
+
 /**
  * One entry point for both transports: validates the envelope and the
  * sender's origin, then answers through `sendResponse`.
@@ -54,7 +61,7 @@ function listener(
     sendResponse(errorResponse(message.id, 'forbidden', `Origin ${originOf(sender) ?? 'unknown'} isn't allowed.`));
     return false;
   }
-  handle(message)
+  handle(message, { senderKey: senderKeyOf(sender) })
     .catch((error: unknown) => errorResponse(message.id, 'internal', String(error)))
     .then(sendResponse);
   return true; // answering asynchronously

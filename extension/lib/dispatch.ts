@@ -29,23 +29,41 @@ export interface DispatchHost {
   broadcast(event: BridgeEvent): void;
 }
 
+/** Per-request metadata supplied by the transport (used to scope `bridge.cancel` by sender ownership, P2-4). */
+export interface DispatchContext {
+  senderKey?: string;
+  signal?: AbortSignal;
+}
+
+function isAbortLike(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: unknown }).name;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
 function failure(id: string, error: unknown): BridgeResponse {
   const known = (error as { code?: string }).code;
   const code: BridgeErrorCode =
-    error instanceof spotify.SpotifyAuthError
-      ? 'unauthenticated'
-      : known === 'forbidden' || known === 'unauthenticated' || known === 'permission'
-      ? known
-      : error instanceof TypeError
-        ? 'network'
-        : 'internal';
+    isAbortLike(error)
+      ? 'aborted'
+      : error instanceof spotify.SpotifyAuthError
+        ? 'unauthenticated'
+        : known === 'forbidden' || known === 'unauthenticated' || known === 'permission'
+          ? known
+          : error instanceof TypeError
+            ? 'network'
+            : 'internal';
   return errorResponse(id, code, error instanceof Error ? error.message : String(error));
 }
 
-export function createDispatcher(host: DispatchHost): (request: BridgeRequest) => Promise<BridgeResponse> {
+export function createDispatcher(
+  host: DispatchHost,
+): (request: BridgeRequest, ctx?: DispatchContext) => Promise<BridgeResponse> {
   const { broadcast } = host;
+  // GRIFFIN (P2-4): in-flight AbortController map keyed by request id and bound to sender ownership.
+  const inFlight = new Map<string, { controller: AbortController; senderKey: string }>();
 
-  return async function handle(request: BridgeRequest): Promise<BridgeResponse> {
+  return async function handle(request: BridgeRequest, ctx?: DispatchContext): Promise<BridgeResponse> {
     if (request.protocol !== BRIDGE_PROTOCOL) {
       return errorResponse(
         request.id,
@@ -53,6 +71,33 @@ export function createDispatcher(host: DispatchHost): (request: BridgeRequest) =
         `The page speaks bridge protocol ${request.protocol}; this extension speaks ${BRIDGE_PROTOCOL}. Update whichever is older.`,
       );
     }
+
+    const senderKey = ctx?.senderKey ?? 'default';
+
+    if (request.method === 'bridge.cancel') {
+      const targetId = (request as BridgeRequest<'bridge.cancel'>).params?.requestId;
+      if (typeof targetId !== 'string' || !targetId) {
+        return okResponse<'bridge.cancel'>(request.id, { cancelled: false });
+      }
+      const entry = inFlight.get(targetId);
+      // Verify sender ownership before aborting an in-flight request.
+      if (!entry || entry.senderKey !== senderKey) {
+        return okResponse<'bridge.cancel'>(request.id, { cancelled: false });
+      }
+      inFlight.delete(targetId);
+      entry.controller.abort(new DOMException('Bridge request cancelled', 'AbortError'));
+      return okResponse<'bridge.cancel'>(request.id, { cancelled: true });
+    }
+
+    const controller = new AbortController();
+    const onExternalAbort = () =>
+      controller.abort(ctx?.signal?.reason ?? new DOMException('Bridge request cancelled', 'AbortError'));
+    if (ctx?.signal) {
+      if (ctx.signal.aborted) onExternalAbort();
+      else ctx.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    inFlight.set(request.id, { controller, senderKey });
+
     try {
       switch (request.method) {
         case 'ping':
@@ -63,7 +108,10 @@ export function createDispatcher(host: DispatchHost): (request: BridgeRequest) =
             capabilities: host.capabilities,
           });
         case 'yt.fetch':
-          return okResponse<'yt.fetch'>(request.id, await ytFetch((request as BridgeRequest<'yt.fetch'>).params));
+          return okResponse<'yt.fetch'>(
+            request.id,
+            await ytFetch((request as BridgeRequest<'yt.fetch'>).params, controller.signal),
+          );
         case 'yt.authState':
           return okResponse<'yt.authState'>(
             request.id,
@@ -80,7 +128,10 @@ export function createDispatcher(host: DispatchHost): (request: BridgeRequest) =
           return okResponse<'yt.setConnected'>(request.id, state);
         }
         case 'lyrics.fetch':
-          return okResponse<'lyrics.fetch'>(request.id, await lyricsFetch((request as BridgeRequest<'lyrics.fetch'>).params));
+          return okResponse<'lyrics.fetch'>(
+            request.id,
+            await lyricsFetch((request as BridgeRequest<'lyrics.fetch'>).params, controller.signal),
+          );
         case 'lyrics.permissions':
           return okResponse<'lyrics.permissions'>(request.id, {
             granted: await grantedOrigins((request as BridgeRequest<'lyrics.permissions'>).params.origins ?? []),
@@ -145,6 +196,11 @@ export function createDispatcher(host: DispatchHost): (request: BridgeRequest) =
       }
     } catch (error) {
       return failure(request.id, error);
+    } finally {
+      if (inFlight.get(request.id)?.controller === controller) {
+        inFlight.delete(request.id);
+      }
+      ctx?.signal?.removeEventListener('abort', onExternalAbort);
     }
   };
 }

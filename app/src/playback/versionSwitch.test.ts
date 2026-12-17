@@ -257,6 +257,137 @@ describe('A4 explicit separation in otherVersionOf & A2 playback error redaction
     expect(isMusicOnlyCutCompatible({ videoId: 'v1', explicit: null }, { videoId: 's1', explicit: false })).toBe(true);
   });
 
+  it('preserves confirmed per-videoId explicit flags across fallback search and reverse cache (P1-3)', async () => {
+    clearVersionCacheForTest();
+
+    // Case 1: Clean track A rejects explicit official counterpart B.
+    // When fallback search returns the SAME B without badges (explicit: null), B MUST stay rejected,
+    // while a genuinely unknown candidate C (explicit: null) remains eligible.
+    const cleanVideoA = {
+      ...row('vid-clean-a', 'MUSIC_VIDEO_TYPE_OMV', ['Artist A', ' • ', '2M views']),
+      badges: [],
+    };
+    const explicitSongB = {
+      ...row('song-explicit-b', 'MUSIC_VIDEO_TYPE_ATV', ['Artist A', ' • ', 'Album A', ' • ', '2024']),
+      badges: [{ musicInlineBadgeRenderer: { icon: { iconType: 'MUSIC_EXPLICIT_BADGE' } } }],
+    };
+    apiMocks.fetchWatchNext.mockResolvedValueOnce({
+      contents: [
+        {
+          playlistPanelVideoWrapperRenderer: {
+            primaryRenderer: { playlistPanelVideoRenderer: cleanVideoA },
+            counterpart: [{ counterpartRenderer: { playlistPanelVideoRenderer: explicitSongB } }],
+          },
+        },
+      ],
+    });
+    // Fallback search returns ONLY B without badges -> must be rejected!
+    apiMocks.searchSongs.mockResolvedValue([
+      {
+        videoId: 'song-explicit-b',
+        title: 'Title vid-clean-a',
+        artists: [{ name: 'Artist A', id: null }],
+        album: { name: 'Album A', id: null },
+        durationSec: 250,
+        explicit: null,
+        thumbnail: null,
+        index: null,
+        plays: null,
+      },
+    ]);
+
+    const trackA = {
+      videoId: 'vid-clean-a',
+      title: 'Title vid-clean-a',
+      artists: [{ name: 'Artist A', id: null }],
+      album: null,
+      durationSec: 250,
+      explicit: false as boolean | null,
+      thumbnail: null,
+      index: null,
+      plays: null,
+    };
+    expect(await otherVersionOf(trackA)).toBeNull();
+
+    // Now fallback search returns B (still badge-less) + genuinely unknown candidate C -> B stays rejected, C is selected!
+    apiMocks.searchSongs.mockResolvedValueOnce([
+      {
+        videoId: 'song-explicit-b',
+        title: 'Title vid-clean-a',
+        artists: [{ name: 'Artist A', id: null }],
+        album: { name: 'Album A', id: null },
+        durationSec: 250,
+        explicit: null,
+        thumbnail: null,
+        index: null,
+        plays: null,
+      },
+      {
+        videoId: 'song-unknown-c',
+        title: 'Title vid-clean-a',
+        artists: [{ name: 'Artist A', id: null }],
+        album: { name: 'Album A', id: null },
+        durationSec: 250,
+        explicit: null,
+        thumbnail: null,
+        index: null,
+        plays: null,
+      },
+    ]);
+    const matchedC = await otherVersionOf(trackA);
+    expect(matchedC?.track.videoId).toBe('song-unknown-c');
+
+    // Case 2: Track X originally has explicit=null, authoritative self row resolves explicit=true,
+    // and official counterpart Y has explicit=null -> rememberPair MUST store X with explicit=true
+    // so reverse switching from Y when Y is known clean (explicit=false) rejects X!
+    clearVersionCacheForTest();
+    const explicitSelfX = {
+      ...row('vid-x-null-input', 'MUSIC_VIDEO_TYPE_OMV', ['Artist X', ' • ', '1M views']),
+      badges: [{ musicInlineBadgeRenderer: { icon: { iconType: 'MUSIC_EXPLICIT_BADGE' } } }],
+    };
+    const unknownCounterpartY = row('song-y-unknown', 'MUSIC_VIDEO_TYPE_ATV', ['Artist X', ' • ', 'Album X']);
+    apiMocks.fetchWatchNext.mockResolvedValueOnce({
+      contents: [
+        {
+          playlistPanelVideoWrapperRenderer: {
+            primaryRenderer: { playlistPanelVideoRenderer: explicitSelfX },
+            counterpart: [{ counterpartRenderer: { playlistPanelVideoRenderer: unknownCounterpartY } }],
+          },
+        },
+      ],
+    });
+    apiMocks.searchVideos.mockResolvedValue([]);
+
+    const trackXNull = {
+      videoId: 'vid-x-null-input',
+      title: 'Title vid-x-null-input',
+      artists: [{ name: 'Artist X', id: null }],
+      album: null,
+      durationSec: 250,
+      explicit: null,
+      thumbnail: null,
+      index: null,
+      plays: null,
+    };
+    const forward = await versionsOf(trackXNull);
+    expect(forward.official?.track.videoId).toBe('song-y-unknown');
+
+    // Reverse query from Y with explicit=false MUST reject cached X (whose resolved explicit is true)!
+    const trackYClean = {
+      videoId: 'song-y-unknown',
+      title: 'Title song-y-unknown',
+      artists: [{ name: 'Artist X', id: null }],
+      album: { name: 'Album X', id: null },
+      durationSec: 250,
+      explicit: false,
+      thumbnail: null,
+      index: null,
+      plays: null,
+    };
+    expect((await versionsOf(trackYClean)).official).toBeNull();
+    expect(await otherVersionOf(trackYClean)).toBeNull();
+  });
+
   it('logs fixed safe error categories for BotGuard and WASAPI Exclusive transitions (P2-2 / A2)', () => {
     expect(describeExclusiveFailure(null)).toBe('unavailable');
     expect(describeExclusiveFailure({ error: 'AUDCLNT_E_DEVICE_IN_USE on USB DAC C:\\Users\\secret' })).toBe('device_busy');

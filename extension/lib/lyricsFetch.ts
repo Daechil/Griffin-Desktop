@@ -61,7 +61,8 @@ export async function requestOrigins(origins: string[]): Promise<void> {
   await browser.tabs.create({ url });
 }
 
-export async function lyricsFetch(request: HttpRequest): Promise<HttpResponse> {
+export async function lyricsFetch(request: HttpRequest, signal?: AbortSignal): Promise<HttpResponse> {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
   const url = new URL(request.url);
   if (!(LYRIC_ORIGINS as readonly string[]).includes(url.origin)) {
     throw Object.assign(new Error(`lyrics.fetch doesn't serve ${url.origin}`), { code: 'forbidden' });
@@ -69,23 +70,42 @@ export async function lyricsFetch(request: HttpRequest): Promise<HttpResponse> {
   if (!(await browser.permissions.contains({ origins: [patternOf(url.origin)] }))) {
     throw new LyricsPermissionError(`BitChord needs permission to reach ${url.host} for lyrics.`);
   }
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
   await installRules();
-  const response = await fetch(url, {
-    method: request.method ?? 'GET',
-    headers: request.headers ?? {},
-    ...(request.body !== undefined && { body: request.body }),
-    credentials: 'omit',
-    signal: AbortSignal.timeout(15_000),
-  });
-  const headers: Record<string, string> = {};
-  response.headers.forEach((value, key) => (headers[key] = value));
-  const type = response.headers.get('content-type') ?? '';
-  const textual = /json|text|javascript|xml|html/.test(type) || !type;
-  return {
-    status: response.status,
-    headers,
-    url: response.url,
-    bodyEncoding: textual ? 'text' : 'base64',
-    body: textual ? await response.text() : toBase64(new Uint8Array(await response.arrayBuffer())),
-  };
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+
+  // Combine caller cancel signal with the 15s upper timeout so request cancellation aborts fetch() immediately (P2-4).
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(new DOMException('Lyrics request timed out', 'TimeoutError')),
+    15_000,
+  );
+  const onAbort = () => controller.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    const response = await fetch(url, {
+      method: request.method ?? 'GET',
+      headers: request.headers ?? {},
+      ...(request.body !== undefined && { body: request.body }),
+      credentials: 'omit',
+      signal: controller.signal,
+    });
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => (headers[key] = value));
+    const type = response.headers.get('content-type') ?? '';
+    const textual = /json|text|javascript|xml|html/.test(type) || !type;
+    return {
+      status: response.status,
+      headers,
+      url: response.url,
+      bodyEncoding: textual ? 'text' : 'base64',
+      body: textual ? await response.text() : toBase64(new Uint8Array(await response.arrayBuffer())),
+    };
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }

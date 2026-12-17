@@ -90,40 +90,149 @@ function boolOrNull(v: unknown): boolean | null {
 
 export const MAX_DASH_SEGMENTS = 10_000;
 
-function parseIsoDurationSecAllowZero(attr: string | null | undefined): number | null {
+interface ExactRational {
+  num: bigint;
+  den: bigint;
+}
+
+function parseNonNegDecimalRational(raw: string | null | undefined): ExactRational | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const m = /^(\d+)(?:\.(\d+))?$|^\.(\d+)$/.exec(trimmed);
+  if (!m) return null;
+  const intPart = m[1] ?? '0';
+  const fracRaw = m[2] ?? m[3] ?? '';
+  const fracPart = fracRaw.replace(/0+$/, '');
+  const den = 10n ** BigInt(fracPart.length);
+  const num = BigInt(intPart) * den + (fracPart ? BigInt(fracPart) : 0n);
+  return { num, den };
+}
+
+function parseIsoDurationRationalAllowZero(attr: string | null | undefined): ExactRational | null {
   if (!attr) return null;
-  const m = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?$/i.exec(attr.trim());
+  const m = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?|\.\d+)S)?$/i.exec(attr.trim());
   if (!m || (!m[1] && !m[2] && !m[3] && !m[4])) return null;
-  const sec = Number(m[1] ?? 0) * 86_400 + Number(m[2] ?? 0) * 3_600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0);
-  return Number.isFinite(sec) && sec >= 0 ? sec : null;
+  const wholeSec = BigInt(m[1] ?? 0) * 86_400n + BigInt(m[2] ?? 0) * 3_600n + BigInt(m[3] ?? 0) * 60n;
+  if (!m[4]) return { num: wholeSec, den: 1n };
+  const secRat = parseNonNegDecimalRational(m[4]);
+  if (!secRat) return null;
+  return { num: wholeSec * secRat.den + secRat.num, den: secRat.den };
 }
 
-function parseIsoDurationSec(attr: string | null | undefined): number | null {
-  const sec = parseIsoDurationSecAllowZero(attr);
-  return sec !== null && sec > 0 ? sec : null;
+function parseIsoDurationRational(attr: string | null | undefined): ExactRational | null {
+  const rat = parseIsoDurationRationalAllowZero(attr);
+  return rat !== null && rat.num > 0n ? rat : null;
 }
 
-function readXmlAttr(tag: string, name: string): string | null {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
-  const m = re.exec(tag);
-  return m ? (m[1] ?? m[2] ?? null) : null;
+function subtractPositiveRational(a: ExactRational, b: ExactRational): ExactRational | null {
+  const num = a.num * b.den - b.num * a.den;
+  if (num <= 0n) return null;
+  return { num, den: a.den * b.den };
+}
+
+function addRational(a: ExactRational, b: ExactRational): ExactRational {
+  return { num: a.num * b.den + b.num * a.den, den: a.den * b.den };
+}
+
+function multiplyRational(a: ExactRational, b: ExactRational): ExactRational {
+  return { num: a.num * b.num, den: a.den * b.den };
+}
+
+function numberToNonNegRational(value: number): ExactRational | null {
+  if (!Number.isFinite(value) || value < 0) return null;
+  if (Number.isInteger(value)) return { num: BigInt(value), den: 1n };
+  const s = value.toString();
+  const expIdx = s.search(/[eE]/);
+  if (expIdx < 0) return parseNonNegDecimalRational(s);
+  const mantissa = parseNonNegDecimalRational(s.slice(0, expIdx));
+  if (!mantissa) return null;
+  const exp = Number.parseInt(s.slice(expIdx + 1), 10);
+  if (!Number.isSafeInteger(exp)) return null;
+  if (exp >= 0) return { num: mantissa.num * 10n ** BigInt(exp), den: mantissa.den };
+  return { num: mantissa.num, den: mantissa.den * 10n ** BigInt(-exp) };
+}
+
+function ceilPositiveRationalDivBig(a: ExactRational, b: ExactRational): bigint | null {
+  if (a.num <= 0n || b.num <= 0n) return null;
+  const qNum = a.num * b.den;
+  const qDen = a.den * b.num;
+  return (qNum + qDen - 1n) / qDen;
+}
+
+/**
+ * Genuine XML opening-tag attribute tokenizer (P2-3).
+ * Parses `name="value"` / `name='value'` pairs strictly outside quote boundaries
+ * so text inside another attribute's value (e.g. `media="seg.m4s?timescale='1'"`)
+ * can never be misread as an element attribute.
+ */
+function parseXmlOpenTagAttrs(openTag: string): Map<string, string> | null {
+  if (openTag.length < 3 || openTag[0] !== '<' || openTag[openTag.length - 1] !== '>') return null;
+  const end = openTag.length - 1;
+  let pos = 1;
+  if (pos >= end || !/[A-Za-z_]/.test(openTag[pos]!)) return null;
+  pos++;
+  while (pos < end && /[\w:.-]/.test(openTag[pos]!)) pos++;
+
+  const attrs = new Map<string, string>();
+  const isWs = (ch: string) => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+
+  while (pos < end) {
+    const wsStart = pos;
+    while (pos < end && isWs(openTag[pos]!)) pos++;
+    if (pos >= end) break;
+    if (openTag[pos] === '/') {
+      pos++;
+      while (pos < end && isWs(openTag[pos]!)) pos++;
+      return pos === end ? attrs : null;
+    }
+    if (pos === wsStart) return null;
+
+    const nameStart = pos;
+    if (!/[A-Za-z_]/.test(openTag[pos]!)) return null;
+    pos++;
+    while (pos < end && /[\w:.-]/.test(openTag[pos]!)) pos++;
+    const attrName = openTag.slice(nameStart, pos).toLowerCase();
+
+    while (pos < end && isWs(openTag[pos]!)) pos++;
+    if (pos >= end || openTag[pos] !== '=') return null;
+    pos++;
+    while (pos < end && isWs(openTag[pos]!)) pos++;
+    if (pos >= end) return null;
+
+    const quote = openTag[pos]!;
+    if (quote !== '"' && quote !== "'") return null;
+    pos++;
+    const valStart = pos;
+    const closeQuote = openTag.indexOf(quote, valStart);
+    if (closeQuote === -1 || closeQuote >= end) return null;
+    if (attrs.has(attrName)) return null;
+    attrs.set(attrName, openTag.slice(valStart, closeQuote));
+    pos = closeQuote + 1;
+  }
+
+  return attrs;
+}
+
+function readXmlAttr(attrs: Map<string, string>, name: string): string | null {
+  return attrs.get(name.toLowerCase()) ?? null;
 }
 
 interface XmlElementNode {
   name: string;
-  openTag: string;
+  attrs: Map<string, string>;
   innerXml: string;
   selfClosing: boolean;
 }
 
 /**
  * Lightweight, comment/quote-aware XML element scanner for DASH manifests (P2-3).
- * Pairs each element strictly with its own attributes and inner XML so a self-closing
- * `<SegmentTemplate ... />` can never span across to a subsequent `</SegmentTemplate>`.
+ * Pairs each element strictly with its own tokenized attributes and inner XML so a
+ * self-closing `<SegmentTemplate ... />` can never span across to a subsequent
+ * `</SegmentTemplate>`, and quoted attribute text can never match as another attribute.
  */
 function scanXmlElements(xml: string): XmlElementNode[] | null {
   const elements: XmlElementNode[] = [];
-  const stack: Array<{ name: string; lower: string; openTag: string; contentStart: number }> = [];
+  const stack: Array<{ name: string; lower: string; attrs: Map<string, string>; contentStart: number }> = [];
   let i = 0;
   const len = xml.length;
 
@@ -183,7 +292,7 @@ function scanXmlElements(xml: string): XmlElementNode[] | null {
       if (!top || top.lower !== lower) return null;
       elements.push({
         name: top.name,
-        openTag: top.openTag,
+        attrs: top.attrs,
         innerXml: xml.slice(top.contentStart, lt),
         selfClosing: false,
       });
@@ -194,10 +303,12 @@ function scanXmlElements(xml: string): XmlElementNode[] | null {
     const nameMatch = /^([A-Za-z_][\w:.-]*)/.exec(inner);
     if (!nameMatch) return null;
     const tagName = nameMatch[1]!;
+    const attrs = parseXmlOpenTagAttrs(rawTag);
+    if (!attrs) return null;
     if (selfClosing) {
       elements.push({
         name: tagName,
-        openTag: rawTag,
+        attrs,
         innerXml: '',
         selfClosing: true,
       });
@@ -205,7 +316,7 @@ function scanXmlElements(xml: string): XmlElementNode[] | null {
       stack.push({
         name: tagName,
         lower: tagName.toLowerCase(),
-        openTag: rawTag,
+        attrs,
         contentStart: i,
       });
     }
@@ -221,20 +332,22 @@ function xmlLocalName(name: string): string {
 }
 
 function validateSegmentTemplateBlock(
-  openTag: string,
+  attrs: Map<string, string>,
   innerXml: string,
-  periodDurSec: number | null,
+  periodDur: ExactRational | null,
 ): boolean {
-  const timescaleRaw = readXmlAttr(openTag, 'timescale');
+  const timescaleRaw = readXmlAttr(attrs, 'timescale');
   const timescale = timescaleRaw === null ? 1 : Number(timescaleRaw);
-  if (!Number.isFinite(timescale) || timescale <= 0) return false;
+  const timescaleRat = timescaleRaw === null ? { num: 1n, den: 1n } : numberToNonNegRational(timescale);
+  if (!Number.isFinite(timescale) || timescale <= 0 || !timescaleRat || timescaleRat.num <= 0n) return false;
 
-  const ptoRaw = readXmlAttr(openTag, 'presentationTimeOffset');
+  const ptoRaw = readXmlAttr(attrs, 'presentationTimeOffset');
   const presentationTimeOffset = ptoRaw === null ? 0 : Number(ptoRaw);
-  if (!Number.isFinite(presentationTimeOffset) || presentationTimeOffset < 0) return false;
+  const ptoRat = ptoRaw === null ? { num: 0n, den: 1n } : numberToNonNegRational(presentationTimeOffset);
+  if (!Number.isFinite(presentationTimeOffset) || presentationTimeOffset < 0 || !ptoRat) return false;
 
-  // GRIFFIN (A5): retain full floating-point precision until final Math.ceil division.
-  const periodTicks = periodDurSec !== null ? periodDurSec * timescale : null;
+  // GRIFFIN (A5 / P2-2): exact rational arithmetic avoids both fractional truncation and float boundary overshoot.
+  const periodTicks = periodDur !== null ? multiplyRational(periodDur, timescaleRat) : null;
 
   const childElements = innerXml.trim() ? scanXmlElements(innerXml) : [];
   if (childElements === null) return false;
@@ -248,9 +361,9 @@ function validateSegmentTemplateBlock(
 
       const entries: Array<{ t: number | null; d: number; r: number }> = [];
       for (const sEl of sElements) {
-        const tRaw = readXmlAttr(sEl.openTag, 't');
-        const dRaw = readXmlAttr(sEl.openTag, 'd');
-        const rRaw = readXmlAttr(sEl.openTag, 'r');
+        const tRaw = readXmlAttr(sEl.attrs, 't');
+        const dRaw = readXmlAttr(sEl.attrs, 'd');
+        const rRaw = readXmlAttr(sEl.attrs, 'r');
         const t = tRaw === null ? null : Number(tRaw);
         const d = Number(dRaw);
         const r = rRaw === null ? 0 : Number(rRaw);
@@ -270,16 +383,26 @@ function validateSegmentTemplateBlock(
         if (cur.r >= 0) {
           count = cur.r + 1;
         } else {
+          const timeRat = numberToNonNegRational(time);
+          const dRat = numberToNonNegRational(cur.d);
+          if (!timeRat || !dRat || dRat.num <= 0n) return false;
           const next = entries[idx + 1];
           if (next) {
             if (next.t === null || next.t <= time) return false;
-            count = Math.ceil((next.t - time) / cur.d);
+            const nextRat = numberToNonNegRational(next.t);
+            const span = nextRat ? subtractPositiveRational(nextRat, timeRat) : null;
+            const countBig = span ? ceilPositiveRationalDivBig(span, dRat) : null;
+            if (countBig === null || countBig <= 0n || countBig > BigInt(MAX_DASH_SEGMENTS)) return false;
+            count = Number(countBig);
           } else {
-            if (periodTicks === null || periodTicks <= 0) return false;
-            // GRIFFIN: DASH-IF timing model period end = presentationTimeOffset + periodDuration * timescale (A5).
-            const endTick = presentationTimeOffset + periodTicks;
-            if (endTick <= time) return false;
-            count = Math.ceil((endTick - time) / cur.d);
+            if (periodTicks === null || periodTicks.num <= 0n) return false;
+            // GRIFFIN: DASH-IF timing model period end = presentationTimeOffset + periodDuration * timescale (A5 / P2-2).
+            const endTick = addRational(ptoRat, periodTicks);
+            const remaining = subtractPositiveRational(endTick, timeRat);
+            if (!remaining) return false;
+            const countBig = ceilPositiveRationalDivBig(remaining, dRat);
+            if (countBig === null || countBig <= 0n || countBig > BigInt(MAX_DASH_SEGMENTS)) return false;
+            count = Number(countBig);
           }
         }
 
@@ -294,13 +417,14 @@ function validateSegmentTemplateBlock(
     return true;
   }
 
-  const durationRaw = readXmlAttr(openTag, 'duration');
+  const durationRaw = readXmlAttr(attrs, 'duration');
   if (durationRaw !== null) {
     const duration = Number(durationRaw);
-    if (!Number.isFinite(duration) || duration <= 0) return false;
-    if (periodDurSec === null) return false;
-    const count = Math.ceil((periodDurSec * timescale) / duration);
-    if (!Number.isSafeInteger(count) || count <= 0 || count > MAX_DASH_SEGMENTS) return false;
+    const durationRat = numberToNonNegRational(duration);
+    if (!Number.isFinite(duration) || duration <= 0 || !durationRat || durationRat.num <= 0n) return false;
+    if (periodTicks === null) return false;
+    const countBig = ceilPositiveRationalDivBig(periodTicks, durationRat);
+    if (countBig === null || countBig <= 0n || countBig > BigInt(MAX_DASH_SEGMENTS)) return false;
   }
   return true;
 }
@@ -313,26 +437,30 @@ function hasValidDashSegmentBounds(xml: string): boolean {
   if (mpds.length !== 1) return false;
   if (elements.some((el) => xmlLocalName(el.name) === 'contentprotection')) return false;
 
-  const mpdDurSec = parseIsoDurationSec(readXmlAttr(mpds[0]!.openTag, 'mediaPresentationDuration'));
+  const mpdDur = parseIsoDurationRational(readXmlAttr(mpds[0]!.attrs, 'mediaPresentationDuration'));
 
   // GRIFFIN (A5): reject multi-Period DASH manifests (2+ <Period> elements) until full concatenation exists.
   const periods = elements.filter((el) => xmlLocalName(el.name) === 'period');
   if (periods.length > 1) return false;
 
-  const activePeriod = periods[0] ?? { name: 'Period', openTag: '', innerXml: mpds[0]!.innerXml, selfClosing: false };
-  let periodDurSec = parseIsoDurationSec(readXmlAttr(activePeriod.openTag, 'duration'));
-  if (periodDurSec === null) {
-    const curStart = parseIsoDurationSecAllowZero(readXmlAttr(activePeriod.openTag, 'start'));
-    if (mpdDurSec !== null) {
-      const effective = curStart !== null ? mpdDurSec - curStart : mpdDurSec;
-      periodDurSec = effective > 0 ? effective : null;
+  const activePeriod = periods[0] ?? {
+    name: 'Period',
+    attrs: new Map<string, string>(),
+    innerXml: mpds[0]!.innerXml,
+    selfClosing: false,
+  };
+  let periodDur = parseIsoDurationRational(readXmlAttr(activePeriod.attrs, 'duration'));
+  if (periodDur === null) {
+    const curStart = parseIsoDurationRationalAllowZero(readXmlAttr(activePeriod.attrs, 'start'));
+    if (mpdDur !== null) {
+      periodDur = curStart !== null ? subtractPositiveRational(mpdDur, curStart) : mpdDur;
     }
   }
 
-  // Validate each <SegmentTemplate> strictly with its own attributes and own child <SegmentTimeline> (P2-3).
+  // Validate each <SegmentTemplate> strictly with its own tokenized attributes and own child <SegmentTimeline> (P2-3).
   const templates = elements.filter((el) => xmlLocalName(el.name) === 'segmenttemplate');
   for (const tmpl of templates) {
-    if (!validateSegmentTemplateBlock(tmpl.openTag, tmpl.selfClosing ? '' : tmpl.innerXml, periodDurSec)) {
+    if (!validateSegmentTemplateBlock(tmpl.attrs, tmpl.selfClosing ? '' : tmpl.innerXml, periodDur)) {
       return false;
     }
   }

@@ -106,12 +106,6 @@ function explicitOfRawBadges(badges: unknown): boolean | null {
   return JSON.stringify(badges).includes('EXPLICIT');
 }
 
-function effectiveExplicitOf(track: Pick<Track, 'explicit'>, self: Pick<Track, 'explicit'> | null | undefined): boolean | null {
-  if (typeof track.explicit === 'boolean') return track.explicit;
-  if (typeof self?.explicit === 'boolean') return self.explicit;
-  return null;
-}
-
 /** A watch-queue row as a track (InnertubeParser.panelSong). */
 function rowTrack(row: Raw): Track | null {
   const videoId = typeof row.videoId === 'string' ? row.videoId : null;
@@ -204,34 +198,80 @@ function isVideoRow(self: Raw, other: Raw): boolean {
 // ── Asking, with memory ───────────────────────────────────────────────────────────────
 
 const known = new Map<string, VersionInfo>();
+// GRIFFIN (P1-3): preserve confirmed non-null explicit flags per videoId across lookup, search fallback, and reverse cache.
+const knownExplicit = new Map<string, boolean>();
+
+function recordKnownExplicit(videoId: string | null | undefined, explicit: boolean | null | undefined): void {
+  if (videoId && typeof explicit === 'boolean') {
+    knownExplicit.set(videoId, explicit);
+  }
+}
+
+function resolveExplicit(videoId: string, ...values: Array<boolean | null | undefined>): boolean | null {
+  for (const v of values) {
+    if (typeof v === 'boolean') return v;
+  }
+  const cached = knownExplicit.get(videoId);
+  return typeof cached === 'boolean' ? cached : null;
+}
+
+function withResolvedExplicit(track: Track, fallback?: boolean | null): Track {
+  const explicit = resolveExplicit(track.videoId, track.explicit, fallback);
+  recordKnownExplicit(track.videoId, explicit);
+  return explicit === track.explicit ? track : { ...track, explicit };
+}
 
 /** Remembers [a]'s other cut as [b] both ways, so switching back lands on the row it came from. */
 function rememberPair(a: Track, aIsVideo: boolean, b: Track, map: VersionTimeMap | null) {
-  known.set(a.videoId, { isVideo: aIsVideo, self: a, official: { track: b, map } });
-  known.set(b.videoId, { isVideo: !aIsVideo, self: b, official: { track: a, map: map?.inverted() ?? null } });
+  const resolvedA = withResolvedExplicit(a);
+  const resolvedB = withResolvedExplicit(b);
+  known.set(resolvedA.videoId, { isVideo: aIsVideo, self: resolvedA, official: { track: resolvedB, map } });
+  known.set(resolvedB.videoId, { isVideo: !aIsVideo, self: resolvedB, official: { track: resolvedA, map: map?.inverted() ?? null } });
 }
 
 /** Clears cached version-pair lookups (used by unit tests). */
 export function clearVersionCacheForTest(): void {
   known.clear();
+  knownExplicit.clear();
 }
 
 /** Song or video, and YouTube's own other cut if it pairs one. Throws when the watch queue can't be read. */
 export async function versionsOf(track: Track): Promise<VersionInfo> {
+  recordKnownExplicit(track.videoId, track.explicit);
   const held = known.get(track.videoId);
   if (held) {
-    // GRIFFIN: reject cached pairs whose explicit flag conflicts with the current track metadata (A4).
-    if (held.official && hasExplicitConflict(effectiveExplicitOf(track, held.self), held.official.track.explicit)) {
+    const sourceExplicit = resolveExplicit(track.videoId, track.explicit, held.self?.explicit);
+    recordKnownExplicit(track.videoId, sourceExplicit);
+    const officialTrack = held.official ? withResolvedExplicit(held.official.track) : null;
+    // GRIFFIN: reject cached pairs whose explicit flag conflicts with the current track metadata (A4 / P1-3).
+    if (held.official && officialTrack && hasExplicitConflict(sourceExplicit, officialTrack.explicit)) {
       return { ...held, official: null };
+    }
+    if (held.official && officialTrack && officialTrack !== held.official.track) {
+      return { ...held, official: { ...held.official, track: officialTrack } };
     }
     return held;
   }
   const root = await fetchWatchNext(track.videoId, ytAuthSnapshot().signedIn);
   const rawInfo = parseVersions(root, track.videoId) ?? { isVideo: !track.album, self: null, official: null };
-  const sourceExplicit = effectiveExplicitOf(track, rawInfo.self);
-  const conflict = Boolean(rawInfo.official && hasExplicitConflict(sourceExplicit, rawInfo.official.track.explicit));
-  const info: VersionInfo = conflict ? { ...rawInfo, official: null } : rawInfo;
-  if (info.official) rememberPair(track, info.isVideo, info.official.track, info.official.map);
+  // Record authoritative non-null explicit values for BOTH source and candidate before conflict filtering (P1-3).
+  recordKnownExplicit(rawInfo.self?.videoId ?? track.videoId, rawInfo.self?.explicit);
+  if (rawInfo.official) {
+    recordKnownExplicit(rawInfo.official.track.videoId, rawInfo.official.track.explicit);
+  }
+  const sourceExplicit = resolveExplicit(track.videoId, track.explicit, rawInfo.self?.explicit);
+  const resolvedTrack = withResolvedExplicit(track, sourceExplicit);
+  const resolvedSelf = rawInfo.self ? withResolvedExplicit(rawInfo.self, sourceExplicit) : null;
+  const resolvedOfficialTrack = rawInfo.official ? withResolvedExplicit(rawInfo.official.track) : null;
+  const conflict = Boolean(resolvedOfficialTrack && hasExplicitConflict(sourceExplicit, resolvedOfficialTrack.explicit));
+  const info: VersionInfo = conflict
+    ? { ...rawInfo, self: resolvedSelf, official: null }
+    : {
+        ...rawInfo,
+        self: resolvedSelf,
+        official: rawInfo.official && resolvedOfficialTrack ? { ...rawInfo.official, track: resolvedOfficialTrack } : null,
+      };
+  if (info.official) rememberPair(resolvedTrack, info.isVideo, info.official.track, info.official.map);
   else known.set(track.videoId, info);
   trackLog.d(
     `versions: ${info.isVideo ? 'video' : 'song'}; ${
@@ -255,10 +295,13 @@ const artistLine = (track: Track) => track.artists.map((a) => a.name).join(', ')
  */
 export async function otherVersionOf(track: Track): Promise<{ track: Track; isVideo: boolean; map: VersionTimeMap | null } | null> {
   const info = await versionsOf(track);
-  // GRIFFIN: preserve nullable explicit/isExplicit and reject official or cached pairs on explicit conflict (A4).
-  const targetExplicit = effectiveExplicitOf(track, info.self);
-  if (info.official && !hasExplicitConflict(targetExplicit, info.official.track.explicit)) {
-    return { track: info.official.track, isVideo: !info.isVideo, map: info.official.map };
+  // GRIFFIN: preserve nullable explicit/isExplicit and reject official or cached pairs on explicit conflict (A4 / P1-3).
+  const targetExplicit = resolveExplicit(track.videoId, track.explicit, info.self?.explicit);
+  if (info.official) {
+    const officialTrack = withResolvedExplicit(info.official.track);
+    if (!hasExplicitConflict(targetExplicit, officialTrack.explicit)) {
+      return { track: officialTrack, isVideo: !info.isVideo, map: info.official.map };
+    }
   }
   const wantVideo = !info.isVideo;
   // A queue row from a top-result card can carry no credits; YouTube's own row for it always does.
@@ -278,7 +321,9 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
   };
   for (const query of queries(target)) {
     const found = await (wantVideo ? searchVideos(query) : searchSongs(query)).catch(() => [] as Track[]);
-    const candidates = found
+    // Apply per-videoId confirmed explicit flags so a previously rejected candidate cannot slip through without badges (P1-3).
+    const resolvedFound = found.map((t) => withResolvedExplicit(t));
+    const candidates = resolvedFound
       .filter((t) => t.videoId && t.videoId !== track.videoId && !hasExplicitConflict(targetExplicit, t.explicit))
       .map((t) => ({
         title: t.title,
@@ -291,7 +336,7 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
     const best = ranked(candidates, target)[0];
     if (best && !hasExplicitConflict(targetExplicit, best.track.explicit)) {
       trackLog.d(`versions: no official pair; '${track.title}' -> '${best.title}' (${best.track.videoId}) by search`, track.videoId);
-      rememberPair(track, info.isVideo, best.track, null);
+      rememberPair(withResolvedExplicit(track, targetExplicit), info.isVideo, best.track, null);
       return { track: best.track, isVideo: wantVideo, map: null };
     }
   }

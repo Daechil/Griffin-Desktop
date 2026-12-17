@@ -89,26 +89,44 @@ let ruleReady: Promise<void> | null = null;
  */
 export async function signedFetch(
   url: string,
-  init: { method?: string; headers?: Record<string, string>; body?: BodyInit | null },
+  init: { method?: string; headers?: Record<string, string>; body?: BodyInit | null; signal?: AbortSignal },
   identity: Identity,
   signAs?: string,
 ): Promise<Response> {
+  if (init.signal?.aborted) {
+    throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
   const secret = await signingSecret();
+  if (init.signal?.aborted) {
+    throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
   if (!secret) throw new SignedOutError('The browser is not signed in to YouTube.');
   ruleReady ??= installExtensionFetchRule().catch((error: unknown) => {
     ruleReady = null;
     throw error;
   });
   await ruleReady;
+  if (init.signal?.aborted) {
+    throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
 
   const origin = signAs ?? new URL(url).origin;
   const headers = new Headers(init.headers);
   headers.set('Authorization', await sapisidHash(secret, origin));
+  if (init.signal?.aborted) {
+    throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
   headers.set('X-Goog-AuthUser', identity.authUser);
   headers.set('X-Origin', origin);
   if (identity.pageId) headers.set('X-Goog-PageId', identity.pageId);
   else headers.delete('X-Goog-PageId');
-  return fetch(url, { method: init.method ?? 'GET', headers, body: init.body ?? null, credentials: 'include' });
+  return fetch(url, {
+    method: init.method ?? 'GET',
+    headers,
+    body: init.body ?? null,
+    credentials: 'include',
+    ...(init.signal && { signal: init.signal }),
+  });
 }
 
 async function musicApi(endpoint: string, identity: Identity): Promise<unknown> {

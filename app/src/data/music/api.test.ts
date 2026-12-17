@@ -20,7 +20,7 @@ vi.mock('@/extension/bridge', () => ({
   }),
 }));
 
-import { fetchAudioVersion, searchSongs } from './api';
+import { extractRawPanelExplicitMap, fetchAudioVersion, searchSongs } from './api';
 import { lyricsGet } from '@/lyrics/http';
 
 describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
@@ -146,5 +146,213 @@ describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
     expect(body2).toBe('ok-fallback');
     const fallbackOpts = mocks.bridgeCall.mock.calls[1]?.[2] as { signal?: AbortSignal } | undefined;
     expect(fallbackOpts?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('preserves raw badge presence through real youtubei.js PlaylistPanelVideo parsing (omitted badges -> null, empty badges -> false, explicit badge -> true) (P2-1)', async () => {
+    const buildRawNextPayload = (
+      primaryBadges: unknown,
+      hasPrimaryBadges: boolean,
+      counterpartBadges: unknown,
+      hasCounterpartBadges: boolean,
+      primaryId: string,
+      counterpartId: string,
+    ) => {
+      const primaryRow: Record<string, unknown> = {
+        videoId: primaryId,
+        title: { runs: [{ text: 'Midnight Track' }] },
+        longBylineText: {
+          runs: [
+            { text: 'Artist P', navigationEndpoint: { browseEndpoint: { browseId: 'UCartistP' } } },
+            { text: ' • ' },
+            { text: '1M views' },
+          ],
+        },
+        shortBylineText: { runs: [{ text: 'Artist P' }] },
+        lengthText: { runs: [{ text: '3:00' }] },
+        thumbnail: { thumbnails: [{ url: 'https://img.example/p.jpg', width: 544, height: 544 }] },
+        navigationEndpoint: {
+          watchEndpoint: {
+            videoId: primaryId,
+            watchEndpointMusicSupportedConfigs: {
+              watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
+            },
+          },
+        },
+      };
+      if (hasPrimaryBadges) primaryRow.badges = primaryBadges;
+
+      const counterpartRow: Record<string, unknown> = {
+        videoId: counterpartId,
+        title: { runs: [{ text: 'Midnight Track' }] },
+        longBylineText: {
+          runs: [
+            { text: 'Artist P', navigationEndpoint: { browseEndpoint: { browseId: 'UCartistP' } } },
+            { text: ' • ' },
+            { text: 'Album P', navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_P' } } },
+            { text: ' • ' },
+            { text: '2025' },
+          ],
+        },
+        shortBylineText: { runs: [{ text: 'Artist P' }] },
+        lengthText: { runs: [{ text: '3:00' }] },
+        thumbnail: { thumbnails: [{ url: 'https://img.example/s.jpg', width: 544, height: 544 }] },
+        navigationEndpoint: {
+          watchEndpoint: {
+            videoId: counterpartId,
+            watchEndpointMusicSupportedConfigs: {
+              watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' },
+            },
+          },
+        },
+      };
+      if (hasCounterpartBadges) counterpartRow.badges = counterpartBadges;
+
+      return {
+        contents: {
+          singleColumnMusicWatchNextResultsRenderer: {
+            tabbedRenderer: {
+              watchNextTabbedResultsRenderer: {
+                tabs: [
+                  {
+                    tabRenderer: {
+                      title: 'Up next',
+                      selected: true,
+                      content: {
+                        musicQueueRenderer: {
+                          content: {
+                            playlistPanelRenderer: {
+                              playlistId: 'RDAMVM_test',
+                              contents: [
+                                {
+                                  playlistPanelVideoWrapperRenderer: {
+                                    primaryRenderer: { playlistPanelVideoRenderer: primaryRow },
+                                    counterpart: [
+                                      { counterpartRenderer: { playlistPanelVideoRenderer: counterpartRow } },
+                                    ],
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+    };
+
+    const explicitBadge = [{ musicInlineBadgeRenderer: { icon: { iconType: 'MUSIC_EXPLICIT_BADGE' } } }];
+
+    // 1) Explicit primary + counterpart with OMITTED badges field:
+    // Real youtubei.js Parser turns omitted badges into observe([]), but raw presence check MUST keep it null!
+    const rawOmittedCounterpart = buildRawNextPayload(explicitBadge, true, undefined, false, 'mv-real-1', 'song-real-omitted');
+    const rawMap1 = extractRawPanelExplicitMap(rawOmittedCounterpart);
+    expect(rawMap1.get('mv-real-1')).toBe(true);
+    expect(rawMap1.get('song-real-omitted')).toBeNull();
+
+    const execute1 = vi.fn(async () => ({ success: true, status_code: 200, data: rawOmittedCounterpart }));
+    mocks.getMusicClient.mockResolvedValue({
+      actions: { execute: execute1 },
+      music: { getUpNext: vi.fn(), search: vi.fn().mockResolvedValue({ songs: null }) },
+    });
+    const matchedOmitted = await fetchAudioVersion('mv-real-1', true);
+    expect(matchedOmitted?.videoId).toBe('song-real-omitted');
+    expect(matchedOmitted?.explicit).toBeNull();
+
+    // 2) Explicit primary + counterpart with explicit empty badges: [] (clean):
+    // Raw presence check confirms false -> conflict with true -> MUST reject!
+    const rawCleanCounterpart = buildRawNextPayload(explicitBadge, true, [], true, 'mv-real-2', 'song-real-clean');
+    const rawMap2 = extractRawPanelExplicitMap(rawCleanCounterpart);
+    expect(rawMap2.get('mv-real-2')).toBe(true);
+    expect(rawMap2.get('song-real-clean')).toBe(false);
+
+    const execute2 = vi.fn(async () => ({ success: true, status_code: 200, data: rawCleanCounterpart }));
+    mocks.getMusicClient.mockResolvedValue({
+      actions: { execute: execute2 },
+      music: { getUpNext: vi.fn(), search: vi.fn().mockResolvedValue({ songs: null }) },
+    });
+    expect(await fetchAudioVersion('mv-real-2', true)).toBeNull();
+  });
+
+  it('preserves confirmed explicit flags per videoId from official lookup into search fallback in fetchAudioVersion (P1-3)', async () => {
+    const getUpNext = vi.fn(async (_id: string, automix: boolean) => {
+      if (automix) {
+        return {
+          contents: [
+            {
+              type: 'PlaylistPanelVideoWrapper',
+              primary: {
+                type: 'PlaylistPanelVideo',
+                video_id: 'mv-clean-p13',
+                title: { toString: () => 'Song P13' },
+                artists: [{ name: 'Artist P13' }],
+                duration: { seconds: 200 },
+                badges: [],
+              },
+              counterpart: [
+                {
+                  type: 'PlaylistPanelVideo',
+                  video_id: 'song-exp-p13',
+                  title: { toString: () => 'Song P13' },
+                  artists: [{ name: 'Artist P13' }],
+                  album: { name: 'Album P13', id: 'MPREb_P13' },
+                  duration: { seconds: 200 },
+                  badges: [{ icon_type: 'MUSIC_EXPLICIT_BADGE' }],
+                },
+              ],
+            },
+          ],
+        };
+      }
+      return {
+        contents: [
+          {
+            type: 'PlaylistPanelVideo',
+            video_id: 'mv-clean-p13',
+            title: { toString: () => 'Song P13' },
+            artists: [{ name: 'Artist P13' }],
+            duration: { seconds: 200 },
+            // Step 2 has no badges on seed -> must still carry forward source explicit=false from step 1!
+          },
+        ],
+      };
+    });
+
+    const search = vi.fn(async () => ({
+      songs: {
+        contents: [
+          // Rejected candidate B reappears WITHOUT badges (undefined -> explicit: null): MUST stay rejected!
+          {
+            type: 'MusicResponsiveListItem',
+            id: 'song-exp-p13',
+            item_type: 'song',
+            title: 'Song P13',
+            artists: [{ name: 'Artist P13' }],
+            album: { name: 'Album P13', id: 'MPREb_P13' },
+            duration: { seconds: 200 },
+          },
+          // Genuinely unknown candidate C (no badges, never confirmed conflicting): remains eligible!
+          {
+            type: 'MusicResponsiveListItem',
+            id: 'song-unknown-p13',
+            item_type: 'song',
+            title: 'Song P13',
+            artists: [{ name: 'Artist P13' }],
+            album: { name: 'Album P13', id: 'MPREb_P13' },
+            duration: { seconds: 200 },
+          },
+        ],
+      },
+    }));
+
+    mocks.getMusicClient.mockResolvedValue({ music: { getUpNext, search } });
+    const result = await fetchAudioVersion('mv-clean-p13', null);
+    expect(result?.videoId).toBe('song-unknown-p13');
+    expect(result?.explicit).toBeNull();
   });
 });

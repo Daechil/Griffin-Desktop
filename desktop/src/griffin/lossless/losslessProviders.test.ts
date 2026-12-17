@@ -246,6 +246,34 @@ describe('TidalProvider', () => {
     const hugeSegUrls = Array.from({ length: 10_005 }, (_, i) => `<SegmentURL media="s${i}.m4s"/>`).join('');
     const oversizedSegList = `<MPD><Period><AdaptationSet><Representation id="1"><SegmentList><Initialization sourceURL="init.mp4"/>${hugeSegUrls}</SegmentList></Representation></AdaptationSet></Period></MPD>`;
     expect(isValidUnencryptedDashXml(oversizedSegList)).toBe(false);
+
+    // P2-2: exact rational boundary avoids IEEE-754 overshoot:
+    // PT4.4S at timescale=100, t=0, d=110, r=-1 -> 4 exact (valid)
+    const exactBoundaryValid =
+      '<MPD mediaPresentationDuration="PT4.4S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="100" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="110" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(exactBoundaryValid)).toBe(true);
+    // PT4.4S at timescale=100000, t=0, d=44, r=-1 -> exact 10000 segments (4.4 * 100000 / 44 = 10000.000000000002 in IEEE-754!)
+    // Exact rational math MUST accept 10000 instead of falsely ceiling to 10001!
+    const exactMaxLimitBoundary =
+      '<MPD mediaPresentationDuration="PT4.4S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="100000" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="44" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(exactMaxLimitBoundary)).toBe(true);
+
+    // P2-3: attribute-like text inside another attribute's quoted value MUST NEVER be misread as an element attribute
+    // media="seg-$Number$.m4s?timescale='1'" followed by real timescale="1000":
+    // 11s * 1000 / 1 = 11000 > MAX_DASH_SEGMENTS -> MUST reject!
+    const spoofedTimescaleDoubleQuoted =
+      `<MPD mediaPresentationDuration="PT11S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate media="seg-$Number$.m4s?timescale='1'" timescale="1000" initialization="https://cdn/i.mp4"><SegmentTimeline><S t="0" d="1" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>`;
+    expect(isValidUnencryptedDashXml(spoofedTimescaleDoubleQuoted)).toBe(false);
+
+    // Single-quoted outer media containing double-quoted timescale="1" followed by real timescale='1000' -> MUST reject!
+    const spoofedTimescaleSingleQuoted =
+      `<MPD mediaPresentationDuration="PT11S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate media='seg-$Number$.m4s?timescale="1"' timescale='1000' initialization='https://cdn/i.mp4'><SegmentTimeline><S t='0' d='1' r='-1'/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>`;
+    expect(isValidUnencryptedDashXml(spoofedTimescaleSingleQuoted)).toBe(false);
+
+    // Conversely, spoofed huge timescale inside media="..." with real timescale="1" (11 segments) -> MUST accept!
+    const spoofedHugeTimescaleInsideMedia =
+      `<MPD mediaPresentationDuration="PT11S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate media="seg-$Number$.m4s?timescale='100000'" timescale="1" initialization="https://cdn/i.mp4"><SegmentTimeline><S t="0" d="1" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>`;
+    expect(isValidUnencryptedDashXml(spoofedHugeTimescaleInsideMedia)).toBe(true);
   });
 });
 

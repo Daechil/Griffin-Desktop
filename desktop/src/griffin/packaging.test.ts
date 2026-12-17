@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -102,10 +103,37 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(nsh).toContain('MsiGetProductInfoW');
     expect(nsh).toContain('InstallLocation');
     expect(nsh).toContain('INSTALLDIR');
-    // A1: distinguish ERROR_UNKNOWN_PROPERTY (1608) from real MSI errors & verify default exe exists before fallback
+    // P1-1: prefer native 64-bit PowerShell via WOW64 Sysnative, with $SYSDIR fallback, and CIM PID re-verification (no Get-Process.Path)
+    expect(nsh).toContain('!macro resolveGriffinPowerShell');
+    expect(nsh).toContain('$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(nsh).toContain('$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(nshCode).not.toMatch(/\$\w+\.Path\b/);
+    expect(nsh).toContain("Filter ('ProcessId='+");
+    expect(nsh).toContain('CreationDate -eq');
+
+    // A1 + P1-2: distinguish ERROR_UNKNOWN_PROPERTY (1608) from real MSI errors & resolve path strictly via product code (never bare FileExists on %LOCALAPPDATA%\Griffin)
     expect(nsh).toContain('$1 == 1608');
-    expect(nsh).toContain('${FileExists} "$LOCALAPPDATA\\Griffin\\${OLD_DESKTOP_EXE}"');
+    expect(nshCode).not.toContain('${FileExists} "$LOCALAPPDATA\\Griffin\\${OLD_DESKTOP_EXE}"');
+    expect(nsh).toContain('GRIFFIN_MSI_PRODUCT_CODE');
+    expect(nsh).toContain('WindowsInstaller.Installer');
+    expect(nsh).toContain('ComponentPath');
     expect(nsh).toContain('SetEnvironmentVariableW(w "GRIFFIN_LEGACY_DIR", w r5) i .r3');
+
+    // Guard all NSIS PowerShell defines stay well within standard 1024-char NSIS_MAX_STRLEN even after wrapper expansion
+    for (const defName of [
+      '_GRIFFIN_V3_PS_PROBE',
+      '_GRIFFIN_V3_PS_GRACEFUL',
+      '_GRIFFIN_V3_PS_FORCE',
+      '_GRIFFIN_PS_PROBE',
+      '_GRIFFIN_PS_GRACEFUL',
+      '_GRIFFIN_PS_FORCE',
+      '_GRIFFIN_PS_RESOLVE_MSI_DIR',
+    ]) {
+      const m = new RegExp(`!define ${defName} "([^"]+)"`).exec(nsh);
+      expect(m, `missing ${defName}`).not.toBeNull();
+      const expanded = m![1]!.replace(/\$\$/g, '$').replace(/\$\{OLD_DESKTOP_EXE\}/g, 'Griffin.exe');
+      expect(expanded.length + 130, `${defName} exceeds 1023 NSIS_MAX_STRLEN`).toBeLessThanOrEqual(1023);
+    }
     expect(nsh).toContain('GRIFFIN_LEGACY_DIR');
     expect(nsh).toContain('Win32_Process');
     expect(nsh).toContain('CloseMainWindow');
@@ -246,6 +274,158 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(runV3Probe(undefined)).toBe(2);
     expect(runV3Probe('')).toBe(2);
   }, 20_000);
+
+  it('empirically executes v3 and v2 graceful/force PowerShell scripts (incl. WOW64 32-bit PS) against benign temp helpers without touching adjacent installs (P1-1)', async () => {
+    if (process.platform !== 'win32') return;
+    const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
+    const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
+    const ps64 = join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const ps32 = join(sysRoot, 'SysWOW64', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const psRunner = existsSync(ps32) ? ps32 : ps64;
+
+    const extract = (name: string) => {
+      const m = new RegExp(`!define ${name} "([^"]+)"`).exec(nsh);
+      expect(m).not.toBeNull();
+      return m![1]!.replace(/\$\$/g, '$');
+    };
+    const v3Graceful = extract('_GRIFFIN_V3_PS_GRACEFUL');
+    const v3Force = extract('_GRIFFIN_V3_PS_FORCE');
+    const v2Graceful = extract('_GRIFFIN_PS_GRACEFUL').replace(/\$\{OLD_DESKTOP_EXE\}/g, 'GriffinTestTarget.exe');
+    const v2Force = extract('_GRIFFIN_PS_FORCE').replace(/\$\{OLD_DESKTOP_EXE\}/g, 'GriffinTestTarget.exe');
+
+    const root = mkdtempSync(join(tmpdir(), 'griffin-p1-1-test-'));
+    const targetDir = join(root, 'Griffin');
+    const adjacentDir = join(root, 'Griffin-Adjacent');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(targetDir, { recursive: true });
+    mkdirSync(adjacentDir, { recursive: true });
+
+    const targetExe = join(targetDir, 'GriffinTestTarget.exe');
+    const adjacentExe = join(adjacentDir, 'GriffinTestTarget.exe');
+    copyFileSync(process.execPath, targetExe);
+    copyFileSync(process.execPath, adjacentExe);
+
+    const children: Array<ReturnType<typeof spawn>> = [];
+    const spawnHelper = (exePath: string) => {
+      const child = spawn(exePath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+      children.push(child);
+      return child;
+    };
+    const waitExit = (child: ReturnType<typeof spawn>, timeoutMs = 5000): Promise<boolean> =>
+      new Promise((resolveWait) => {
+        if (child.exitCode !== null || child.signalCode !== null) return resolveWait(true);
+        const t = setTimeout(() => resolveWait(false), timeoutMs);
+        child.once('exit', () => {
+          clearTimeout(t);
+          resolveWait(true);
+        });
+      });
+
+    try {
+      const adjacent = spawnHelper(adjacentExe);
+      const v3Target = spawnHelper(targetExe);
+      // Allow helper processes to initialize so Win32_Process sees ExecutablePath.
+      await new Promise((r) => setTimeout(r, 400));
+
+      // Execute v3 graceful then force from 32-bit WOW64 PowerShell against 64-bit helper: CIM PID re-check MUST work!
+      const runPs = (psExePath: string, script: string, envExtra: Record<string, string>) => {
+        execFileSync(psExePath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+          env: { ...process.env, ...envExtra },
+          stdio: 'pipe',
+          timeout: 15_000,
+        });
+      };
+
+      runPs(psRunner, v3Graceful, { GRIFFIN_TARGET_EXE: targetExe });
+      runPs(psRunner, v3Force, { GRIFFIN_TARGET_EXE: targetExe });
+      expect(await waitExit(v3Target, 5000)).toBe(true);
+      // Adjacent directory helper with the SAME filename MUST remain running!
+      expect(adjacent.exitCode).toBeNull();
+
+      // Now test v2 legacy directory-scoped graceful + force scripts via WOW64/64-bit PowerShell.
+      const v2Target = spawnHelper(targetExe);
+      await new Promise((r) => setTimeout(r, 400));
+      runPs(psRunner, v2Graceful, { GRIFFIN_LEGACY_DIR: targetDir });
+      runPs(psRunner, v2Force, { GRIFFIN_LEGACY_DIR: targetDir });
+      expect(await waitExit(v2Target, 5000)).toBe(true);
+      // Adjacent directory prefix ("Griffin-Adjacent" vs "Griffin\") MUST still remain untouched!
+      expect(adjacent.exitCode).toBeNull();
+    } finally {
+      for (const child of children) {
+        try {
+          if (child.exitCode === null && child.signalCode === null) child.kill();
+        } catch {
+          // ignore
+        }
+      }
+      await Promise.all(children.map((c) => waitExit(c, 3000)));
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch {
+        // ignore transient Windows file lock during cleanup
+      }
+    }
+  }, 30_000);
+
+  it('empirically verifies read-only product-code-linked MSI directory resolution and rejects unknown product codes without %LOCALAPPDATA% fallback (P1-2)', () => {
+    if (process.platform !== 'win32') return;
+    const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
+    const resolveMatch = /!define _GRIFFIN_PS_RESOLVE_MSI_DIR "([^"]+)"/.exec(nsh);
+    expect(resolveMatch).not.toBeNull();
+    const resolveScript = resolveMatch![1]!.replace(/\$\$/g, '$').replace(/\$\{OLD_DESKTOP_EXE\}/g, 'Griffin.exe');
+    const psExe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+    const runResolve = (productCode: string | undefined): { code: number; stdout: string } => {
+      const env = { ...process.env };
+      if (productCode === undefined) delete env.GRIFFIN_MSI_PRODUCT_CODE;
+      else env.GRIFFIN_MSI_PRODUCT_CODE = productCode;
+      try {
+        const out = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', resolveScript], {
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 15_000,
+        });
+        return { code: 0, stdout: out.toString('utf8').trim() };
+      } catch (err) {
+        const e = err as { status?: number; stdout?: Buffer | string };
+        return { code: e.status ?? -1, stdout: (e.stdout ?? '').toString().trim() };
+      }
+    };
+
+    // 1) Unknown / unregistered MSI product code MUST fail closed (exit 1, empty output),
+    // NEVER guessing %LOCALAPPDATA%\Griffin even if a Griffin.exe exists there!
+    const bogus = runResolve('{00000000-0000-0000-0000-000000000000}');
+    expect(bogus.code).toBe(1);
+    expect(bogus.stdout).toBe('');
+
+    // 2) Missing/empty product code env var -> exit 2 (fail closed)
+    expect(runResolve(undefined).code).toBe(2);
+    expect(runResolve('').code).toBe(2);
+
+    // 3) Read-only dynamic lookup for installed legacy v2 Griffin MSI under OLD_DESKTOP_UPGRADE_CODE
+    const relatedOut = execFileSync(
+      psExe,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "$w=New-Object -Com WindowsInstaller.Installer;$r=$w.GetType().InvokeMember('RelatedProducts','GetProperty',$null,$w,@('{AD1992BE-6E7E-40A5-9896-61F3EBC62B19}'));$c=[int]$r.GetType().InvokeMember('Count','GetProperty',$null,$r,$null);for($i=0;$i -lt $c;$i++){$r.GetType().InvokeMember('Item','GetProperty',$null,$r,@($i))}",
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 },
+    )
+      .toString('utf8')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const productCode of relatedOut) {
+      const resolved = runResolve(productCode);
+      expect(resolved.code).toBe(0);
+      expect(resolved.stdout.length).toBeGreaterThanOrEqual(4);
+    }
+  }, 25_000);
 
   it('extracts v3.0.0-beta.1 tag and non-empty release notes from CHANGELOG.md matching windows-release.yml parser', () => {
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'windows-release.yml'), 'utf8');

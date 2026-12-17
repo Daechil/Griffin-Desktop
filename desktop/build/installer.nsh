@@ -17,17 +17,29 @@
 !define OLD_DESKTOP_UPGRADE_CODE "{AD1992BE-6E7E-40A5-9896-61F3EBC62B19}"
 !define OLD_DESKTOP_EXE "Griffin.exe"
 
-; GRIFFIN (A1): Exact target-path & PID process check/close for v3 installer & uninstaller.
+; GRIFFIN (P1-1): Prefer native 64-bit PowerShell via WOW64 Sysnative when running from 32-bit NSIS,
+; falling back to $SYSDIR on native OS so x64 process checks and MSI lookups are never WOW64-limited.
+!macro resolveGriffinPowerShell outVar
+  ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy ${outVar} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  ${Else}
+    StrCpy ${outVar} "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  ${EndIf}
+!macroend
+
+; GRIFFIN (A1 / P1-1): Exact target-path & PID process check/close for v3 installer & uninstaller.
 ; Replaces electron-builder's default _CHECK_APP_RUNNING (which prefix-matches $INSTDIR
 ; and falls back to username+filename taskkill) so adjacent folders or other Griffin installs
-; are never matched or terminated.
-!define _GRIFFIN_V3_PS_PROBE "$$ErrorActionPreference='Stop'; try { $$t=$$env:GRIFFIN_TARGET_EXE; if (-not $$t -or $$t.Trim().Length -lt 4) { exit 2 }; $$target=[IO.Path]::GetFullPath($$t); $$name=[IO.Path]::GetFileName($$target); if (-not $$name) { exit 2 }; $$f='Name='''+$$name.Replace('''','''''')+''''; $$ps=@(Get-CimInstance -ClassName Win32_Process -Filter $$f -ErrorAction Stop); $$found=$$false; foreach ($$x in $$ps) { if (-not $$x.ExecutablePath) { exit 3 }; if ([string]::Equals([IO.Path]::GetFullPath($$x.ExecutablePath), $$target, [StringComparison]::OrdinalIgnoreCase)) { $$found=$$true } }; if ($$found) { exit 10 } else { exit 0 } } catch { exit 2 }"
-!define _GRIFFIN_V3_PS_GRACEFUL "$$ErrorActionPreference='Stop'; try { $$t=$$env:GRIFFIN_TARGET_EXE; if (-not $$t -or $$t.Trim().Length -lt 4) { exit 2 }; $$target=[IO.Path]::GetFullPath($$t); $$name=[IO.Path]::GetFileName($$target); if (-not $$name) { exit 2 }; $$f='Name='''+$$name.Replace('''','''''')+''''; $$ps=@(Get-CimInstance -ClassName Win32_Process -Filter $$f -ErrorAction Stop); foreach ($$x in $$ps) { if (-not $$x.ExecutablePath) { exit 3 }; if ([string]::Equals([IO.Path]::GetFullPath($$x.ExecutablePath), $$target, [StringComparison]::OrdinalIgnoreCase) -and $$x.ProcessId -gt 0) { $$proc=Get-Process -Id $$x.ProcessId -ErrorAction SilentlyContinue; if ($$proc) { $$pPath=$$null; try { $$pPath=$$proc.Path } catch { exit 3 }; if ($$pPath -and [string]::Equals([IO.Path]::GetFullPath($$pPath), $$target, [StringComparison]::OrdinalIgnoreCase)) { [void]$$proc.CloseMainWindow() } } } }; exit 0 } catch { exit 2 }"
-!define _GRIFFIN_V3_PS_FORCE "$$ErrorActionPreference='Stop'; try { $$t=$$env:GRIFFIN_TARGET_EXE; if (-not $$t -or $$t.Trim().Length -lt 4) { exit 2 }; $$target=[IO.Path]::GetFullPath($$t); $$name=[IO.Path]::GetFileName($$target); if (-not $$name) { exit 2 }; $$f='Name='''+$$name.Replace('''','''''')+''''; $$ps=@(Get-CimInstance -ClassName Win32_Process -Filter $$f -ErrorAction Stop); foreach ($$x in $$ps) { if (-not $$x.ExecutablePath) { exit 3 }; if ([string]::Equals([IO.Path]::GetFullPath($$x.ExecutablePath), $$target, [StringComparison]::OrdinalIgnoreCase) -and $$x.ProcessId -gt 0) { $$proc=Get-Process -Id $$x.ProcessId -ErrorAction SilentlyContinue; if ($$proc) { $$pPath=$$null; try { $$pPath=$$proc.Path } catch { exit 3 }; if ($$pPath -and [string]::Equals([IO.Path]::GetFullPath($$pPath), $$target, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $$proc.Id -Force -ErrorAction SilentlyContinue } } } }; exit 0 } catch { exit 2 }"
+; are never matched or terminated. Re-verifies live PID + ExecutablePath + CreationDate via CIM
+; Win32_Process directly instead of Get-Process.Path (which returns null for x64 processes in WOW64).
+!define _GRIFFIN_V3_PS_PROBE "$$ErrorActionPreference='Stop';try{$$t=$$env:GRIFFIN_TARGET_EXE;if(-not $$t -or $$t.Trim().Length -lt 4){exit 2};$$p=[IO.Path]::GetFullPath($$t);$$n=[IO.Path]::GetFileName($$p);if(-not $$n){exit 2};$$o=[StringComparison]::OrdinalIgnoreCase;$$ps=@(Get-CimInstance Win32_Process -Filter ('Name='''+$$n.Replace('''','''''')+'''') -EA Stop);$$f=$$false;foreach($$x in $$ps){if(-not $$x.ExecutablePath){exit 3};if([string]::Equals([IO.Path]::GetFullPath($$x.ExecutablePath),$$p,$$o)){$$f=$$true}};if($$f){exit 10}else{exit 0}}catch{exit 2}"
+!define _GRIFFIN_V3_PS_GRACEFUL "$$ErrorActionPreference='Stop';try{$$t=$$env:GRIFFIN_TARGET_EXE;if(-not $$t -or $$t.Trim().Length -lt 4){exit 2};$$p=[IO.Path]::GetFullPath($$t);$$n=[IO.Path]::GetFileName($$p);if(-not $$n){exit 2};$$o=[StringComparison]::OrdinalIgnoreCase;$$ps=@(Get-CimInstance Win32_Process -Filter ('Name='''+$$n.Replace('''','''''')+'''') -EA Stop);foreach($$x in $$ps){if(-not $$x.ExecutablePath){exit 3};if([string]::Equals([IO.Path]::GetFullPath($$x.ExecutablePath),$$p,$$o) -and $$x.ProcessId -gt 0){$$i=[int]$$x.ProcessId;$$l=Get-CimInstance Win32_Process -Filter ('ProcessId='+$$i) -EA SilentlyContinue;if($$l){if(-not $$l.ExecutablePath){exit 3};if([string]::Equals([IO.Path]::GetFullPath($$l.ExecutablePath),$$p,$$o) -and $$l.CreationDate -eq $$x.CreationDate){$$g=Get-Process -Id $$i -EA SilentlyContinue;if($$g){[void]$$g.CloseMainWindow()}}}}};exit 0}catch{exit 2}"
+!define _GRIFFIN_V3_PS_FORCE "$$ErrorActionPreference='Stop';try{$$t=$$env:GRIFFIN_TARGET_EXE;if(-not $$t -or $$t.Trim().Length -lt 4){exit 2};$$p=[IO.Path]::GetFullPath($$t);$$n=[IO.Path]::GetFileName($$p);if(-not $$n){exit 2};$$o=[StringComparison]::OrdinalIgnoreCase;$$ps=@(Get-CimInstance Win32_Process -Filter ('Name='''+$$n.Replace('''','''''')+'''') -EA Stop);foreach($$x in $$ps){if(-not $$x.ExecutablePath){exit 3};if([string]::Equals([IO.Path]::GetFullPath($$x.ExecutablePath),$$p,$$o) -and $$x.ProcessId -gt 0){$$i=[int]$$x.ProcessId;$$l=Get-CimInstance Win32_Process -Filter ('ProcessId='+$$i) -EA SilentlyContinue;if($$l){if(-not $$l.ExecutablePath){exit 3};if([string]::Equals([IO.Path]::GetFullPath($$l.ExecutablePath),$$p,$$o) -and $$l.CreationDate -eq $$x.CreationDate){Stop-Process -Id $$i -Force -EA SilentlyContinue}}}};exit 0}catch{exit 2}"
 
 !macro customCheckAppRunning
   !define _GRIFFIN_CHECK_ID ${__LINE__}
   Push $0
+  Push $1
   Push $2
   Push $3
   Push $4
@@ -36,6 +48,7 @@
     Sleep 300
   ${EndIf}
 
+  !insertmacro resolveGriffinPowerShell $1
   StrCpy $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   StrCpy $4 0
   ${Do}
@@ -51,7 +64,7 @@
       ${Continue}
     ${EndIf}
 
-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_PROBE}"`
+    nsExec::Exec `"$1" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_PROBE}"`
     Pop $3
     ${If} $3 == 0
       Goto checkAppRunningDone_${_GRIFFIN_CHECK_ID}
@@ -78,18 +91,18 @@
         ${EndIf}
       ${EndIf}
       DetailPrint "$(appClosing)"
-      nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_GRACEFUL}"`
+      nsExec::Exec `"$1" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_GRACEFUL}"`
       Pop $3
       Sleep 1000
     ${Else}
-      nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_FORCE}"`
+      nsExec::Exec `"$1" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_FORCE}"`
       Pop $3
       Sleep 1000
     ${EndIf}
 
     IntOp $4 $4 + 1
     ${If} $4 >= 3
-      nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_PROBE}"`
+      nsExec::Exec `"$1" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_V3_PS_PROBE}"`
       Pop $3
       ${If} $3 == 0
         Goto checkAppRunningDone_${_GRIFFIN_CHECK_ID}
@@ -110,6 +123,7 @@
   Pop $4
   Pop $3
   Pop $2
+  Pop $1
   Pop $0
   SetErrorLevel 2
   Quit
@@ -119,27 +133,35 @@
   Pop $4
   Pop $3
   Pop $2
+  Pop $1
   Pop $0
   !undef _GRIFFIN_CHECK_ID
 !macroend
 
+; GRIFFIN (P1-2): Product-code-linked MSI install directory resolver.
+; Queries only sources explicitly bound to GRIFFIN_MSI_PRODUCT_CODE (WindowsInstaller ProductInfo,
+; per-product Uninstall key InstallLocation/DisplayIcon, and LocalPackage/ComponentPath for OLD_DESKTOP_EXE).
+; Never guesses %LOCALAPPDATA%\Griffin by FileExists alone.
+!define _GRIFFIN_PS_RESOLVE_MSI_DIR "$$ErrorActionPreference='Stop';try{$$p=([string]$$env:GRIFFIN_MSI_PRODUCT_CODE).Trim();if($$p.Length -lt 10){exit 2};$$e='${OLD_DESKTOP_EXE}';function M($$o,$$k,$$a,$$f=4096){$$o.GetType().InvokeMember($$k,$$f,$$null,$$o,$$a)};$$w=New-Object -Com WindowsInstaller.Installer;if((M $$w ProductState @($$p)) -ne 5){exit 1};function O($$d){if($$d){$$f=[IO.Path]::GetFullPath($$d.Trim()).TrimEnd('\');if($$f.Length -ge 4){[Console]::Write($$f);exit 0}}};try{O (M $$w ProductInfo @($$p,'InstallLocation'))}catch{};$$l=M $$w ProductInfo @($$p,'LocalPackage');if($$l){$$q=M (M $$w OpenDatabase @($$l,0) 256) OpenView @('SELECT ComponentId,FileName FROM File,Component WHERE Component_=Component') 256;[void](M $$q Execute $$null 256);while($$r=M $$q Fetch $$null 256){if((M $$r StringData @(2)).Split('|') -contains $$e){$$c=M $$w ComponentPath @($$p,(M $$r StringData @(1)));if($$c -like '[a-z]:\*\'+$$e){O (Split-Path $$c)}}}};exit 1}catch{exit 2}"
+
 ; GRIFFIN: Ensure any running legacy v2 Griffin.exe (including tray-only JRE process) scoped
 ; strictly to the legacy v2 install directory (with trailing backslash boundary) is closed before
 ; invoking msiexec /x so locked DLLs do not break MSI removal or leave duplicate installs.
-; - Uses PowerShell Win32_Process scoped by executable path under GRIFFIN_LEGACY_DIR (no cmd /C
-;   quoting/pipe fragility and no broad taskkill /F /T /IM that could kill child installers or
-;   unrelated installs).
+; - Uses native 64-bit PowerShell via Sysnative when available and Win32_Process CIM re-verification
+;   (no Get-Process.Path, no cmd /C pipe, no broad taskkill /F /T /IM).
 ; - Distinguishes exit 0 (not running), exit 10 (running), and any other code (probe failed ->
 ;   retry/abort instead of silently continuing into msiexec).
 ; - Never calls Abort directly; sets $1 (0 = ok, 1 = abort) and restores its own stack pushes.
-!define _GRIFFIN_PS_PROBE "$$ErrorActionPreference='Stop'; try { $$d=$$env:GRIFFIN_LEGACY_DIR; if (-not $$d -or $$d.Trim().Length -lt 4) { exit 2 }; $$p=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\'; if ($$p.Length -lt 5) { exit 2 }; $$ps=@(Get-CimInstance -ClassName Win32_Process -Filter 'Name=''${OLD_DESKTOP_EXE}''' -ErrorAction Stop); $$found=$$false; foreach ($$x in $$ps) { if (-not $$x.ExecutablePath) { exit 3 }; if ([IO.Path]::GetFullPath($$x.ExecutablePath).StartsWith($$p, [StringComparison]::OrdinalIgnoreCase)) { $$found=$$true } }; if ($$found) { exit 10 } else { exit 0 } } catch { exit 2 }"
-!define _GRIFFIN_PS_GRACEFUL "$$ErrorActionPreference='Stop'; try { $$d=$$env:GRIFFIN_LEGACY_DIR; if (-not $$d -or $$d.Trim().Length -lt 4) { exit 2 }; $$p=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\'; if ($$p.Length -lt 5) { exit 2 }; $$ps=@(Get-CimInstance -ClassName Win32_Process -Filter 'Name=''${OLD_DESKTOP_EXE}''' -ErrorAction Stop); foreach ($$x in $$ps) { if (-not $$x.ExecutablePath) { exit 3 }; if ([IO.Path]::GetFullPath($$x.ExecutablePath).StartsWith($$p, [StringComparison]::OrdinalIgnoreCase) -and $$x.ProcessId -gt 0) { $$proc=Get-Process -Id $$x.ProcessId -ErrorAction SilentlyContinue; if ($$proc) { $$pPath=$$null; try { $$pPath=$$proc.Path } catch { exit 3 }; if ($$pPath -and [IO.Path]::GetFullPath($$pPath).StartsWith($$p, [StringComparison]::OrdinalIgnoreCase)) { [void]$$proc.CloseMainWindow() } } } }; exit 0 } catch { exit 2 }"
-!define _GRIFFIN_PS_FORCE "$$ErrorActionPreference='Stop'; try { $$d=$$env:GRIFFIN_LEGACY_DIR; if (-not $$d -or $$d.Trim().Length -lt 4) { exit 2 }; $$p=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\'; if ($$p.Length -lt 5) { exit 2 }; $$ps=@(Get-CimInstance -ClassName Win32_Process -Filter 'Name=''${OLD_DESKTOP_EXE}''' -ErrorAction Stop); foreach ($$x in $$ps) { if (-not $$x.ExecutablePath) { exit 3 }; if ([IO.Path]::GetFullPath($$x.ExecutablePath).StartsWith($$p, [StringComparison]::OrdinalIgnoreCase) -and $$x.ProcessId -gt 0) { $$proc=Get-Process -Id $$x.ProcessId -ErrorAction SilentlyContinue; if ($$proc) { $$pPath=$$null; try { $$pPath=$$proc.Path } catch { exit 3 }; if ($$pPath -and [IO.Path]::GetFullPath($$pPath).StartsWith($$p, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $$proc.Id -Force -ErrorAction SilentlyContinue } } } }; exit 0 } catch { exit 2 }"
+!define _GRIFFIN_PS_PROBE "$$ErrorActionPreference='Stop';try{$$d=$$env:GRIFFIN_LEGACY_DIR;if(-not $$d -or $$d.Trim().Length -lt 4){exit 2};$$p=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\';if($$p.Length -lt 5){exit 2};$$o=[StringComparison]::OrdinalIgnoreCase;$$ps=@(Get-CimInstance Win32_Process -Filter 'Name=''${OLD_DESKTOP_EXE}''' -EA Stop);$$f=$$false;foreach($$x in $$ps){if(-not $$x.ExecutablePath){exit 3};if([IO.Path]::GetFullPath($$x.ExecutablePath).StartsWith($$p,$$o)){$$f=$$true}};if($$f){exit 10}else{exit 0}}catch{exit 2}"
+!define _GRIFFIN_PS_GRACEFUL "$$ErrorActionPreference='Stop';try{$$d=$$env:GRIFFIN_LEGACY_DIR;if(-not $$d -or $$d.Trim().Length -lt 4){exit 2};$$p=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\';if($$p.Length -lt 5){exit 2};$$o=[StringComparison]::OrdinalIgnoreCase;$$ps=@(Get-CimInstance Win32_Process -Filter 'Name=''${OLD_DESKTOP_EXE}''' -EA Stop);foreach($$x in $$ps){if(-not $$x.ExecutablePath){exit 3};if([IO.Path]::GetFullPath($$x.ExecutablePath).StartsWith($$p,$$o) -and $$x.ProcessId -gt 0){$$i=[int]$$x.ProcessId;$$l=Get-CimInstance Win32_Process -Filter ('ProcessId='+$$i) -EA SilentlyContinue;if($$l){if(-not $$l.ExecutablePath){exit 3};if([IO.Path]::GetFullPath($$l.ExecutablePath).StartsWith($$p,$$o) -and $$l.CreationDate -eq $$x.CreationDate){$$g=Get-Process -Id $$i -EA SilentlyContinue;if($$g){[void]$$g.CloseMainWindow()}}}}};exit 0}catch{exit 2}"
+!define _GRIFFIN_PS_FORCE "$$ErrorActionPreference='Stop';try{$$d=$$env:GRIFFIN_LEGACY_DIR;if(-not $$d -or $$d.Trim().Length -lt 4){exit 2};$$p=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\';if($$p.Length -lt 5){exit 2};$$o=[StringComparison]::OrdinalIgnoreCase;$$ps=@(Get-CimInstance Win32_Process -Filter 'Name=''${OLD_DESKTOP_EXE}''' -EA Stop);foreach($$x in $$ps){if(-not $$x.ExecutablePath){exit 3};if([IO.Path]::GetFullPath($$x.ExecutablePath).StartsWith($$p,$$o) -and $$x.ProcessId -gt 0){$$i=[int]$$x.ProcessId;$$l=Get-CimInstance Win32_Process -Filter ('ProcessId='+$$i) -EA SilentlyContinue;if($$l){if(-not $$l.ExecutablePath){exit 3};if([IO.Path]::GetFullPath($$l.ExecutablePath).StartsWith($$p,$$o) -and $$l.CreationDate -eq $$x.CreationDate){Stop-Process -Id $$i -Force -EA SilentlyContinue}}}};exit 0}catch{exit 2}"
 
 !macro closeRunningLegacyGriffin
   !define _GRIFFIN_CLOSE_ID ${__LINE__}
+  Push $2
   Push $3
   Push $4
+  !insertmacro resolveGriffinPowerShell $2
   StrCpy $1 0
   StrCpy $4 0
   ${Do}
@@ -158,7 +180,7 @@
       ${Continue}
     ${EndIf}
 
-    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_PROBE}"`
+    nsExec::Exec `"$2" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_PROBE}"`
     Pop $3
     ${If} $3 == 0
       ; Confirmed: no legacy v2 Griffin.exe running under the legacy install directory.
@@ -189,12 +211,12 @@
         closeLegacyProceed_${_GRIFFIN_CLOSE_ID}:
       ${EndIf}
       ; Request graceful exit first (CloseMainWindow on scoped PIDs only) so v2 can flush state cleanly.
-      nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_GRACEFUL}"`
+      nsExec::Exec `"$2" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_GRACEFUL}"`
       Pop $3
       Sleep 1500
     ${Else}
       ; Still running (e.g., hidden in tray on WM_CLOSE): terminate scoped PIDs ONLY (never /T process tree).
-      nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_FORCE}"`
+      nsExec::Exec `"$2" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_FORCE}"`
       Pop $3
       Sleep 1500
     ${EndIf}
@@ -202,7 +224,7 @@
     IntOp $4 $4 + 1
     ${If} $4 >= 3
       ; Re-verify exit / no lock before deciding whether to continue or prompt Retry/Cancel.
-      nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_PROBE}"`
+      nsExec::Exec `"$2" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_PROBE}"`
       Pop $3
       ${If} $3 == 0
         StrCpy $1 0
@@ -223,6 +245,7 @@
   System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_LEGACY_DIR", i 0)'
   Pop $4
   Pop $3
+  Pop $2
   !undef _GRIFFIN_CLOSE_ID
 !macroend
 
@@ -322,9 +345,9 @@
         ${Continue}
       ${EndIf}
 
-      ; Resolve this MSI product's install directory (InstallLocation -> INSTALLDIR).
-      ; Distinguish ERROR_UNKNOWN_PROPERTY (1608) from real MSI API failures, and only fall back
-      ; to %LOCALAPPDATA%\Griffin when the property is absent AND %LOCALAPPDATA%\Griffin\Griffin.exe exists.
+      ; Resolve this MSI product's install directory strictly linked to product code $0:
+      ; 1) MsiGetProductInfoW (InstallLocation -> INSTALLDIR)
+      ; 2) Product-code-linked WindowsInstaller / Uninstall / ComponentPath lookup (never guesses %LOCALAPPDATA%\Griffin).
       ${Do}
         StrCpy $5 ""
         StrCpy $6 1023
@@ -346,11 +369,21 @@
 
         ${If} $1 == 1608
         ${OrIf} $1 == 0
-          ${If} ${FileExists} "$LOCALAPPDATA\Griffin\${OLD_DESKTOP_EXE}"
-            StrCpy $5 "$LOCALAPPDATA\Griffin"
-            ${Break}
+          System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_MSI_PRODUCT_CODE", w r0) i .r3'
+          ${If} $3 != 0
+            !insertmacro resolveGriffinPowerShell $6
+            nsExec::ExecToStack `"$6" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${_GRIFFIN_PS_RESOLVE_MSI_DIR}"`
+            Pop $1
+            Pop $5
+            System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_MSI_PRODUCT_CODE", i 0)'
+            ${If} $1 == 0
+            ${AndIf} $5 != ""
+              ${Break}
+            ${EndIf}
+            DetailPrint "Could not confirm MSI-bound install directory for previous Griffin MSI ($0, code $1)."
+          ${Else}
+            DetailPrint "Could not pass MSI product code ($0) to install directory resolver."
           ${EndIf}
-          DetailPrint "Could not determine install directory for previous Griffin MSI ($0); default executable not found."
         ${Else}
           DetailPrint "Failed to query install directory for previous Griffin MSI ($0, error $1)."
         ${EndIf}
@@ -417,6 +450,7 @@
 
   ; Common abort & exit cleanup labels guarantee 0 stack offset on every exit path (B10).
   removeLegacyAbort_${_GRIFFIN_REMOVE_ID}:
+  System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_MSI_PRODUCT_CODE", i 0)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_LEGACY_DIR", i 0)'
   Pop $R2
   Pop $R1
@@ -432,6 +466,7 @@
   Abort
 
   removeLegacyDone_${_GRIFFIN_REMOVE_ID}:
+  System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_MSI_PRODUCT_CODE", i 0)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "GRIFFIN_LEGACY_DIR", i 0)'
   Pop $R2
   Pop $R1

@@ -1916,7 +1916,7 @@ export async function convertVersion(): Promise<void> {
   const entry = queue[index];
   // GRIFFIN: built-in `lossless:` tracks have no YouTube video cut to convert to (P2-8)
   if (!entry || !decks || inParty() || isAddonKey(entry.track.videoId)) return;
-  const { otherVersionOf, markMissing, useVersionSwitch } = await import('@/playback/versionSwitch');
+  const { hasExplicitConflict, otherVersionOf, markMissing, useVersionSwitch } = await import('@/playback/versionSwitch');
   if (useVersionSwitch.getState().switching) return;
   const stillHere = () => usePlayer.getState().queue[usePlayer.getState().index]?.entryId === entry.entryId;
   useVersionSwitch.setState({ switching: entry.track.videoId });
@@ -1927,7 +1927,13 @@ export async function convertVersion(): Promise<void> {
       markMissing(entry.track.videoId);
       return;
     }
-    await swapVersion(entry, other.track, other.map, other.isVideo);
+    const latestEntry = usePlayer.getState().queue[usePlayer.getState().index];
+    if (!latestEntry || latestEntry.entryId !== entry.entryId) return;
+    if (hasExplicitConflict(latestEntry.track.explicit, other.track.explicit)) {
+      markMissing(entry.track.videoId);
+      return;
+    }
+    await swapVersion(latestEntry, other.track, other.map, other.isVideo);
   } catch (error) {
     trackLog.w(`version switch failed: ${error instanceof Error ? error.message : String(error)}`, entry.track.videoId);
   } finally {
