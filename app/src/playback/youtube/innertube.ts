@@ -1,4 +1,4 @@
-import type { Innertube, Types } from 'youtubei.js/web';
+import type { Innertube, Types, YTMusic } from 'youtubei.js/web';
 import { getBridge } from '@/extension/bridge';
 import { ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
 import { trackLog } from '../trackLog';
@@ -51,6 +51,67 @@ export async function getMusicClient(): Promise<Innertube> {
   // does come later reloads what was read meanwhile (useYtAuth.adopt).
   noteMusicIdentity(auth ? identityOf(auth) : 'anonymous');
   return auth?.signedIn ? getSignedInnertube() : getInnertube();
+}
+
+/** YouTube Music song-filter search params (`SearchFilter` protobuf for `musicSearchType.song = true`). */
+const YTMUSIC_SONG_FILTER_PARAMS = 'EgWKAQIIAQ%3D%3D';
+
+function abortErrorFromSignal(signal: AbortSignal): DOMException {
+  const reason = signal.reason;
+  if (reason instanceof DOMException && (reason.name === 'AbortError' || reason.name === 'TimeoutError')) {
+    return reason;
+  }
+  if (reason instanceof Error && (reason.name === 'AbortError' || reason.name === 'TimeoutError')) {
+    return new DOMException(reason.message || 'Aborted', reason.name);
+  }
+  return new DOMException('Aborted', 'AbortError');
+}
+
+/**
+ * Runs a YouTube Music song search while propagating `AbortSignal` directly into
+ * `simpleRequestFetch` (`fetch`) or `signedFetch` (`bridge.call('yt.fetch', ..., { signal })`) (B6).
+ */
+export async function searchMusicSongsWithSignal(
+  yt: Innertube,
+  query: string,
+  signal: AbortSignal,
+): Promise<YTMusic.Search> {
+  if (signal.aborted) throw abortErrorFromSignal(signal);
+  const { Constants, YTMusic: YtMusicNs } = await import('youtubei.js/web');
+  if (signal.aborted) throw abortErrorFromSignal(signal);
+  const session = yt.session;
+  const context = {
+    ...session.context,
+    client: {
+      ...session.context.client,
+      clientName: Constants.CLIENTS.YTMUSIC.NAME,
+      clientVersion: Constants.CLIENTS.YTMUSIC.VERSION,
+    },
+  };
+  const fetcher = session.logged_in ? signedFetch : simpleRequestFetch;
+  const response = await fetcher(
+    `https://music.youtube.com/youtubei/v1/search?alt=json&prettyPrint=false&key=${encodeURIComponent(session.api_key)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        context,
+        query,
+        params: YTMUSIC_SONG_FILTER_PARAMS,
+        isAudioOnly: true,
+      }),
+      signal,
+    },
+  );
+  if (signal.aborted) throw abortErrorFromSignal(signal);
+  if (!response.ok) throw new Error(`YouTube Music search failed: ${response.status}`);
+  const data = await response.json();
+  if (signal.aborted) throw abortErrorFromSignal(signal);
+  return new YtMusicNs.Search(
+    { success: true, status_code: response.status, data } as never,
+    yt.actions,
+    true,
+  );
 }
 
 /** The Android Music version YouTube currently serves timed lyrics to. */

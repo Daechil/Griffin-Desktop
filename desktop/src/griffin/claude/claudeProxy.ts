@@ -329,6 +329,13 @@ function validateLinesArray(raw: unknown, allowEmpty: boolean): string[] | null 
   return out;
 }
 
+/** Canonical default for `widenWhenMissing` across request validation, translation, meaning, and background caches (B7). */
+export const DEFAULT_WIDEN_WHEN_MISSING = true;
+
+export function resolveWidenWhenMissing(value: boolean | undefined): boolean {
+  return value ?? DEFAULT_WIDEN_WHEN_MISSING;
+}
+
 export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest | null {
   if (!isPlainObject(raw)) return null;
   if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
@@ -364,7 +371,7 @@ export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest |
     sonnetStandIn: raw.sonnetStandIn,
     listenerInstructions: raw.listenerInstructions,
     songBackground: raw.songBackground,
-    widenWhenMissing: raw.widenWhenMissing,
+    widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
@@ -465,7 +472,7 @@ export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest
     targetLanguage: raw.targetLanguage.trim(),
     lyrics,
     model: raw.model,
-    widenWhenMissing: raw.widenWhenMissing,
+    widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
@@ -509,7 +516,7 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
     targetLanguage: raw.targetLanguage.trim(),
     model: raw.model,
     songBackground: raw.songBackground,
-    widenWhenMissing: raw.widenWhenMissing,
+    widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
     listenerInstructions: raw.listenerInstructions,
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
@@ -1849,7 +1856,8 @@ export class ClaudeProxy {
     const roleHash = slotRolesFingerprint(req.slots);
     const songHash = songContextFingerprint(req.song);
     const bgFlag = req.songBackground ? 1 : 0;
-    const widenFlag = req.widenWhenMissing ? 1 : 0;
+    const widenWhenMissing = resolveWidenWhenMissing(req.widenWhenMissing);
+    const widenFlag = widenWhenMissing ? 1 : 0;
     // GRIFFIN: include slot role, background/search flags, and normalized song context in both cache & dedupe keys (B7).
     const cacheKey = translationCacheKey(
       `claude\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${roleHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
@@ -1898,7 +1906,7 @@ export class ClaudeProxy {
           targetLanguage: target,
           lyrics: texts,
           model: req.model,
-          widenWhenMissing: req.widenWhenMissing,
+          widenWhenMissing,
           claudeEnabled: enabled,
         }).catch(() => null);
       }
@@ -1909,7 +1917,7 @@ export class ClaudeProxy {
         req.song,
         req.model,
         Boolean(req.songBackground),
-        Boolean(req.widenWhenMissing),
+        widenWhenMissing,
       );
       const ask = (model: ClaudeModelId) =>
         this.askClaude<BatchAnswer>({
@@ -2136,7 +2144,7 @@ export class ClaudeProxy {
     artist: string,
     targetLanguage = 'en',
     model: ClaudeModelId = CLAUDE_HAIKU,
-    widenWhenMissing = true,
+    widenWhenMissing = DEFAULT_WIDEN_WHEN_MISSING,
     album?: string | null,
   ): StoredSongBackground | null {
     if (!isBoundedString(title, MAX_META_TEXT_CHARS, true) || !isBoundedString(artist, MAX_META_TEXT_CHARS)) {
@@ -2162,7 +2170,7 @@ export class ClaudeProxy {
 
     const target = req.targetLanguage;
     const model = req.model ?? CLAUDE_HAIKU;
-    const widen = req.widenWhenMissing ?? true;
+    const widen = resolveWidenWhenMissing(req.widenWhenMissing);
     const named = nameForBackgroundMain(req.title, req.artist, req.album);
     const key = backgroundKeyMain(
       named.title,
@@ -2219,7 +2227,7 @@ export class ClaudeProxy {
       };
 
       let found = await research(WIKI_DOMAINS);
-      if (found && !found.found && (req.widenWhenMissing ?? true)) {
+      if (found && !found.found && widen) {
         const wide = await research(null);
         if (wide) {
           found = { ...wide, searches: wide.searches + found.searches };
@@ -2249,7 +2257,8 @@ export class ClaudeProxy {
       album: req.album,
     });
     const bgFlag = req.songBackground ? 1 : 0;
-    const widenFlag = req.widenWhenMissing ? 1 : 0;
+    const widenWhenMissing = resolveWidenWhenMissing(req.widenWhenMissing);
+    const widenFlag = widenWhenMissing ? 1 : 0;
     const key = translationCacheKey(
       `meaning\u0000${req.model}\u0000${instrHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
@@ -2262,7 +2271,7 @@ export class ClaudeProxy {
       if (!req.songBackground) {
         return { meaning: m, bg: null };
       }
-      const bg = this.getStoredBackground(req.title, req.artist, target, req.model, req.widenWhenMissing ?? true, req.album);
+      const bg = this.getStoredBackground(req.title, req.artist, target, req.model, widenWhenMissing, req.album);
       if (!m.background && bg && bg.found) {
         return { meaning: { ...m, background: bg.background, backgroundSources: bg.sources }, bg };
       }
@@ -2291,7 +2300,7 @@ export class ClaudeProxy {
       }
 
       let bg: StoredSongBackground | null = req.songBackground
-        ? this.getStoredBackground(req.title, req.artist, target, req.model, req.widenWhenMissing ?? true, req.album)
+        ? this.getStoredBackground(req.title, req.artist, target, req.model, widenWhenMissing, req.album)
         : null;
       if (req.songBackground && (!bg || allowFresh)) {
         bg = await this.ensureBackground({
@@ -2301,7 +2310,7 @@ export class ClaudeProxy {
           targetLanguage: target,
           lyrics: normalizedLines,
           model: req.model,
-          widenWhenMissing: req.widenWhenMissing,
+          widenWhenMissing,
           fresh: allowFresh,
           claudeEnabled: enabled,
         }).catch(() => bg);

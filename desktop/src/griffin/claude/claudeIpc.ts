@@ -7,6 +7,7 @@ import {
   MAX_API_KEY_CHARS,
   MAX_META_TEXT_CHARS,
   isAllowedClaudeModel,
+  resolveWidenWhenMissing,
   validateBackgroundRequest,
   validateExplainSongRequest,
   validateFuriganaRequest,
@@ -14,7 +15,7 @@ import {
   validateReadingRequest,
   validateTranslateRequest,
 } from './claudeProxy';
-import { ClaudeKeyStore } from './claudeStore';
+import { ClaudeKeyStore, type ClaudeStatus } from './claudeStore';
 import { ClaudeUsageTracker } from './claudeUsage';
 
 type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }) => boolean;
@@ -48,6 +49,14 @@ const CHANNELS = [
   'griffin-claude:native-name',
 ] as const;
 
+/** Fixed unauthenticated status returned before touching ClaudeKeyStore or decrypting secrets (P2-1). */
+const UNAUTHORIZED_STATUS: Readonly<ClaudeStatus> = Object.freeze({
+  hasKey: false,
+  keyRejected: false,
+  modelGone: false,
+  persistError: null,
+});
+
 function isClearScope(value: unknown): value is 'all' | 'cache' | 'kept' | 'meanings' | 'backgrounds' {
   return value === 'all' || value === 'cache' || value === 'kept' || value === 'meanings' || value === 'backgrounds';
 }
@@ -77,7 +86,10 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
     fetchImpl: (input, init) => net.fetch(input, init),
   });
 
-  ipcMain.handle('griffin-claude:get-status', (event) => (fromPage(event) && store ? store.getStatus() : null));
+  ipcMain.handle('griffin-claude:get-status', (event) => {
+    if (!fromPage(event) || !store) return { ...UNAUTHORIZED_STATUS };
+    return store.getStatus();
+  });
 
   ipcMain.handle('griffin-claude:set-enabled', (event, enabled: unknown) => {
     if (!fromPage(event) || !proxy || typeof enabled !== 'boolean') return false;
@@ -86,11 +98,8 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
   });
 
   ipcMain.handle('griffin-claude:set-api-key', (event, rawKey: unknown) => {
-    const fallbackStatus = store
-      ? store.getStatus()
-      : { hasKey: false, keyRejected: false, modelGone: false, persistError: null };
     if (!fromPage(event) || !store) {
-      return { ok: false, error: 'unauthorized' as const, status: fallbackStatus };
+      return { ok: false, error: 'unauthorized' as const, status: { ...UNAUTHORIZED_STATUS } };
     }
     if (typeof rawKey !== 'string') {
       return { ok: false, error: 'empty_or_invalid' as const, status: store.getStatus() };
@@ -193,7 +202,15 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
 
   ipcMain.handle(
     'griffin-claude:get-stored-background',
-    (event, title: unknown, artist: unknown, targetLanguage?: unknown, model?: unknown) => {
+    (
+      event,
+      title: unknown,
+      artist: unknown,
+      targetLanguage?: unknown,
+      model?: unknown,
+      widenWhenMissing?: unknown,
+      album?: unknown,
+    ) => {
       if (
         !fromPage(event) ||
         !proxy ||
@@ -204,12 +221,20 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
       ) {
         return null;
       }
+      if (widenWhenMissing !== undefined && typeof widenWhenMissing !== 'boolean') {
+        return null;
+      }
+      if (album !== undefined && album !== null && (typeof album !== 'string' || album.length > MAX_META_TEXT_CHARS)) {
+        return null;
+      }
       const safeTarget =
         typeof targetLanguage === 'string' && targetLanguage.trim().length > 0 && targetLanguage.trim().length <= 32
           ? targetLanguage.trim()
           : 'en';
       const safeModel = isAllowedClaudeModel(model) ? model : undefined;
-      return proxy.getStoredBackground(title, artist, safeTarget, safeModel);
+      const safeWiden = resolveWidenWhenMissing(widenWhenMissing);
+      const safeAlbum = typeof album === 'string' ? album : null;
+      return proxy.getStoredBackground(title, artist, safeTarget, safeModel, safeWiden, safeAlbum);
     },
   );
 

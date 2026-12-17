@@ -116,8 +116,10 @@ export class ClaudeKeyStore {
     if (rawKey.length > MAX_CLAUDE_API_KEY_CHARS) {
       return { ok: false, error: 'too_long', status: this.getStatus() };
     }
-    const cleaned = cleanApiKey(rawKey.trim());
-    if (!cleaned) {
+    const trimmed = rawKey.trim();
+    const cleaned = cleanApiKey(trimmed);
+    // GRIFFIN (A7): trim outer whitespace only; reject mixed non-ASCII or internal whitespace before encrypting/saving.
+    if (!cleaned || cleaned !== trimmed) {
       return { ok: false, error: 'empty_or_invalid', status: this.getStatus() };
     }
 

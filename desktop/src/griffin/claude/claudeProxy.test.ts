@@ -929,4 +929,142 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
     });
     expect(rOtherSong.fromCache).toBe(false);
   });
+
+  it('uses one canonical widenWhenMissing default (true) across validation, translate, explainSong, and background caches (P2-5 / B7)', async () => {
+    let bgCalls = 0;
+    let trCalls = 0;
+    let meaningCalls = 0;
+    const seenTranslateInputs: string[] = [];
+
+    const fetchMock = vi.fn<FetchLike>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages: Array<{ content: string }>; system: unknown };
+      const sys = typeof body.system === 'string' ? body.system : JSON.stringify(body.system);
+      if (sys.includes('You research one song')) {
+        bgCalls++;
+        return messageResponse(
+          JSON.stringify({
+            found: true,
+            background: 'Canonical widened backstory.',
+            notes: [],
+            confidence: 'high',
+            sources: ['wikipedia.org'],
+            title: '',
+          }),
+        );
+      }
+      if (sys.includes('short, insightful song explanations')) {
+        meaningCalls++;
+        return messageResponse(
+          JSON.stringify({
+            summary: `Summary #${meaningCalls}`,
+            meaning: `Meaning #${meaningCalls}`,
+            highlights: [],
+          }),
+        );
+      }
+      trCalls++;
+      seenTranslateInputs.push(body.messages[0]?.content ?? '');
+      return messageResponse(
+        JSON.stringify({
+          source_language: 'en',
+          declined_reason: '',
+          translations: [{ i: 0, t: `Tr #${trCalls}` }],
+        }),
+      );
+    });
+
+    const { proxy } = setup(fetchMock);
+
+    // Validators normalize omitted widenWhenMissing to canonical default `true`
+    expect(
+      validateTranslateRequest({
+        trackId: 'widen-1',
+        song: { trackId: 'widen-1', title: 'Track W', artist: 'Artist W', album: 'Album W' },
+        slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+        targetLanguage: 'ko',
+        model: CLAUDE_HAIKU,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+        songBackground: true,
+      })?.widenWhenMissing,
+    ).toBe(true);
+    expect(
+      validateExplainSongRequest({
+        trackId: 'widen-1',
+        title: 'Track W',
+        artist: 'Artist W',
+        album: 'Album W',
+        lines: ['Hello'],
+        targetLanguage: 'ko',
+        model: CLAUDE_HAIKU,
+        songBackground: true,
+      })?.widenWhenMissing,
+    ).toBe(true);
+
+    // translate() with omitted widenWhenMissing must write AND read the SAME background cache key (widen=true)
+    const trOmitted = await proxy.translate({
+      trackId: 'widen-1',
+      song: { trackId: 'widen-1', title: 'Track W', artist: 'Artist W', album: 'Album W' },
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+      songBackground: true,
+    });
+    expect(trOmitted.ok).toBe(true);
+    expect(bgCalls).toBe(1);
+    expect(seenTranslateInputs[0]).toContain('Canonical widened backstory.');
+
+    // translate() with explicit widenWhenMissing: true must hit the exact same translation cache!
+    const trExplicit = await proxy.translate({
+      trackId: 'widen-1',
+      song: { trackId: 'widen-1', title: 'Track W', artist: 'Artist W', album: 'Album W' },
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+      songBackground: true,
+      widenWhenMissing: true,
+    });
+    expect(trExplicit.fromCache).toBe(true);
+    expect(trCalls).toBe(1);
+
+    // explainSong() with omitted widenWhenMissing vs explicit widenWhenMissing: true must share meaning + background cache!
+    const mOmitted = await proxy.explainSong({
+      trackId: 'widen-1',
+      title: 'Track W',
+      artist: 'Artist W',
+      album: 'Album W',
+      lines: ['Hello'],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      songBackground: true,
+    });
+    expect(mOmitted.kind).toBe('ready');
+    expect(bgCalls).toBe(1); // reused background cached by translate()
+    expect(meaningCalls).toBe(1);
+
+    const mExplicit = await proxy.explainSong({
+      trackId: 'widen-1',
+      title: 'Track W',
+      artist: 'Artist W',
+      album: 'Album W',
+      lines: ['Hello'],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      songBackground: true,
+      widenWhenMissing: true,
+    });
+    expect(mExplicit.kind).toBe('ready');
+    expect(meaningCalls).toBe(1); // cache hit!
+
+    // Standalone getStoredBackground with album & widenWhenMissing finds the stored entry
+    const stored = proxy.getStoredBackground('Track W', 'Artist W', 'ko', CLAUDE_HAIKU, true, 'Album W');
+    expect(stored?.background).toBe('Canonical widened backstory.');
+  });
 });

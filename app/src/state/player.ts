@@ -509,7 +509,7 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
           if (plan?.kind !== 'index') return null;
           const entry = plan.queue[plan.index]!;
           // Prefer Music Only: a blend plans against the song, never the video.
-          if (musicOnlyActive() && !musicOnlyAnswered.has(entry.track.videoId)) {
+          if (musicOnlyActive() && !musicOnlyAnswered.has(musicOnlyKey(entry.track))) {
             void convertMusicOnly(plan.index);
             return null;
           }
@@ -722,12 +722,26 @@ function musicOnlyActive(): boolean {
   return usePlayer.getState().preferMusicOnly && !partyHooks?.inParty();
 }
 
+/** Key scoping music-only lookup/answered state by both videoId and known explicitness (A4). */
+function musicOnlyKey(track: Pick<Track, 'videoId' | 'explicit'>): string {
+  return `${track.videoId}:${typeof track.explicit === 'boolean' ? track.explicit : 'unknown'}`;
+}
+
+/** Rejects music-only replacement whenever source and candidate have known conflicting explicit flags (A4). */
+export function isMusicOnlyCutCompatible(source: Pick<Track, 'videoId' | 'explicit'>, cut: Pick<Track, 'videoId' | 'explicit'> | null): boolean {
+  if (!cut || cut.videoId === source.videoId) return false;
+  if (typeof source.explicit === 'boolean' && typeof cut.explicit === 'boolean' && source.explicit !== cut.explicit) {
+    return false;
+  }
+  return true;
+}
+
 /** The catalogue cut of [videoId], through the same cached lookup the player menu uses. */
-function musicOnlyCut(videoId: string): Promise<Track | null> {
+function musicOnlyCut(videoId: string, sourceExplicit: boolean | null): Promise<Track | null> {
   return Promise.race([
     queryClient.fetchQuery({
-      queryKey: ['music', 'audio-version', videoId],
-      queryFn: async () => (await import('@/data/music/api')).fetchAudioVersion(videoId),
+      queryKey: ['music', 'audio-version', videoId, sourceExplicit ?? 'unknown'],
+      queryFn: async () => (await import('@/data/music/api')).fetchAudioVersion(videoId, sourceExplicit),
       staleTime: Infinity,
       retry: 0,
     }),
@@ -748,19 +762,21 @@ function convertMusicOnly(at: number): Promise<void> {
   }
   const entry = usePlayer.getState().queue[at];
   if (!entry) return Promise.resolve();
-  if (musicOnlyAnswered.has(entry.track.videoId)) {
+  const explicitKey = musicOnlyKey(entry.track);
+  if (musicOnlyAnswered.has(explicitKey)) {
     console.warn('[music-only] already answered', entry.track.videoId);
     return Promise.resolve();
   }
   const videoId = entry.track.videoId;
-  const running = musicOnlyPending.get(videoId);
+  const sourceExplicit = typeof entry.track.explicit === 'boolean' ? entry.track.explicit : null;
+  const running = musicOnlyPending.get(explicitKey);
   if (running) return running;
   const run = (async () => {
     try {
-      const cut = await musicOnlyCut(videoId);
-      if (!cut || cut.videoId === videoId) {
-        musicOnlyAnswered.add(videoId);
-        console.warn('[music-only] no audio version for', videoId);
+      const cut = await musicOnlyCut(videoId, sourceExplicit);
+      if (!isMusicOnlyCutCompatible(entry.track, cut)) {
+        musicOnlyAnswered.add(explicitKey);
+        console.warn('[music-only] no compatible audio version for', videoId);
         return;
       }
       if (!musicOnlyActive()) return;
@@ -768,23 +784,28 @@ function convertMusicOnly(at: number): Promise<void> {
       const now = current.queue[at];
       // The queue may have moved while the lookup ran; only replace the same row.
       if (!now || now.entryId !== entry.entryId || now.track.videoId !== videoId) return;
+      if (!isMusicOnlyCutCompatible(now.track, cut)) {
+        musicOnlyAnswered.add(explicitKey);
+        return;
+      }
+      const compatibleCut = cut!;
       const track: Track = {
-        ...cut,
+        ...compatibleCut,
         index: now.track.index,
         plays: now.track.plays,
-        thumbnail: cut.thumbnail ?? now.track.thumbnail,
+        thumbnail: compatibleCut.thumbnail ?? now.track.thumbnail,
       };
       const aliases = [...new Set([...(now.aliasVideoIds ?? []), videoId])];
       usePlayer.setState({ queue: current.queue.map((e, i) => (i === at ? { ...now, track, aliasVideoIds: aliases } : e)) });
-      musicOnlyAnswered.add(videoId);
-      musicOnlyAnswered.add(cut.videoId);
-      console.warn('[music-only] converted', videoId, '->', cut.videoId, cut.title);
-      trackLog.i(`music only: '${now.track.title}' plays as its catalogue song`, cut.videoId);
+      musicOnlyAnswered.add(explicitKey);
+      musicOnlyAnswered.add(musicOnlyKey(compatibleCut));
+      console.warn('[music-only] converted', videoId, '->', compatibleCut.videoId, compatibleCut.title);
+      trackLog.i(`music only: '${now.track.title}' plays as its catalogue song`, compatibleCut.videoId);
     } finally {
-      musicOnlyPending.delete(videoId);
+      musicOnlyPending.delete(explicitKey);
     }
   })();
-  musicOnlyPending.set(videoId, run);
+  musicOnlyPending.set(explicitKey, run);
   return run;
 }
 
@@ -1517,7 +1538,7 @@ async function runNextPrefetch(): Promise<void> {
   if (!target || !decks || (!extensionReady() && !hasLocalDownload(target.entry.track.videoId))) return;
   if (
     musicOnlyActive() &&
-    !musicOnlyAnswered.has(target.entry.track.videoId) &&
+    !musicOnlyAnswered.has(musicOnlyKey(target.entry.track)) &&
     !hasLocalDownload(target.entry.track.videoId) &&
     !target.entry.track.videoId.startsWith('disk:')
   ) {
@@ -1790,7 +1811,7 @@ function maybeCrossfade() {
   // Prefer Music Only: downloaded tracks play directly from disk without remote swaps.
   if (
     musicOnlyActive() &&
-    !musicOnlyAnswered.has(entry.track.videoId) &&
+    !musicOnlyAnswered.has(musicOnlyKey(entry.track)) &&
     !hasLocalDownload(entry.track.videoId) &&
     !entry.track.videoId.startsWith('disk:')
   ) {

@@ -209,8 +209,14 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     reading: (req: unknown) => ipcRenderer.invoke('griffin-claude:reading', req),
     furigana: (req: unknown) => ipcRenderer.invoke('griffin-claude:furigana', req),
     ensureBackground: (req: unknown) => ipcRenderer.invoke('griffin-claude:ensure-background', req),
-    getStoredBackground: (title: string, artist: string, targetLanguage?: string, model?: string) =>
-      ipcRenderer.invoke('griffin-claude:get-stored-background', title, artist, targetLanguage, model),
+    getStoredBackground: (
+      title: string,
+      artist: string,
+      targetLanguage?: string,
+      model?: string,
+      widenWhenMissing?: boolean,
+      album?: string | null,
+    ) => ipcRenderer.invoke('griffin-claude:get-stored-background', title, artist, targetLanguage, model, widenWhenMissing, album),
     explainSong: (req: unknown) => ipcRenderer.invoke('griffin-claude:explain-song', req),
     nativeName: (req: unknown) => ipcRenderer.invoke('griffin-claude:native-name', req),
   },

@@ -348,6 +348,13 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
   if (doc.querySelector('parsererror')) throw new Error('Invalid DASH manifest');
   if (doc.querySelector('ContentProtection')) throw new Error('Encrypted DASH cannot be saved');
 
+  // GRIFFIN (A5): Reject multi-Period DASH manifests until full multi-Period concatenation is implemented,
+  // so a single-Period Representation is never saved/treated as a complete file.
+  const periods = Array.from(doc.querySelectorAll('Period'));
+  if (periods.length > 1) {
+    throw new Error('Multi-period DASH manifests are not supported');
+  }
+
   const reps = Array.from(doc.querySelectorAll('Representation'));
   if (!reps.length) throw new Error('DASH manifest has no representations');
   reps.sort((a, b) => Number(b.getAttribute('bandwidth') ?? 0) - Number(a.getAttribute('bandwidth') ?? 0));
@@ -399,33 +406,18 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
       throw new Error('Invalid DASH presentationTimeOffset');
     }
 
-    const periods = Array.from(doc.querySelectorAll('Period'));
-    const periodIdx = period ? periods.indexOf(period) : -1;
     const mpdDur = parseIsoDurationSec(doc.documentElement.getAttribute('mediaPresentationDuration'));
     let periodDurationSec = parseIsoDurationSec(period?.getAttribute('duration'));
     if (periodDurationSec === null) {
       const curStart = parseIsoDurationSecAllowZero(period?.getAttribute('start'));
-      if (periods.length <= 1) {
-        if (mpdDur !== null) {
-          const effective = curStart !== null ? mpdDur - curStart : mpdDur;
-          periodDurationSec = effective > 0 ? effective : null;
-        }
-      } else if (periodIdx >= 0) {
-        const nextPeriod = periods[periodIdx + 1];
-        if (nextPeriod) {
-          const nextStart = parseIsoDurationSecAllowZero(nextPeriod.getAttribute('start'));
-          if (curStart !== null && nextStart !== null && nextStart > curStart) {
-            periodDurationSec = nextStart - curStart;
-          }
-        } else if (curStart !== null && mpdDur !== null && mpdDur > curStart) {
-          periodDurationSec = mpdDur - curStart;
-        }
+      if (mpdDur !== null) {
+        const effective = curStart !== null ? mpdDur - curStart : mpdDur;
+        periodDurationSec = effective > 0 ? effective : null;
       }
     }
-    if (periods.length > 1 && periodDurationSec === null) {
-      throw new Error('DASH multi-period manifest has unknown Period end');
-    }
-    const periodDurationTicks = periodDurationSec !== null ? Math.round(periodDurationSec * timescale) : null;
+    // GRIFFIN (A5): retain full floating-point precision until the final Math.ceil division
+    // so fractional durations (e.g. 10.4s at timescale=1, d=2 -> 6 segments) are never truncated.
+    const periodDurationTicks = periodDurationSec !== null ? periodDurationSec * timescale : null;
 
     const media: string[] = [];
     const timeline = segTemplate.querySelector('SegmentTimeline');

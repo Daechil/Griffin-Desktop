@@ -401,7 +401,7 @@ export class YouTubeEngine {
   /** Pays the cold costs before the first tap (InnerTubeXResolver.warm): the session, the player script, BotGuard. */
   async warm(): Promise<void> {
     this.yt ??= await getInnertube();
-    await botguard.init().catch((error: unknown) => trackLog.w(`BotGuard warm-up failed: ${String(error)}`));
+    await botguard.init().catch((error: unknown) => trackLog.w(`BotGuard warm-up failed (${describe(error)})`));
   }
 
   /**
@@ -483,7 +483,7 @@ export class YouTubeEngine {
       this.proxyMedia = false;
       this.addonPlaying = null;
       this.yt ??= await timed('InnerTube session', videoId, getInnertube);
-      void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
+      void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed (${describe(error)})`, videoId));
 
       const skip = new Set<PlayerClientName>();
       let lastError: unknown = null;
@@ -788,7 +788,7 @@ export class YouTubeEngine {
       }
       if (!exclusive?.ok) {
         // YouTube's copy is already unloaded: carry on from the same spot on it rather than fall silent.
-        trackLog.w(`WASAPI Exclusive transition skipped (${exclusive?.error ?? 'unavailable'}); back on shared audio`, key);
+        trackLog.w(`WASAPI Exclusive transition skipped (${describeExclusiveFailure(exclusive)}); back on shared audio`, key);
         this.resumeOnYouTube(key, meta, handoffAt, wasPlaying);
         return true;
       }
@@ -1601,6 +1601,36 @@ export function describePlaybackError(error: unknown): string {
     return ALLOWED_ERROR_NAMES.has(error.name) ? error.name : 'Error';
   }
   return 'unknown_error';
+}
+
+const ALLOWED_EXCLUSIVE_ERROR_CATEGORIES = new Set([
+  'unavailable',
+  'unsupported',
+  'device_lost',
+  'device_busy',
+  'no_device',
+  'format_unsupported',
+  'open_failed',
+  'start_failed',
+]);
+
+/**
+ * GRIFFIN: maps arbitrary WASAPI Exclusive failure details to a fixed safe error category (A2).
+ * Never emits raw native driver/device names or exception `.message` text.
+ */
+export function describeExclusiveFailure(
+  result: { fallbackReason?: string | null; error?: string | null; state?: { deviceLost?: boolean } | null } | null | undefined,
+): string {
+  if (!result) return 'unavailable';
+  if (result.state?.deviceLost) return 'device_lost';
+  const exact = (result.fallbackReason ?? result.error ?? '').trim().toLowerCase();
+  if (ALLOWED_EXCLUSIVE_ERROR_CATEGORIES.has(exact)) return exact;
+  const raw = `${result.fallbackReason ?? ''} ${result.error ?? ''}`;
+  if (/busy|in use|audclnt_e_device_in_use/i.test(raw)) return 'device_busy';
+  if (/device.*lost|invalidated|unplug/i.test(raw)) return 'device_lost';
+  if (/no.*device|not found|no external|bluetooth/i.test(raw)) return 'no_device';
+  if (/unsupported|format|sample.?rate|bit.?depth/i.test(raw)) return 'format_unsupported';
+  return 'start_failed';
 }
 
 function describe(error: unknown): string {

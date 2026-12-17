@@ -82,8 +82,9 @@ function isWide(node: { thumbnail?: unknown }): boolean {
   return !!first && first.width > first.height * 1.2;
 }
 
-function explicitOf(badges: unknown): boolean {
-  if (!Array.isArray(badges)) return false;
+// GRIFFIN: preserve null when explicit badge metadata is absent instead of coercing to false (A4).
+export function explicitOf(badges: unknown): boolean | null {
+  if (!Array.isArray(badges)) return null;
   return badges.some((b: { label?: string; icon_type?: string }) =>
     /explicit/i.test(b?.label ?? '') || /EXPLICIT/.test(b?.icon_type ?? ''),
   );
@@ -317,7 +318,7 @@ function headerInfo(header: YTNodes.MusicResponsiveHeader | null | undefined): H
     description: descriptionText(header?.description?.description as TextLike) || null,
     thumbnail: thumbnailOf(header ?? {}),
     artists,
-    explicit: explicitOf(header?.subtitle_badge),
+    explicit: explicitOf(header?.subtitle_badge) === true,
     library: libraryToggle(header),
   };
 }

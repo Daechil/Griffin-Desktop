@@ -179,9 +179,42 @@ describe('ClaudeKeyStore', () => {
     expect(tooLongRes.status.hasKey).toBe(true);
     expect(store.readApiKey()).toBe(existing);
 
-    // 4) setApiKey wrapper also never deletes existing key
+    // 4) Mixed non-ASCII or internal whitespace must be rejected BEFORE encrypting/saving (P1-4 / A7)
+    let encryptCalls = 0;
+    const baseEncrypt = crypto.encryptString.bind(crypto);
+    crypto.encryptString = (plainText: string) => {
+      encryptCalls++;
+      return baseEncrypt(plainText);
+    };
+
+    for (const badMixed of [
+      'sk-ant-valid-한글-123',
+      'sk-ant-part1 part2',
+      'sk-ant-tab\tseparated',
+      'sk-ant-line1\nline2',
+      'sk-ant-emoji😀key',
+    ]) {
+      const mixedRes = store.saveApiKey(badMixed);
+      expect(mixedRes.ok).toBe(false);
+      expect(mixedRes.error).toBe('empty_or_invalid');
+      expect(mixedRes.status.hasKey).toBe(true);
+      expect(store.readApiKey()).toBe(existing);
+    }
+    expect(encryptCalls).toBe(0);
+
+    // Outer whitespace around an otherwise valid ASCII key is still accepted
+    const outerTrimRes = store.saveApiKey('   sk-ant-valid-outer-trimmed-777   ');
+    expect(outerTrimRes.ok).toBe(true);
+    expect(store.readApiKey()).toBe('sk-ant-valid-outer-trimmed-777');
+    expect(encryptCalls).toBe(1);
+
+    // Restore original for final checks
+    expect(store.saveApiKey(existing).ok).toBe(true);
+
+    // 5) setApiKey wrapper also never deletes existing key
     expect(store.setApiKey('')).toBe(false);
     expect(store.setApiKey('가나다라')).toBe(false);
+    expect(store.setApiKey('sk-ant-mixed 한글')).toBe(false);
     expect(store.readApiKey()).toBe(existing);
     expect(store.getStatus().hasKey).toBe(true);
   });

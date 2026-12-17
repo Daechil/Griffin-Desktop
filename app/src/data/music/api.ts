@@ -1,6 +1,6 @@
 import type { YTMusic, YTNodes } from 'youtubei.js/web';
 import type { Candidate } from '@/playback/queue/builder';
-import { getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
+import { getInnertube, getMusicClient, getSignedInnertube, searchMusicSongsWithSignal } from '@/playback/youtube/innertube';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
 import { best, queries, type MatchTarget } from '@/data/match/trackMatcher';
 import { LIBRARY_SECTIONS, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
@@ -84,34 +84,54 @@ export async function fetchSearch(query: string): Promise<SearchResults> {
   return mapSearch(await yt.music.search(query));
 }
 
-/** YouTube Music's Songs shelf for [query]: what an import or a match is chosen from. */
-export async function searchSongs(query: string, signal?: AbortSignal): Promise<Track[]> {
-  // GRIFFIN: propagate AbortSignal & timeout into YouTube Music song search (B6).
-  if (signal?.aborted) return [];
-  const run = async () => {
-    const yt = await getMusicClient();
-    if (signal?.aborted) return [];
-    const search = await yt.music.search(query, { type: 'song' });
-    if (signal?.aborted) return [];
-    const shelf = search.songs ?? search.contents?.find((c) => c.type === 'MusicShelf');
-    return mapPlaylistTracks((shelf as { contents?: readonly unknown[] } | undefined)?.contents ?? []);
-  };
-  if (!signal) return run();
-  return new Promise<Track[]>((resolve, reject) => {
-    const onAbort = () => resolve([]);
+export function createAbortError(reason?: unknown): DOMException {
+  if (reason instanceof DOMException && (reason.name === 'AbortError' || reason.name === 'TimeoutError')) {
+    return reason;
+  }
+  if (reason instanceof Error && (reason.name === 'AbortError' || reason.name === 'TimeoutError')) {
+    return new DOMException(reason.message || 'Aborted', reason.name);
+  }
+  return new DOMException('Aborted', 'AbortError');
+}
+
+export function isAbortOrTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: unknown }).name;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(createAbortError(signal.reason));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError(signal.reason));
     signal.addEventListener('abort', onAbort, { once: true });
-    run().then(
-      (res) => {
+    promise.then(
+      (value) => {
         signal.removeEventListener('abort', onAbort);
-        resolve(signal.aborted ? [] : res);
+        if (signal.aborted) reject(createAbortError(signal.reason));
+        else resolve(value);
       },
       (err) => {
         signal.removeEventListener('abort', onAbort);
-        if (signal.aborted) resolve([]);
+        if (signal.aborted) reject(createAbortError(signal.reason));
         else reject(err);
       },
     );
   });
+}
+
+/** YouTube Music's Songs shelf for [query]: what an import or a match is chosen from. */
+export async function searchSongs(query: string, signal?: AbortSignal): Promise<Track[]> {
+  // GRIFFIN: propagate AbortSignal into underlying network/extension calls and throw on abort/timeout (B6).
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const yt = signal ? await awaitWithAbort(getMusicClient(), signal) : await getMusicClient();
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const search = signal
+    ? await searchMusicSongsWithSignal(yt, query, signal)
+    : await yt.music.search(query, { type: 'song' });
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const shelf = search.songs ?? search.contents?.find((c) => c.type === 'MusicShelf');
+  return mapPlaylistTracks((shelf as { contents?: readonly unknown[] } | undefined)?.contents ?? []);
 }
 
 /** YouTube Music's Videos shelf for [query]: what a song's music video is chosen from when YouTube pairs none. */
@@ -413,12 +433,28 @@ function panelCuts(raw: Raw): YTNodes.PlaylistPanelVideo[] {
   return cuts.filter((c): c is YTNodes.PlaylistPanelVideo => c?.type === 'PlaylistPanelVideo');
 }
 
+/** Rejects mismatches whenever both source and candidate have known conflicting explicit flags (A4). */
+function hasExplicitConflict(
+  sourceExplicit: boolean | null | undefined,
+  candidateExplicit: boolean | null | undefined,
+): boolean {
+  return (
+    typeof sourceExplicit === 'boolean' &&
+    typeof candidateExplicit === 'boolean' &&
+    sourceExplicit !== candidateExplicit
+  );
+}
+
 /** One watch-queue row as a track: the catalogue song (the cut with an album), or its music video for [wantVideo]. */
 function panelCandidate(raw: Raw, wantVideo = false): Candidate | null {
   const panelVideos = panelCuts(raw);
   const item = panelVideos.find((c) => isMusicVideo(c) === wantVideo) ?? panelVideos[0];
   if (!item?.video_id) return null;
   const thumbs = [...(item.thumbnail ?? [])].sort((a, b) => b.width - a.width);
+  // GRIFFIN: preserve null when explicit badge metadata is absent (A4).
+  const explicit = Array.isArray(item.badges)
+    ? item.badges.some((b) => /explicit/i.test(JSON.stringify(b)))
+    : null;
   return {
     track: {
       videoId: item.video_id,
@@ -426,13 +462,20 @@ function panelCandidate(raw: Raw, wantVideo = false): Candidate | null {
       artists: (item.artists ?? []).map((a) => ({ name: a.name, id: a.channel_id ?? null })),
       album: item.album ? { name: item.album.name, id: item.album.id ?? null } : null,
       durationSec: item.duration?.seconds || null,
-      explicit: (item.badges ?? []).some((b) => /explicit/i.test(JSON.stringify(b))),
+      explicit,
       thumbnail: thumbs[0]?.url ?? null,
       index: null,
       plays: null,
     },
     isVideo: isMusicVideo(item),
   };
+}
+
+/** Reads the explicit flag of the specific cut matching [videoId] in a watch-queue row (null when absent). */
+function panelCutExplicit(raw: Raw, videoId: string): boolean | null {
+  const cut = panelCuts(raw).find((c) => c.video_id === videoId);
+  if (!cut || !Array.isArray(cut.badges)) return null;
+  return cut.badges.some((b) => /explicit/i.test(JSON.stringify(b)));
 }
 
 // ---- Player links ---------------------------------------------------------------
@@ -456,7 +499,10 @@ export async function fetchTrackLinks(videoId: string): Promise<Track | null> {
  * fallback for videos YouTube offers no pair for. Returns null when nothing
  * credible turns up, so the video plays as itself.
  */
-export async function fetchAudioVersion(videoId: string): Promise<Track | null> {
+export async function fetchAudioVersion(
+  videoId: string,
+  sourceExplicit: boolean | null = null,
+): Promise<Track | null> {
   const yt = await getMusicClient();
 
   // 1. The paired version (YouTube's own Song/Video switch).
@@ -464,7 +510,16 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
     const panel = await yt.music.getUpNext(videoId, true);
     const row = (panel.contents as unknown as Raw[]).find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
     const cut = row ? panelCandidate(row, false) : null;
-    if (cut && cut.track.videoId !== videoId && !cut.isVideo) return cut.track;
+    const resolvedSourceExplicit =
+      typeof sourceExplicit === 'boolean' ? sourceExplicit : (row ? panelCutExplicit(row, videoId) : null);
+    if (
+      cut &&
+      cut.track.videoId !== videoId &&
+      !cut.isVideo &&
+      !hasExplicitConflict(resolvedSourceExplicit, cut.track.explicit)
+    ) {
+      return cut.track;
+    }
   } catch {
     // Fall through to the search.
   }
@@ -492,6 +547,12 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
     };
     if (!seed.title) return null;
 
+    const resolvedExplicit =
+      typeof sourceExplicit === 'boolean'
+        ? sourceExplicit
+        : typeof seed.explicit === 'boolean'
+          ? seed.explicit
+          : null;
     const target: MatchTarget = {
       title: seed.title,
       artist: seed.artists.map((a) => a.name).join(', '),
@@ -499,7 +560,7 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
       album: seed.album?.name ?? null,
       isVideo: true,
       // GRIFFIN: pass nullable isExplicit so trackMatcher enforces clean vs explicit separation (A4).
-      isExplicit: typeof seed.explicit === 'boolean' ? seed.explicit : null,
+      isExplicit: resolvedExplicit,
     };
     const queriesList = queries(target);
     for (const q of queriesList) {
@@ -515,7 +576,9 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
       if (match) {
         const idx = candObjs.indexOf(match);
         const found = idx >= 0 ? candidates[idx] : undefined;
-        if (found && found.videoId !== videoId) return found;
+        if (found && found.videoId !== videoId && !hasExplicitConflict(resolvedExplicit, found.explicit)) {
+          return found;
+        }
       }
     }
   } catch {

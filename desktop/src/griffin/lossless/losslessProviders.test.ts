@@ -212,6 +212,31 @@ describe('TidalProvider', () => {
       '<MPD mediaPresentationDuration="PT20S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period><Period><AdaptationSet><Representation id="2"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="0"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
     expect(isValidUnencryptedDashXml(multiPeriodUnknownEnd)).toBe(false);
 
+    // A5: multi-period manifest must be rejected even when both Periods declare explicit durations (P1-6)
+    const multiPeriodKnownDur =
+      '<MPD mediaPresentationDuration="PT20S"><Period duration="PT10S"><AdaptationSet><Representation id="1"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period><Period duration="PT10S"><AdaptationSet><Representation id="2"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(multiPeriodKnownDur)).toBe(false);
+
+    // A5: fractional r=-1 retains floating-point precision until final Math.ceil (P1-6)
+    // 10.4s at timescale=1, t=0, d=2 -> ceil(10.4/2) = 6 (valid)
+    const fractionalValid =
+      '<MPD mediaPresentationDuration="PT10.4S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(fractionalValid)).toBe(true);
+    // 20000.4s at timescale=1, t=0, d=2 -> ceil(20000.4/2) = 10001 > MAX_DASH_SEGMENTS (10000) -> rejected!
+    // (Premature Math.round(20000.4)=20000 would falsely yield 10000 and slip past the bound.)
+    const fractionalExceedsLimit =
+      '<MPD mediaPresentationDuration="PT20000.4S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(fractionalExceedsLimit)).toBe(false);
+
+    // P2-3: self-closing <SegmentTemplate timescale="1" /> before a paired <SegmentTemplate timescale="1000"> must NOT mix timescale
+    const mixedSelfClosingOversized =
+      '<MPD mediaPresentationDuration="PT20S"><Period><AdaptationSet><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s" /><Representation id="1"><SegmentTemplate timescale="1000" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="1" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(mixedSelfClosingOversized)).toBe(false);
+
+    const mixedSelfClosingBounded =
+      '<MPD mediaPresentationDuration="PT10S"><Period><AdaptationSet><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s" /><Representation id="1"><SegmentTemplate timescale="1000" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(mixedSelfClosingBounded)).toBe(true);
+
     // A5: second AdaptationSet / Representation oversized timeline must NOT bypass Main check
     const secondRepOversized =
       '<MPD mediaPresentationDuration="PT10S"><Period><AdaptationSet><Representation id="1" bandwidth="128000"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="2"/></SegmentTimeline></SegmentTemplate></Representation><Representation id="2" bandwidth="1411000"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="20000"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';

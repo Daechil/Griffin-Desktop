@@ -268,6 +268,8 @@ export interface GriffinClaudeApi {
     artist: string,
     targetLanguage?: string,
     model?: ClaudeModelId,
+    widenWhenMissing?: boolean,
+    album?: string | null,
   ): Promise<SongBackground | null>;
   explainSong(req: ClaudeExplainSongRequest): Promise<SongMeaningResult>;
   nativeName(req: ClaudeNativeNameRequest): Promise<NativeNameIpcResult>;

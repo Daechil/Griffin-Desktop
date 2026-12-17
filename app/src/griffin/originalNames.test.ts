@@ -619,5 +619,27 @@ describe('OriginalNames', () => {
       expect(p2).toEqual({ title: 'Through the Night', artist: 'IU' });
       expect(fetchYouTubeEnglish).toHaveBeenCalledTimes(2);
     });
+
+    it('never caches a YouTube Music search timeout/abort for 24h as no match (P2-4 / B6)', async () => {
+      let attempt = 0;
+      const searchYouTubeMusic = vi.fn(async () => {
+        attempt++;
+        if (attempt === 1) {
+          throw new DOMException('The operation timed out', 'TimeoutError');
+        }
+        return [{ videoId: 'TimeoutVid1', title: 'Through the Night', artist: 'IU', durationSec: 253 }];
+      });
+      configureOriginalNames({ transport: { searchYouTubeMusic } });
+
+      // First call times out -> returns null, MUST NOT poison 24h negative cache
+      const first = await fromYouTubeMusic('밤편지', '아이유', 253_000, undefined, 'TimeoutVid1');
+      expect(first).toBeNull();
+      expect(searchYouTubeMusic).toHaveBeenCalledTimes(1);
+
+      // Second call immediately retries instead of hitting a cached negative miss
+      const second = await fromYouTubeMusic('밤편지', '아이유', 253_000, undefined, 'TimeoutVid1');
+      expect(second).toEqual({ title: 'Through the Night', artist: 'IU' });
+      expect(searchYouTubeMusic).toHaveBeenCalledTimes(2);
+    });
   });
 });

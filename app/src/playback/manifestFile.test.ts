@@ -281,5 +281,56 @@ describe('parseDashSegments (P1-11 negative r & bounds)', () => {
         </Period>
       </MPD>`;
     expect(() => parseDashSegments(multiPeriodUnknown, null)).toThrow(/multi-period/i);
+
+    // P1-6 / A5: Multi-period MPD MUST be rejected even when both Periods have explicit known durations
+    const multiPeriodKnownDurations = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT20S">
+        <Period duration="PT10S">
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="1" initialization="https://cdn.example/init1.mp4" media="https://cdn.example/p1_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="2" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+        <Period duration="PT10S">
+          <AdaptationSet>
+            <Representation id="2" bandwidth="512000">
+              <SegmentTemplate timescale="1" initialization="https://cdn.example/init2.mp4" media="https://cdn.example/p2_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="2" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    expect(() => parseDashSegments(multiPeriodKnownDurations, null)).toThrow(/multi-period/i);
+
+    // P1-6 / A5: Single-period fractional r=-1 retains floating-point precision until final Math.ceil
+    // 10.4s at timescale=1, t=0, d=2 -> ceil(10.4 / 2) = 6 segments (NOT 5!)
+    const fractionalDurationMpd = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT10.4S">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="1" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="2" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const fractionalPlan = parseDashSegments(fractionalDurationMpd, null);
+    expect('media' in fractionalPlan).toBe(true);
+    if ('media' in fractionalPlan) {
+      expect(fractionalPlan.media).toHaveLength(6);
+      expect(fractionalPlan.media[5]).toBe('https://cdn.example/seg_6.m4s');
+    }
   });
 });

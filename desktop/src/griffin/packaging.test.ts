@@ -58,6 +58,34 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(nsh).not.toContain('%LOCALAPPDATA%\\BitChord');
     expect(nsh).toContain('%LOCALAPPDATA%\\Griffin');
 
+    // A1 + B10: customCheckAppRunning for v3 exact-path & PID check (outside BUILD_UNINSTALLER so uninstaller uses it too)
+    const customCheckIdx = nsh.indexOf('!macro customCheckAppRunning');
+    const uninstGuardIdx = nsh.indexOf('!ifndef BUILD_UNINSTALLER');
+    expect(customCheckIdx).toBeGreaterThan(-1);
+    expect(uninstGuardIdx).toBeGreaterThan(customCheckIdx);
+    expect(nsh).toContain('GRIFFIN_TARGET_EXE');
+    expect(nsh).toContain('$INSTDIR\\${APP_EXECUTABLE_FILENAME}');
+    expect(nsh).toContain('[string]::Equals([IO.Path]::GetFullPath(');
+
+    // Verify customCheckAppRunning stack balance & SetEnvironmentVariableW return check
+    const checkMacroEnd = nsh.indexOf('!macroend', customCheckIdx);
+    const checkMacroBody = nsh.slice(customCheckIdx, checkMacroEnd);
+    expect(checkMacroBody).toContain('SetEnvironmentVariableW(w "GRIFFIN_TARGET_EXE", w r0) i .r2');
+    expect(checkMacroBody).toContain('$2 == 0');
+    expect(checkMacroBody).toContain('checkAppRunningAbort_${_GRIFFIN_CHECK_ID}:');
+    expect(checkMacroBody).toContain('checkAppRunningDone_${_GRIFFIN_CHECK_ID}:');
+    const checkPushes = checkMacroBody.match(/^\s*Push\s+\$/gm)?.length ?? 0;
+    const checkAbortLabel = 'checkAppRunningAbort_${_GRIFFIN_CHECK_ID}:';
+    const checkDoneLabel = 'checkAppRunningDone_${_GRIFFIN_CHECK_ID}:';
+    const checkAbortPops =
+      checkMacroBody
+        .slice(checkMacroBody.indexOf(checkAbortLabel), checkMacroBody.indexOf(checkDoneLabel))
+        .match(/^\s*Pop\s+\$/gm)?.length ?? 0;
+    const checkDonePops =
+      checkMacroBody.slice(checkMacroBody.indexOf(checkDoneLabel)).match(/^\s*Pop\s+\$/gm)?.length ?? 0;
+    expect(checkAbortPops).toBe(checkPushes);
+    expect(checkDonePops).toBe(checkPushes);
+
     // A1 + B10: scoped PowerShell Win32_Process probe/close (no cmd /C pipe, no broad taskkill /F /T /IM)
     const closeIdx = nsh.indexOf('!insertmacro closeRunningLegacyGriffin');
     const msiexecIdx = nsh.indexOf('msiexec.exe');
@@ -74,6 +102,10 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(nsh).toContain('MsiGetProductInfoW');
     expect(nsh).toContain('InstallLocation');
     expect(nsh).toContain('INSTALLDIR');
+    // A1: distinguish ERROR_UNKNOWN_PROPERTY (1608) from real MSI errors & verify default exe exists before fallback
+    expect(nsh).toContain('$1 == 1608');
+    expect(nsh).toContain('${FileExists} "$LOCALAPPDATA\\Griffin\\${OLD_DESKTOP_EXE}"');
+    expect(nsh).toContain('SetEnvironmentVariableW(w "GRIFFIN_LEGACY_DIR", w r5) i .r3');
     expect(nsh).toContain('GRIFFIN_LEGACY_DIR');
     expect(nsh).toContain('Win32_Process');
     expect(nsh).toContain('CloseMainWindow');
@@ -83,11 +115,30 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(nsh).toContain('$3 == 0');
     expect(nsh).toContain('$3 != 10');
 
-    // B10: distinguish ERROR_NO_MORE_ITEMS (259) from real enumeration errors, advance index r2, collect list before uninstall
+    // B10 + P2-6: NSIS_MAX_STRLEN batching/truncation guard, ERROR_NO_MORE_ITEMS (259), balanced stack on abort & done
+    expect(nsh).toContain('${NSIS_MAX_STRLEN}');
+    expect(nsh).toContain('StrLen $3 $4');
+    expect(nsh).toContain('StrLen $5 $0');
+    expect(nsh).toContain('$3 > $6');
     expect(nsh).toContain('MsiEnumRelatedProductsW(w "${OLD_DESKTOP_UPGRADE_CODE}", i 0, i r2, w .r0) i .r1');
     expect(nsh).toContain('$1 == 259');
     expect(nsh).toContain('removeLegacyAbort_${_GRIFFIN_REMOVE_ID}:');
     expect(nsh).toContain('removeLegacyDone_${_GRIFFIN_REMOVE_ID}:');
+    const removeMacroStart = nsh.indexOf('!macro removeOldDesktopApp');
+    const removeMacroEnd = nsh.indexOf('!macroend', removeMacroStart);
+    const removeMacroBody = nsh.slice(removeMacroStart, removeMacroEnd);
+    const removePushes = removeMacroBody.match(/^\s*Push\s+\$/gm)?.length ?? 0;
+    const removeAbortLabel = 'removeLegacyAbort_${_GRIFFIN_REMOVE_ID}:';
+    const removeDoneLabel = 'removeLegacyDone_${_GRIFFIN_REMOVE_ID}:';
+    const removeAbortPops =
+      removeMacroBody
+        .slice(removeMacroBody.indexOf(removeAbortLabel), removeMacroBody.indexOf(removeDoneLabel))
+        .match(/^\s*Pop\s+\$/gm)?.length ?? 0;
+    const removeDonePops =
+      removeMacroBody.slice(removeMacroBody.indexOf(removeDoneLabel)).match(/^\s*Pop\s+\$/gm)?.length ?? 0;
+    expect(removePushes).toBeGreaterThanOrEqual(7);
+    expect(removeAbortPops).toBe(removePushes);
+    expect(removeDonePops).toBe(removePushes);
     // closeRunningLegacyGriffin must never call Abort directly (always pops its own stack and returns status in $1)
     const closeMacroStart = nsh.indexOf('!macro closeRunningLegacyGriffin');
     const closeMacroEnd = nsh.indexOf('!macroend', closeMacroStart);
@@ -152,7 +203,49 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     // 4) Missing/empty GRIFFIN_LEGACY_DIR -> exit 2 (probe failed, NOT silently treated as 0)
     expect(runProbe('Griffin.exe', undefined)).toBe(2);
     expect(runProbe('Griffin.exe', '')).toBe(2);
-  });
+
+    // 5) Adjacent folder prefix (e.g. v1.0 vs v1) must NEVER match legacy directory boundary
+    const psParent = resolve(psDir, '..');
+    const truncatedPrefix = psDir.slice(0, -1); // e.g. ...\v1. instead of ...\v1.0
+    expect(truncatedPrefix.startsWith(psParent)).toBe(true);
+    expect(runProbe('powershell.exe', truncatedPrefix)).toBe(0);
+  }, 20_000);
+
+  it('empirically verifies customCheckAppRunning v3 exact-path PowerShell probe exit codes (0 / 10 / 2) on Windows (P1-1 / A1)', () => {
+    if (process.platform !== 'win32') return;
+    const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
+    const psDir = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
+    const psExe = join(psDir, 'powershell.exe');
+
+    const v3ProbeMatch = /!define _GRIFFIN_V3_PS_PROBE "([^"]+)"/.exec(nsh);
+    expect(v3ProbeMatch).not.toBeNull();
+    const v3Script = v3ProbeMatch![1]!.replace(/\$\$/g, '$');
+    const runV3Probe = (targetExe: string | undefined): number => {
+      const env = { ...process.env };
+      if (targetExe === undefined) delete env.GRIFFIN_TARGET_EXE;
+      else env.GRIFFIN_TARGET_EXE = targetExe;
+      try {
+        execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', v3Script], {
+          env,
+          stdio: 'pipe',
+          timeout: 15_000,
+        });
+        return 0;
+      } catch (err) {
+        return (err as { status?: number }).status ?? -1;
+      }
+    };
+
+    // Exact live executable path matches -> exit 10
+    expect(runV3Probe(psExe)).toBe(10);
+    // Different directory with same exe filename -> exit 0 (never matches another install)
+    expect(runV3Probe('C:\\NonExistent\\Griffin-Other\\powershell.exe')).toBe(0);
+    // Adjacent folder prefix -> exit 0
+    expect(runV3Probe(`${psDir}-adjacent\\powershell.exe`)).toBe(0);
+    // Missing/empty env var -> exit 2 (fail closed)
+    expect(runV3Probe(undefined)).toBe(2);
+    expect(runV3Probe('')).toBe(2);
+  }, 20_000);
 
   it('extracts v3.0.0-beta.1 tag and non-empty release notes from CHANGELOG.md matching windows-release.yml parser', () => {
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'windows-release.yml'), 'utf8');

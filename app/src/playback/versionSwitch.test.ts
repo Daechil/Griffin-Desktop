@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import shaka from 'shaka-player/dist/shaka-player.compiled';
+import { explicitOf } from '@/data/music/mappers';
+import { isMusicOnlyCutCompatible } from '@/state/player';
 
 const apiMocks = vi.hoisted(() => ({
   fetchWatchNext: vi.fn(),
@@ -14,8 +18,15 @@ vi.mock('@/data/music/api', () => ({
   searchVideos: (...args: unknown[]) => apiMocks.searchVideos(...args),
 }));
 
-import { otherVersionOf, parseVersions, VersionTimeMap } from './versionSwitch';
-import { describePlaybackError } from './youtube/engine';
+import {
+  clearVersionCacheForTest,
+  hasExplicitConflict,
+  otherVersionOf,
+  parseVersions,
+  versionsOf,
+  VersionTimeMap,
+} from './versionSwitch';
+import { describeExclusiveFailure, describePlaybackError } from './youtube/engine';
 
 const row = (videoId: string, type: string, byline: string[]) => ({
   videoId,
@@ -154,5 +165,109 @@ describe('A4 explicit separation in otherVersionOf & A2 playback error redaction
     expect(describePlaybackError(genericErr)).toBe('TypeError');
     expect(describePlaybackError(new Error('raw secret message'))).toBe('Error');
     expect(describePlaybackError('raw string error')).toBe('unknown_error');
+  });
+
+  it('preserves null when explicit badges are absent and rejects conflicting official/cached/music-only pairs (P1-5 / A4)', async () => {
+    clearVersionCacheForTest();
+
+    // 1) mappers.explicitOf preserves null on absent badges, false on empty array, true on explicit badge
+    expect(explicitOf(undefined)).toBeNull();
+    expect(explicitOf(null)).toBeNull();
+    expect(explicitOf([])).toBe(false);
+    expect(explicitOf([{ icon_type: 'MUSIC_EXPLICIT_BADGE' }])).toBe(true);
+
+    // 2) parseVersions / rowTrack preserves null when badges field is omitted
+    const parsedNoBadges = parseVersions(response, 'video1')!;
+    expect(parsedNoBadges.self?.explicit).toBeNull();
+    expect(parsedNoBadges.official?.track.explicit).toBeNull();
+
+    // 3) Official pair with conflicting explicit flags (explicit video paired with clean song) is rejected
+    const explicitVideoRow = {
+      ...row('vid-official-exp', 'MUSIC_VIDEO_TYPE_OMV', ['Artist', ' • ', '1M views']),
+      badges: [{ musicInlineBadgeRenderer: { icon: { iconType: 'MUSIC_EXPLICIT_BADGE' } } }],
+    };
+    const cleanSongRow = {
+      ...row('song-official-clean', 'MUSIC_VIDEO_TYPE_ATV', ['Artist', ' • ', 'Album', ' • ', '2024']),
+      badges: [],
+    };
+    const conflictingPairResp = {
+      contents: [
+        {
+          playlistPanelVideoWrapperRenderer: {
+            primaryRenderer: { playlistPanelVideoRenderer: explicitVideoRow },
+            counterpart: [{ counterpartRenderer: { playlistPanelVideoRenderer: cleanSongRow } }],
+          },
+        },
+      ],
+    };
+    apiMocks.fetchWatchNext.mockResolvedValueOnce(conflictingPairResp);
+    apiMocks.searchSongs.mockResolvedValueOnce([]);
+
+    const sourceExplicitTrack = {
+      videoId: 'vid-official-exp',
+      title: 'Title vid-official-exp',
+      artists: [{ name: 'Artist', id: null }],
+      album: null,
+      durationSec: 250,
+      explicit: true,
+      thumbnail: null,
+      index: null,
+      plays: null,
+    };
+    const vInfo = await versionsOf(sourceExplicitTrack);
+    expect(vInfo.official).toBeNull();
+    expect(await otherVersionOf(sourceExplicitTrack)).toBeNull();
+
+    // 4) Cached pair remembered when source had explicit=null is rejected when later queried with conflicting explicit=true
+    clearVersionCacheForTest();
+    const unbadgedVideoRow = row('vid-cache-check', 'MUSIC_VIDEO_TYPE_OMV', ['Artist', ' • ', '1M views']);
+    const cachedCleanSongRow = {
+      ...row('song-cache-clean', 'MUSIC_VIDEO_TYPE_ATV', ['Artist', ' • ', 'Album']),
+      badges: [],
+    };
+    apiMocks.fetchWatchNext.mockResolvedValueOnce({
+      contents: [
+        {
+          playlistPanelVideoWrapperRenderer: {
+            primaryRenderer: { playlistPanelVideoRenderer: unbadgedVideoRow },
+            counterpart: [{ counterpartRenderer: { playlistPanelVideoRenderer: cachedCleanSongRow } }],
+          },
+        },
+      ],
+    });
+    apiMocks.searchSongs.mockResolvedValueOnce([]);
+
+    const unknownSource = { ...sourceExplicitTrack, videoId: 'vid-cache-check', explicit: null };
+    const cachedOk = await versionsOf(unknownSource);
+    expect(cachedOk.official?.track.videoId).toBe('song-cache-clean');
+
+    // Now the same videoId is queried with known explicit=true -> cached clean counterpart MUST be rejected
+    const explicitSource = { ...unknownSource, explicit: true };
+    expect((await versionsOf(explicitSource)).official).toBeNull();
+    expect(await otherVersionOf(explicitSource)).toBeNull();
+
+    // 5) player.isMusicOnlyCutCompatible & hasExplicitConflict enforce clean vs explicit separation
+    expect(hasExplicitConflict(true, false)).toBe(true);
+    expect(hasExplicitConflict(false, true)).toBe(true);
+    expect(hasExplicitConflict(true, null)).toBe(false);
+    expect(hasExplicitConflict(null, false)).toBe(false);
+    expect(isMusicOnlyCutCompatible({ videoId: 'v1', explicit: true }, { videoId: 's1', explicit: false })).toBe(false);
+    expect(isMusicOnlyCutCompatible({ videoId: 'v1', explicit: false }, { videoId: 's1', explicit: true })).toBe(false);
+    expect(isMusicOnlyCutCompatible({ videoId: 'v1', explicit: true }, { videoId: 's1', explicit: true })).toBe(true);
+    expect(isMusicOnlyCutCompatible({ videoId: 'v1', explicit: null }, { videoId: 's1', explicit: false })).toBe(true);
+  });
+
+  it('logs fixed safe error categories for BotGuard and WASAPI Exclusive transitions (P2-2 / A2)', () => {
+    expect(describeExclusiveFailure(null)).toBe('unavailable');
+    expect(describeExclusiveFailure({ error: 'AUDCLNT_E_DEVICE_IN_USE on USB DAC C:\\Users\\secret' })).toBe('device_busy');
+    expect(describeExclusiveFailure({ error: 'Device invalidated: Realtek(R) Audio' })).toBe('device_lost');
+    expect(describeExclusiveFailure({ fallbackReason: 'No external DAC found (Bluetooth skipped)' })).toBe('no_device');
+    expect(describeExclusiveFailure({ error: 'Unsupported format 384000Hz / 32-bit' })).toBe('format_unsupported');
+    expect(describeExclusiveFailure({ error: 'Raw secret driver path https://private.example/?token=xyz' })).toBe('start_failed');
+
+    const engineSrc = readFileSync(resolve(process.cwd(), 'src/playback/youtube/engine.ts'), 'utf8');
+    expect(engineSrc).not.toMatch(/BotGuard (?:warm-up|init) failed: \$\{String\(error\)\}/);
+    expect(engineSrc).not.toMatch(/trackLog\.[a-z]+\([^;\n]*exclusive\?\.error/);
+    expect(engineSrc).toContain('describeExclusiveFailure(exclusive)');
   });
 });

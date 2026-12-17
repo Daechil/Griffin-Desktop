@@ -71,18 +71,25 @@ export interface GetOptions {
   signal?: AbortSignal;
 }
 
-async function viaExtension(url: string, headers: Record<string, string> | undefined): Promise<string | null> {
+async function viaExtension(
+  url: string,
+  headers: Record<string, string> | undefined,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) return null;
   const bridge = getBridge();
   if (!bridge) return null;
   try {
     const response = await bridge.call(
       'lyrics.fetch',
       { url, ...(headers && { headers }) },
-      { timeoutMs: EXTENSION_TIMEOUT_MS },
+      { timeoutMs: EXTENSION_TIMEOUT_MS, ...(signal && { signal }) },
     );
+    if (signal?.aborted) return null;
     if (response.status < 200 || response.status >= 300) return null;
     return response.bodyEncoding === 'base64' ? new TextDecoder().decode(Uint8Array.from(atob(response.body), (c) => c.charCodeAt(0))) : response.body;
   } catch (error) {
+    if (signal?.aborted) return null;
     if (error instanceof BridgeCallError && error.code === 'permission') {
       const origin = new URL(url).origin;
       if (!ungrantedOrigins.has(origin)) {
@@ -96,7 +103,7 @@ async function viaExtension(url: string, headers: Record<string, string> | undef
 
 export async function lyricsGet(url: string, { route = 'direct', headers, patient, signal }: GetOptions = {}): Promise<string | null> {
   if (signal?.aborted) return null;
-  if (route === 'extension') return viaExtension(url, headers);
+  if (route === 'extension') return viaExtension(url, headers, signal);
   const timeout = AbortSignal.timeout(patient ? EXTENSION_TIMEOUT_MS : DIRECT_TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -109,7 +116,7 @@ export async function lyricsGet(url: string, { route = 'direct', headers, patien
   } catch (error) {
     if (signal?.aborted || combined.aborted) return null;
     // A CORS refusal looks like a network error from here; the extension isn't bound by it.
-    if (error instanceof TypeError) return viaExtension(url, headers);
+    if (error instanceof TypeError) return viaExtension(url, headers, combined);
     return null;
   }
 }

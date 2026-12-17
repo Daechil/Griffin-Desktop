@@ -505,13 +505,26 @@ function combineSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
   return signal ? AbortSignal.any([signal, timer]) : timer;
 }
 
+function abortOrTimeoutError(reason?: unknown): DOMException {
+  if (reason instanceof DOMException && (reason.name === 'AbortError' || reason.name === 'TimeoutError')) {
+    return reason;
+  }
+  if (reason instanceof Error && (reason.name === 'AbortError' || reason.name === 'TimeoutError')) {
+    return new DOMException(reason.message || 'Aborted', reason.name);
+  }
+  return new DOMException('Aborted', 'AbortError');
+}
+
 const defaultTransport: OriginalNamesTransport = {
   currentLanguage(): string {
     return typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en';
   },
 
   async fetchYouTubeEnglish(videoId: string, signal?: AbortSignal): Promise<OriginalName | null> {
+    if (signal?.aborted) throw abortOrTimeoutError(signal.reason);
     const yt = await getInnertube();
+    const combined = combineSignal(signal, 5_000);
+    if (combined.aborted) throw abortOrTimeoutError(combined.reason);
     const session = yt.session;
     const context = {
       ...session.context,
@@ -529,7 +542,7 @@ const defaultTransport: OriginalNamesTransport = {
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({ context, videoId, isAudioOnly: true }),
         credentials: 'omit',
-        signal: combineSignal(signal, 5_000),
+        signal: combined,
       },
     );
     if (!response.ok) throw new Error(`YouTube Music hl=en HTTP ${response.status}`);
@@ -537,11 +550,12 @@ const defaultTransport: OriginalNamesTransport = {
   },
 
   async searchYouTubeMusic(query: string, signal?: AbortSignal): Promise<YouTubeSearchCandidate[]> {
-    if (signal?.aborted) return [];
+    // GRIFFIN (B6): propagate abort & 8s timeout as distinct non-cacheable errors instead of empty arrays.
+    if (signal?.aborted) throw abortOrTimeoutError(signal.reason);
     const { searchSongs } = await import('@/data/music/api');
     const combined = combineSignal(signal, 8_000);
     const tracks = await searchSongs(query, combined);
-    if (combined.aborted) return [];
+    if (combined.aborted) throw abortOrTimeoutError(combined.reason);
     return tracks.map((t) => ({
       videoId: t.videoId,
       title: t.title,
@@ -551,9 +565,11 @@ const defaultTransport: OriginalNamesTransport = {
   },
 
   async searchAppleMusic(query: string, signal?: AbortSignal): Promise<AppleCandidate[]> {
-    if (signal?.aborted) return [];
+    if (signal?.aborted) throw abortOrTimeoutError(signal.reason);
     const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=US&entity=song&limit=5`;
-    const body = await lyricsGet(url, { signal: combineSignal(signal, 6_000) });
+    const combined = combineSignal(signal, 6_000);
+    const body = await lyricsGet(url, { signal: combined });
+    if (combined.aborted) throw abortOrTimeoutError(combined.reason);
     if (!body) throw new Error('Apple Music US lookup unavailable');
     const parsed = JSON.parse(body) as { results?: RawObj[] } | null;
     const results = Array.isArray(parsed?.results) ? parsed.results : [];

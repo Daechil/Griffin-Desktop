@@ -57,7 +57,7 @@ export function SongMeaningModal({
 
   const load = useCallback(
     async (fresh: boolean) => {
-      if (locked) return;
+      if (locked || !trackId) return;
       const seq = ++requestSeqRef.current;
       const isCurrent = () => mountedRef.current && seq === requestSeqRef.current;
 
@@ -134,9 +134,9 @@ export function SongMeaningModal({
   );
 
   useEffect(() => {
-    if (locked) return;
+    if (locked || !trackId) return;
     void load(false);
-  }, [load, locked]);
+  }, [load, locked, trackId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

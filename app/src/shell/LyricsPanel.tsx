@@ -498,14 +498,15 @@ export function LyricsView({
   const isDarkTheme = useIsDarkTheme();
   const isLightPanel = !full && !hasCanvas && !darkSurface && !isDarkTheme;
   const subLineSize = useGriffinTranslationSettings((s) => s.subLineSize);
-  const [meaningOpen, setMeaningOpen] = useState(false);
+  const [meaningTrackId, setMeaningTrackId] = useState<string | null>(null);
+  const meaningOpen = Boolean(videoId) && meaningTrackId !== null && meaningTrackId === videoId && !transitioning;
 
-  // GRIFFIN: close an open SongMeaningModal during track transitions so stale-track requests cannot fire (B1).
+  // GRIFFIN: close SongMeaningModal on track transitions or track ID switches (including immediate crossfade) (B1).
   useEffect(() => {
-    if (transitioning) {
-      setMeaningOpen(false);
+    if (transitioning || (meaningTrackId !== null && meaningTrackId !== videoId)) {
+      setMeaningTrackId(null);
     }
-  }, [transitioning]);
+  }, [transitioning, videoId, meaningTrackId]);
 
   // GRIFFIN: suppress new AI requests while switching tracks and memoize lines for SongMeaningModal.
   const griffin = useGriffinLyrics({
@@ -648,25 +649,26 @@ export function LyricsView({
           className="grid size-9 place-items-center rounded-pill text-secondary transition-[background-color,color,scale] hover:bg-quinary hover:text-primary active:scale-95 disabled:opacity-40"
           title={t('lyrics.songMeaning')}
           aria-label={t('lyrics.songMeaning')}
-          disabled={transitioning}
+          disabled={transitioning || !videoId}
           onClick={() => {
-            if (!transitioning) setMeaningOpen(true);
+            if (!transitioning && videoId) setMeaningTrackId(videoId);
           }}
         >
           <Sparkles size={16} />
         </button>
       </div>
 
-      {/* GRIFFIN: pass memoized modalLines and close/lock modal during track switching (B1). */}
-      {meaningOpen && !transitioning && (
+      {/* GRIFFIN: render SongMeaningModal only while bound to the active trackId and not transitioning (B1). */}
+      {meaningOpen && (
         <SongMeaningModal
+          key={videoId}
           trackId={videoId}
           title={title}
           artist={artist}
           album={album}
           lines={modalLines}
           locked={transitioning}
-          onClose={() => setMeaningOpen(false)}
+          onClose={() => setMeaningTrackId(null)}
         />
       )}
     </div>

@@ -10,8 +10,9 @@ import type { GriffinLineOverlay } from './types';
 // Mock @uimaxbai/am-lyrics side-effect import so happy-dom doesn't load Lit web component bundle
 vi.mock('@uimaxbai/am-lyrics/am-lyrics.js', () => ({}));
 
-const { mockTranslate, mockGetStatus, mockFurigana, mockExplainSong } = vi.hoisted(() => ({
+const { mockTranslate, mockReading, mockGetStatus, mockFurigana, mockExplainSong } = vi.hoisted(() => ({
   mockTranslate: vi.fn(),
+  mockReading: vi.fn(),
   mockGetStatus: vi.fn(),
   mockFurigana: vi.fn(),
   mockExplainSong: vi.fn(),
@@ -24,7 +25,7 @@ vi.mock('@/desktop', () => ({
       getStatus: (...args: unknown[]) => mockGetStatus(...args),
       setEnabled: vi.fn().mockResolvedValue(true),
       translate: (...args: unknown[]) => mockTranslate(...args),
-      reading: vi.fn().mockResolvedValue({ ok: false }),
+      reading: (...args: unknown[]) => mockReading(...args),
       furigana: (...args: unknown[]) => mockFurigana(...args),
       explainSong: (...args: unknown[]) => mockExplainSong(...args),
       getUsage: vi.fn().mockResolvedValue(null),
@@ -62,6 +63,7 @@ beforeEach(() => {
   useGriffinTranslationSettings.getState().reset();
   mockGetStatus.mockReset();
   mockTranslate.mockReset();
+  mockReading.mockReset().mockResolvedValue({ ok: false });
   mockFurigana.mockReset().mockResolvedValue({ ok: false });
   mockExplainSong.mockReset().mockResolvedValue({ kind: 'no_key' });
   host = document.createElement('div');
@@ -417,5 +419,170 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
       expect(host.querySelector('am-lyrics')).not.toBeNull();
       expect(host.querySelector('[data-griffin-lyrics-view]')).toBeNull();
     });
+  });
+
+  it('never replays a consumed one-shot fresh translation or Claude reading when navigating A -> B -> A (P1-2 / B8)', async () => {
+    useGriffinTranslationSettings.getState().setTranslationLanguage('ko');
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAutoTranslate(true);
+    mockGetStatus.mockResolvedValue({ hasKey: true, keyRejected: false, modelGone: false, persistError: null });
+    mockTranslate.mockImplementation(async (req: { slots: Array<{ text: string }> }) => ({
+      ok: true,
+      texts: req.slots.map((s) => `TR:${s.text}`),
+      sourceLanguage: 'ja',
+      fromCache: false,
+    }));
+    mockReading.mockImplementation(async (req: { slots: Array<{ text: string }> }) => ({
+      ok: true,
+      texts: req.slots.map((s) => `RD:${s.text}`),
+      sourceLanguage: 'ja',
+      fromCache: false,
+    }));
+
+    const linesA: LyricLine[] = [line(1000, '抜錨を見て')];
+    const linesB: LyricLine[] = [line(1000, '夜に駆ける')];
+
+    // 1) Render song A -> initial cached translation (fresh: false)
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={linesA}
+          title="Song A"
+          artist="Artist A"
+          full={false}
+          trackId="track-A"
+          paused={true}
+        />,
+      );
+    });
+    await vi.waitFor(() => expect(mockTranslate).toHaveBeenCalledTimes(1));
+    expect(mockTranslate.mock.calls[0]?.[0]).toMatchObject({ trackId: 'track-A', fresh: false });
+
+    // 2) User manually triggers one-shot fresh translation AND one-shot Claude reading on A
+    const translateBtn = host.querySelector('button[aria-label="번역"]') as HTMLButtonElement;
+    const readingBtn = host.querySelector('button[aria-label="발음"]') as HTMLButtonElement;
+    await act(async () => {
+      translateBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      readingBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(mockTranslate).toHaveBeenCalledTimes(2);
+      expect(mockReading).toHaveBeenCalledTimes(1);
+    });
+    expect(mockTranslate.mock.calls[1]?.[0]).toMatchObject({ trackId: 'track-A', fresh: true });
+    expect(mockReading.mock.calls[0]?.[0]).toMatchObject({ trackId: 'track-A', fresh: true });
+
+    // 3) Navigate to song B (same mounted <LyricsView>)
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={linesB}
+          title="Song B"
+          artist="Artist B"
+          full={false}
+          trackId="track-B"
+          paused={true}
+        />,
+      );
+    });
+    await vi.waitFor(() => expect(mockTranslate).toHaveBeenCalledTimes(3));
+    expect(mockTranslate.mock.calls[2]?.[0]).toMatchObject({ trackId: 'track-B', fresh: false });
+
+    // 4) Navigate BACK to song A -> must NOT replay fresh: true or forced Claude reading!
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={linesA}
+          title="Song A"
+          artist="Artist A"
+          full={false}
+          trackId="track-A"
+          paused={true}
+        />,
+      );
+    });
+    await vi.waitFor(() => expect(mockTranslate).toHaveBeenCalledTimes(4));
+    expect(mockTranslate.mock.calls[3]?.[0]).toMatchObject({ trackId: 'track-A', fresh: false });
+    await new Promise((r) => setTimeout(r, 20));
+    // Forced Claude reading from previous visit to A was discarded and never replayed
+    expect(mockReading).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes SongMeaningModal immediately on crossfade track switch without transitioning=true and never fetches song B (P1-3 / B1)', async () => {
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    mockExplainSong.mockResolvedValue({
+      kind: 'ready',
+      meaning: { summary: 'A 요약', meaning: 'A 해설', highlights: [], background: '', backgroundSources: [] },
+      background: null,
+    });
+
+    const linesA: LyricLine[] = [line(1000, 'Song A lyric')];
+    const linesB: LyricLine[] = [line(1000, 'Song B lyric')];
+
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={linesA}
+          title="Song A"
+          artist="Artist A"
+          full={false}
+          trackId="crossfade-A"
+          paused={false}
+          transitioning={false}
+        />,
+      );
+    });
+
+    // Open SongMeaningModal on Song A
+    const meaningBtn = host.querySelector('button[aria-label="곡 해설"]') as HTMLButtonElement;
+    await act(async () => {
+      meaningBtn.click();
+    });
+    await vi.waitFor(() => expect(mockExplainSong).toHaveBeenCalledTimes(1));
+    expect(mockExplainSong.mock.calls[0]?.[0]).toMatchObject({ trackId: 'crossfade-A' });
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Immediate crossfade to Song B (transitioning stays false, <LyricsView> stays mounted)
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={linesB}
+          title="Song B"
+          artist="Artist B"
+          full={false}
+          trackId="crossfade-B"
+          paused={false}
+          transitioning={false}
+        />,
+      );
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    // Modal must be unmounted and Song B must NEVER trigger explainSong
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(mockExplainSong).toHaveBeenCalledTimes(1);
+
+    // Navigating back to Song A must NOT unexpectedly re-open the modal either
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={linesA}
+          title="Song A"
+          artist="Artist A"
+          full={false}
+          trackId="crossfade-A"
+          paused={false}
+          transitioning={false}
+        />,
+      );
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(mockExplainSong).toHaveBeenCalledTimes(1);
   });
 });

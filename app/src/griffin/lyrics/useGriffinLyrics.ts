@@ -161,8 +161,11 @@ export function useGriffinLyrics({
     lyricsKey: '',
     nonce: 0,
   });
-  const consumedFreshRef = useRef<{ lyricsKey: string; nonce: number }>({ lyricsKey: '', nonce: 0 });
-  const consumedReadingFreshRef = useRef<{ lyricsKey: string; nonce: number }>({ lyricsKey: '', nonce: 0 });
+  // GRIFFIN (B8): monotonic one-shot nonces & high-water marks so consumed refreshes can never replay on A -> B -> A.
+  const freshSeqRef = useRef(0);
+  const readingFreshSeqRef = useRef(0);
+  const consumedFreshSeqRef = useRef(0);
+  const consumedReadingFreshSeqRef = useRef(0);
 
   const translationOn =
     translationToggle &&
@@ -209,11 +212,18 @@ export function useGriffinLyrics({
     texts: Array<string | null>;
   } | null>(null);
 
-  // Track/lyrics-content change metadata cleanup (toggle state is already synchronously scoped by lyricsKey).
+  // Track/lyrics-content change cleanup: discard stale per-key toggles, forced pronunciation, and pending one-shot requests (B8).
   const prevLyricsKeyRef = useRef<string>('');
   useEffect(() => {
     if (prevLyricsKeyRef.current === lyricsKey) return;
     prevLyricsKeyRef.current = lyricsKey;
+    setTranslationToggle(null);
+    setReadingToggle(null);
+    setFuriganaToggle(null);
+    setFreshRequest({ lyricsKey: '', nonce: 0 });
+    setReadingFreshRequest({ lyricsKey: '', nonce: 0 });
+    consumedFreshSeqRef.current = Math.max(consumedFreshSeqRef.current, freshSeqRef.current);
+    consumedReadingFreshSeqRef.current = Math.max(consumedReadingFreshSeqRef.current, readingFreshSeqRef.current);
     setTranslationMap(null);
     setReadingMap(null);
     setFuriganaMap(null);
@@ -224,8 +234,6 @@ export function useGriffinLyrics({
     setClaudeFellBack(false);
     setClaudeFailure(null);
     setSonnetStandIn(false);
-    consumedFreshRef.current = { lyricsKey, nonce: 0 };
-    consumedReadingFreshRef.current = { lyricsKey, nonce: 0 };
   }, [lyricsKey]);
 
   // Translation effect (Claude IPC -> automatic Google Translate fallback)
@@ -238,9 +246,7 @@ export function useGriffinLyrics({
     const controller = new AbortController();
     let cancelled = false;
     const activeLyricsKey = lyricsKey;
-    const isFresh =
-      freshNonce > 0 &&
-      (consumedFreshRef.current.lyricsKey !== activeLyricsKey || consumedFreshRef.current.nonce !== freshNonce);
+    const isFresh = freshNonce > 0 && freshNonce > consumedFreshSeqRef.current;
 
     setTranslating(true);
     setIsSameLanguage(false);
@@ -259,7 +265,7 @@ export function useGriffinLyrics({
           if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
           if (status.hasKey) {
             // GRIFFIN: consume one-shot fresh flag immediately before invoking IPC (B8).
-            if (isFresh) consumedFreshRef.current = { lyricsKey: activeLyricsKey, nonce: freshNonce };
+            if (isFresh) consumedFreshSeqRef.current = Math.max(consumedFreshSeqRef.current, freshNonce);
             const res = await claudeApi.translate({
               trackId,
               song: { trackId, title, artist, album },
@@ -302,7 +308,7 @@ export function useGriffinLyrics({
       }
 
       if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
-      if (isFresh) consumedFreshRef.current = { lyricsKey: activeLyricsKey, nonce: freshNonce };
+      if (isFresh) consumedFreshSeqRef.current = Math.max(consumedFreshSeqRef.current, freshNonce);
       // Automatic Google Translate fallback (or primary when Claude is disabled / has no key)
       const gRes = await googleTranslateLyrics(trackId, lines, targetLanguage, {
         fresh: isFresh,
@@ -363,10 +369,7 @@ export function useGriffinLyrics({
     const controller = new AbortController();
     let cancelled = false;
     const activeLyricsKey = lyricsKey;
-    const isFreshReading =
-      readingFreshNonce > 0 &&
-      (consumedReadingFreshRef.current.lyricsKey !== activeLyricsKey ||
-        consumedReadingFreshRef.current.nonce !== readingFreshNonce);
+    const isFreshReading = readingFreshNonce > 0 && readingFreshNonce > consumedReadingFreshSeqRef.current;
     setReadingLoading(true);
 
     void (async () => {
@@ -379,7 +382,9 @@ export function useGriffinLyrics({
           if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
           if (status.hasKey) {
             // GRIFFIN: consume one-shot fresh flag immediately before invoking IPC (B8).
-            if (isFreshReading) consumedReadingFreshRef.current = { lyricsKey: activeLyricsKey, nonce: readingFreshNonce };
+            if (isFreshReading) {
+              consumedReadingFreshSeqRef.current = Math.max(consumedReadingFreshSeqRef.current, readingFreshNonce);
+            }
             const res = await claudeApi.reading({
               trackId,
               song: { trackId, title, artist, album },
@@ -405,7 +410,9 @@ export function useGriffinLyrics({
       }
 
       if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
-      if (isFreshReading) consumedReadingFreshRef.current = { lyricsKey: activeLyricsKey, nonce: readingFreshNonce };
+      if (isFreshReading) {
+        consumedReadingFreshSeqRef.current = Math.max(consumedReadingFreshSeqRef.current, readingFreshNonce);
+      }
       const toHangul = settings.pronunciationMode !== 'romaji' && canonicalLanguage(targetLanguage) === 'ko';
       const gRes = await googleRomanizeLyrics(trackId, lines, targetLanguage, {
         toHangul,
@@ -557,11 +564,9 @@ export function useGriffinLyrics({
   }, [lyricsKey, autoBasisKey, autoTranslateDefault]);
 
   const retranslateFresh = useCallback(() => {
+    const nonce = ++freshSeqRef.current;
     setTranslationToggle({ lyricsKey, autoBasisKey, on: true });
-    setFreshRequest((prev) => ({
-      lyricsKey,
-      nonce: prev.lyricsKey === lyricsKey ? prev.nonce + 1 : 1,
-    }));
+    setFreshRequest({ lyricsKey, nonce });
   }, [lyricsKey, autoBasisKey]);
 
   const toggleReading = useCallback(() => {
@@ -572,11 +577,9 @@ export function useGriffinLyrics({
   }, [lyricsKey]);
 
   const requestClaudeReadingOnce = useCallback(() => {
+    const nonce = ++readingFreshSeqRef.current;
     setReadingToggle({ lyricsKey, on: true, forceClaude: true });
-    setReadingFreshRequest((prev) => ({
-      lyricsKey,
-      nonce: prev.lyricsKey === lyricsKey ? prev.nonce + 1 : 1,
-    }));
+    setReadingFreshRequest({ lyricsKey, nonce });
   }, [lyricsKey]);
 
   const toggleFurigana = useCallback(() => {

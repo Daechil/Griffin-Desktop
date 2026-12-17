@@ -109,6 +109,117 @@ function readXmlAttr(tag: string, name: string): string | null {
   return m ? (m[1] ?? m[2] ?? null) : null;
 }
 
+interface XmlElementNode {
+  name: string;
+  openTag: string;
+  innerXml: string;
+  selfClosing: boolean;
+}
+
+/**
+ * Lightweight, comment/quote-aware XML element scanner for DASH manifests (P2-3).
+ * Pairs each element strictly with its own attributes and inner XML so a self-closing
+ * `<SegmentTemplate ... />` can never span across to a subsequent `</SegmentTemplate>`.
+ */
+function scanXmlElements(xml: string): XmlElementNode[] | null {
+  const elements: XmlElementNode[] = [];
+  const stack: Array<{ name: string; lower: string; openTag: string; contentStart: number }> = [];
+  let i = 0;
+  const len = xml.length;
+
+  while (i < len) {
+    const lt = xml.indexOf('<', i);
+    if (lt === -1) break;
+    if (xml.startsWith('<!--', lt)) {
+      const end = xml.indexOf('-->', lt + 4);
+      if (end === -1) return null;
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const end = xml.indexOf(']]>', lt + 9);
+      if (end === -1) return null;
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', lt)) {
+      const end = xml.indexOf('?>', lt + 2);
+      if (end === -1) return null;
+      i = end + 2;
+      continue;
+    }
+    if (xml.startsWith('<!', lt)) {
+      const end = xml.indexOf('>', lt + 2);
+      if (end === -1) return null;
+      i = end + 1;
+      continue;
+    }
+
+    // Find closing `>` while skipping quoted attribute values.
+    let j = lt + 1;
+    let quote: string | null = null;
+    while (j < len) {
+      const ch = xml[j]!;
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      j++;
+    }
+    if (j >= len || quote !== null) return null;
+
+    const rawTag = xml.slice(lt, j + 1);
+    const inner = xml.slice(lt + 1, j).trim();
+    i = j + 1;
+    if (!inner) return null;
+
+    if (inner.startsWith('/')) {
+      const closeName = inner.slice(1).trim();
+      const lower = closeName.toLowerCase();
+      const top = stack.pop();
+      if (!top || top.lower !== lower) return null;
+      elements.push({
+        name: top.name,
+        openTag: top.openTag,
+        innerXml: xml.slice(top.contentStart, lt),
+        selfClosing: false,
+      });
+      continue;
+    }
+
+    const selfClosing = inner.endsWith('/');
+    const nameMatch = /^([A-Za-z_][\w:.-]*)/.exec(inner);
+    if (!nameMatch) return null;
+    const tagName = nameMatch[1]!;
+    if (selfClosing) {
+      elements.push({
+        name: tagName,
+        openTag: rawTag,
+        innerXml: '',
+        selfClosing: true,
+      });
+    } else {
+      stack.push({
+        name: tagName,
+        lower: tagName.toLowerCase(),
+        openTag: rawTag,
+        contentStart: i,
+      });
+    }
+  }
+
+  if (stack.length !== 0) return null;
+  return elements;
+}
+
+function xmlLocalName(name: string): string {
+  const colon = name.lastIndexOf(':');
+  return (colon >= 0 ? name.slice(colon + 1) : name).toLowerCase();
+}
+
 function validateSegmentTemplateBlock(
   openTag: string,
   innerXml: string,
@@ -122,57 +233,65 @@ function validateSegmentTemplateBlock(
   const presentationTimeOffset = ptoRaw === null ? 0 : Number(ptoRaw);
   if (!Number.isFinite(presentationTimeOffset) || presentationTimeOffset < 0) return false;
 
-  const periodTicks = periodDurSec !== null ? Math.round(periodDurSec * timescale) : null;
+  // GRIFFIN (A5): retain full floating-point precision until final Math.ceil division.
+  const periodTicks = periodDurSec !== null ? periodDurSec * timescale : null;
 
-  const timelineMatch = /<SegmentTimeline\b[^>]*>([\s\S]*?)<\/SegmentTimeline>/i.exec(innerXml);
-  if (timelineMatch) {
-    const sTags = timelineMatch[1]!.match(/<S\b[^>]*\/?>/gi) ?? [];
-    if (sTags.length === 0) return false;
+  const childElements = innerXml.trim() ? scanXmlElements(innerXml) : [];
+  if (childElements === null) return false;
+  const timelines = childElements.filter((el) => xmlLocalName(el.name) === 'segmenttimeline');
+  if (timelines.length > 0) {
+    for (const timeline of timelines) {
+      const timelineChildren = timeline.innerXml.trim() ? scanXmlElements(timeline.innerXml) : [];
+      if (timelineChildren === null) return false;
+      const sElements = timelineChildren.filter((el) => xmlLocalName(el.name) === 's');
+      if (sElements.length === 0) return false;
 
-    const entries: Array<{ t: number | null; d: number; r: number }> = [];
-    for (const tag of sTags) {
-      const tRaw = readXmlAttr(tag, 't');
-      const dRaw = readXmlAttr(tag, 'd');
-      const rRaw = readXmlAttr(tag, 'r');
-      const t = tRaw === null ? null : Number(tRaw);
-      const d = Number(dRaw);
-      const r = rRaw === null ? 0 : Number(rRaw);
-      if (t !== null && (!Number.isFinite(t) || t < 0)) return false;
-      if (!Number.isFinite(d) || d <= 0) return false;
-      if (!Number.isFinite(r) || !Number.isInteger(r)) return false;
-      entries.push({ t, d, r });
-    }
+      const entries: Array<{ t: number | null; d: number; r: number }> = [];
+      for (const sEl of sElements) {
+        const tRaw = readXmlAttr(sEl.openTag, 't');
+        const dRaw = readXmlAttr(sEl.openTag, 'd');
+        const rRaw = readXmlAttr(sEl.openTag, 'r');
+        const t = tRaw === null ? null : Number(tRaw);
+        const d = Number(dRaw);
+        const r = rRaw === null ? 0 : Number(rRaw);
+        if (t !== null && (!Number.isFinite(t) || t < 0)) return false;
+        if (!Number.isFinite(d) || d <= 0) return false;
+        if (!Number.isFinite(r) || !Number.isInteger(r)) return false;
+        entries.push({ t, d, r });
+      }
 
-    let time = 0;
-    let totalSegments = 0;
-    for (let i = 0; i < entries.length; i++) {
-      const cur = entries[i]!;
-      if (cur.t !== null) time = cur.t;
+      let time = 0;
+      let totalSegments = 0;
+      for (let idx = 0; idx < entries.length; idx++) {
+        const cur = entries[idx]!;
+        if (cur.t !== null) time = cur.t;
 
-      let count: number;
-      if (cur.r >= 0) {
-        count = cur.r + 1;
-      } else {
-        const next = entries[i + 1];
-        if (next) {
-          if (next.t === null || next.t <= time) return false;
-          count = Math.ceil((next.t - time) / cur.d);
+        let count: number;
+        if (cur.r >= 0) {
+          count = cur.r + 1;
         } else {
-          if (periodTicks === null || periodTicks <= 0) return false;
-          // GRIFFIN: DASH-IF timing model period end = presentationTimeOffset + periodDuration * timescale (A5).
-          const endTick = presentationTimeOffset + periodTicks;
-          if (endTick <= time) return false;
-          count = Math.ceil((endTick - time) / cur.d);
+          const next = entries[idx + 1];
+          if (next) {
+            if (next.t === null || next.t <= time) return false;
+            count = Math.ceil((next.t - time) / cur.d);
+          } else {
+            if (periodTicks === null || periodTicks <= 0) return false;
+            // GRIFFIN: DASH-IF timing model period end = presentationTimeOffset + periodDuration * timescale (A5).
+            const endTick = presentationTimeOffset + periodTicks;
+            if (endTick <= time) return false;
+            count = Math.ceil((endTick - time) / cur.d);
+          }
         }
-      }
 
-      if (!Number.isSafeInteger(count) || count <= 0 || totalSegments + count > MAX_DASH_SEGMENTS) {
-        return false;
+        if (!Number.isSafeInteger(count) || count <= 0 || totalSegments + count > MAX_DASH_SEGMENTS) {
+          return false;
+        }
+        totalSegments += count;
+        time += count * cur.d;
       }
-      totalSegments += count;
-      time += count * cur.d;
+      if (totalSegments <= 0) return false;
     }
-    return totalSegments > 0;
+    return true;
   }
 
   const durationRaw = readXmlAttr(openTag, 'duration');
@@ -187,73 +306,53 @@ function validateSegmentTemplateBlock(
 }
 
 function hasValidDashSegmentBounds(xml: string): boolean {
-  const mpdTag = /<MPD\b[^>]*>/i.exec(xml)?.[0] ?? '';
-  const mpdDurSec = parseIsoDurationSec(readXmlAttr(mpdTag, 'mediaPresentationDuration'));
+  const elements = scanXmlElements(xml);
+  if (!elements) return false;
 
-  const periodMatches = [...xml.matchAll(/<Period\b([^>]*)>([\s\S]*?)<\/Period>/gi)];
-  const periods =
-    periodMatches.length > 0
-      ? periodMatches.map((m) => ({
-          openTag: `<Period${m[1] ?? ''}>`,
-          body: m[2] ?? '',
-        }))
-      : [{ openTag: /<Period\b[^>]*>/i.exec(xml)?.[0] ?? '', body: xml }];
+  const mpds = elements.filter((el) => xmlLocalName(el.name) === 'mpd');
+  if (mpds.length !== 1) return false;
+  if (elements.some((el) => xmlLocalName(el.name) === 'contentprotection')) return false;
 
-  for (let pIdx = 0; pIdx < periods.length; pIdx++) {
-    const period = periods[pIdx]!;
-    let periodDurSec = parseIsoDurationSec(readXmlAttr(period.openTag, 'duration'));
-    if (periodDurSec === null) {
-      const curStart = parseIsoDurationSecAllowZero(readXmlAttr(period.openTag, 'start'));
-      if (periods.length <= 1) {
-        if (mpdDurSec !== null) {
-          const effective = curStart !== null ? mpdDurSec - curStart : mpdDurSec;
-          periodDurSec = effective > 0 ? effective : null;
-        }
-      } else {
-        const nextPeriod = periods[pIdx + 1];
-        if (nextPeriod) {
-          const nextStart = parseIsoDurationSecAllowZero(readXmlAttr(nextPeriod.openTag, 'start'));
-          if (curStart !== null && nextStart !== null && nextStart > curStart) {
-            periodDurSec = nextStart - curStart;
-          }
-        } else if (curStart !== null && mpdDurSec !== null && mpdDurSec > curStart) {
-          periodDurSec = mpdDurSec - curStart;
-        }
-      }
-    }
-    // GRIFFIN: reject multi-period manifests when period end is unknown (A5).
-    if (periods.length > 1 && periodDurSec === null) return false;
+  const mpdDurSec = parseIsoDurationSec(readXmlAttr(mpds[0]!.openTag, 'mediaPresentationDuration'));
 
-    // Validate ALL SegmentTemplate blocks across all AdaptationSets/Representations in this Period (A5).
-    const pairedTemplates = [...period.body.matchAll(/<SegmentTemplate\b([^>]*)>([\s\S]*?)<\/SegmentTemplate>/gi)];
-    for (const m of pairedTemplates) {
-      if (!validateSegmentTemplateBlock(`<SegmentTemplate${m[1] ?? ''}>`, m[2] ?? '', periodDurSec)) {
-        return false;
-      }
-    }
-    const selfClosingTemplates = [...period.body.matchAll(/<SegmentTemplate\b([^>]*)\/>/gi)];
-    for (const m of selfClosingTemplates) {
-      if (!validateSegmentTemplateBlock(`<SegmentTemplate${m[1] ?? ''}/>`, '', periodDurSec)) {
-        return false;
-      }
-    }
+  // GRIFFIN (A5): reject multi-Period DASH manifests (2+ <Period> elements) until full concatenation exists.
+  const periods = elements.filter((el) => xmlLocalName(el.name) === 'period');
+  if (periods.length > 1) return false;
 
-    // Validate ALL SegmentList blocks across all AdaptationSets/Representations (A5).
-    const segmentLists = [...period.body.matchAll(/<SegmentList\b[^>]*>([\s\S]*?)<\/SegmentList>/gi)];
-    for (const m of segmentLists) {
-      const segUrls = (m[1] ?? '').match(/<SegmentURL\b[^>]*\/?>/gi) ?? [];
-      if (segUrls.length === 0 || segUrls.length > MAX_DASH_SEGMENTS) return false;
+  const activePeriod = periods[0] ?? { name: 'Period', openTag: '', innerXml: mpds[0]!.innerXml, selfClosing: false };
+  let periodDurSec = parseIsoDurationSec(readXmlAttr(activePeriod.openTag, 'duration'));
+  if (periodDurSec === null) {
+    const curStart = parseIsoDurationSecAllowZero(readXmlAttr(activePeriod.openTag, 'start'));
+    if (mpdDurSec !== null) {
+      const effective = curStart !== null ? mpdDurSec - curStart : mpdDurSec;
+      periodDurSec = effective > 0 ? effective : null;
     }
+  }
+
+  // Validate each <SegmentTemplate> strictly with its own attributes and own child <SegmentTimeline> (P2-3).
+  const templates = elements.filter((el) => xmlLocalName(el.name) === 'segmenttemplate');
+  for (const tmpl of templates) {
+    if (!validateSegmentTemplateBlock(tmpl.openTag, tmpl.selfClosing ? '' : tmpl.innerXml, periodDurSec)) {
+      return false;
+    }
+  }
+
+  // Validate ALL <SegmentList> elements in this Period (A5).
+  const segmentLists = elements.filter((el) => xmlLocalName(el.name) === 'segmentlist');
+  for (const segList of segmentLists) {
+    const listChildren = segList.innerXml.trim() ? scanXmlElements(segList.innerXml) : [];
+    if (listChildren === null) return false;
+    const segUrls = listChildren.filter((el) => xmlLocalName(el.name) === 'segmenturl');
+    if (segUrls.length === 0 || segUrls.length > MAX_DASH_SEGMENTS) return false;
   }
 
   return true;
 }
 
-/** Validates decoded DASH XML from Tidal: must be an `<MPD>` document with no `<ContentProtection>` and bounded timelines. */
+/** Validates decoded DASH XML from Tidal: must be a single-Period `<MPD>` with no `<ContentProtection>` and bounded timelines. */
 export function isValidUnencryptedDashXml(xml: string): boolean {
   const trimmed = xml.trim();
-  if (!/<MPD[\s>]/i.test(trimmed)) return false;
-  if (/<ContentProtection\b/i.test(trimmed)) return false;
+  if (!trimmed) return false;
   return hasValidDashSegmentBounds(trimmed);
 }
 
