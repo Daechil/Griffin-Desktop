@@ -1,0 +1,564 @@
+// @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LosslessNotice, LosslessSnapshot } from './lossless/types';
+import type { ClaudeCacheStats, ClaudeStatus, ClaudeUsageSnapshot, SongMeaningResult } from './lyrics/types';
+
+// Install mocked `window.bitchordDesktop` BEFORE importing `@/desktop`, `@/config`, or any component,
+// so the real `@/desktop` and `@/config` modules bind to it with zero live network calls.
+const mocks = vi.hoisted(() => {
+  const settingsGet = vi.fn().mockResolvedValue({ closeToTray: true, language: 'ko' });
+  const settingsSet = vi.fn().mockImplementation(async (patch: Record<string, unknown>) => ({
+    closeToTray: true,
+    language: 'ko',
+    ...patch,
+  }));
+
+  let losslessChangeCb: ((snapshot: LosslessSnapshot) => void) | null = null;
+  let losslessNoticeCb: ((notice: LosslessNotice) => void) | null = null;
+
+  const griffinLossless = {
+    snapshot: vi.fn<() => Promise<LosslessSnapshot | null>>().mockResolvedValue(null),
+    setEnabled: vi.fn().mockResolvedValue(null),
+    setAutoVerify: vi.fn().mockResolvedValue(null),
+    setAuthMode: vi.fn().mockResolvedValue(null),
+    verify: vi.fn().mockResolvedValue(null),
+    verifyAll: vi.fn().mockResolvedValue(null),
+    retryVerify: vi.fn().mockResolvedValue(null),
+    cancelVerify: vi.fn().mockResolvedValue(null),
+    reopenBrowser: vi.fn().mockResolvedValue(true),
+    copyRelayUrl: vi.fn().mockResolvedValue(true),
+    renewNow: vi.fn().mockResolvedValue(Date.now() + 3_600_000),
+    notifyWindowFocus: vi.fn().mockResolvedValue(undefined),
+    search: vi.fn().mockResolvedValue([]),
+    stream: vi.fn().mockResolvedValue(null),
+    onChange: vi.fn((cb: (snapshot: LosslessSnapshot) => void) => {
+      losslessChangeCb = cb;
+      return () => {
+        if (losslessChangeCb === cb) losslessChangeCb = null;
+      };
+    }),
+    onNotice: vi.fn((cb: (notice: LosslessNotice) => void) => {
+      losslessNoticeCb = cb;
+      return () => {
+        if (losslessNoticeCb === cb) losslessNoticeCb = null;
+      };
+    }),
+  };
+
+  const griffinClaude = {
+    getStatus: vi.fn<() => Promise<ClaudeStatus>>(),
+    setApiKey: vi.fn<(key: string) => Promise<{ ok: boolean; status: ClaudeStatus }>>(),
+    clearApiKey: vi.fn<() => Promise<ClaudeStatus>>(),
+    clearKeyRejection: vi.fn<() => Promise<ClaudeStatus>>(),
+    getUsage: vi.fn<() => Promise<ClaudeUsageSnapshot>>(),
+    setMonthlyLimit: vi.fn<(limitUsd: number) => Promise<ClaudeUsageSnapshot>>(),
+    resetUsage: vi.fn<() => Promise<ClaudeUsageSnapshot>>(),
+    getDiagnostics: vi.fn().mockResolvedValue([]),
+    clearDiagnostics: vi.fn().mockResolvedValue(undefined),
+    getCacheStats: vi.fn<() => Promise<ClaudeCacheStats>>(),
+    clearCache: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
+    translate: vi.fn().mockResolvedValue({ ok: false }),
+    reading: vi.fn().mockResolvedValue({ ok: false }),
+    furigana: vi.fn().mockResolvedValue({ ok: false }),
+    ensureBackground: vi.fn().mockResolvedValue(null),
+    getStoredBackground: vi.fn().mockResolvedValue(null),
+    explainSong: vi.fn<() => Promise<SongMeaningResult>>(),
+    nativeName: vi.fn().mockResolvedValue({ kind: 'not_foreign' }),
+  };
+
+  const mockDesktop = {
+    platform: 'win32',
+    settings: { get: settingsGet, set: settingsSet },
+    griffinLossless,
+    griffinClaude,
+  };
+
+  (window as unknown as { bitchordDesktop?: typeof mockDesktop }).bitchordDesktop = mockDesktop;
+
+  return {
+    settingsGet,
+    settingsSet,
+    griffinLossless,
+    griffinClaude,
+    emitLosslessChange: (snapshot: LosslessSnapshot) => losslessChangeCb?.(snapshot),
+    emitLosslessNotice: (notice: LosslessNotice) => losslessNoticeCb?.(notice),
+  };
+});
+
+vi.mock('@/extension/useExtension', () => ({
+  useExtension: () => ({ state: 'missing' as const }),
+}));
+
+import { setLocale } from '@/i18n';
+import AppearanceSettingsPage from '@/pages/AppearanceSettingsPage';
+import { BuiltInLosslessSection } from './lossless/BuiltInLosslessSection';
+import { resetLosslessStoreForTest, useGriffinLossless } from './lossless/losslessStore';
+import { LosslessVerifyHost } from './lossless/LosslessVerifyHost';
+import { ClaudeSettingsSection } from './lyrics/ClaudeSettingsSection';
+import { SongMeaningModal } from './lyrics/SongMeaningModal';
+import { resolveTargetLanguage, useGriffinTranslationSettings } from './lyrics/translationSettings';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function findButton(container: ParentNode, exactText: string): HTMLButtonElement {
+  const btn = Array.from(container.querySelectorAll('button')).find(
+    (el) => el.textContent?.trim() === exactText,
+  );
+  if (!btn) {
+    throw new Error(`Button with text "${exactText}" not found`);
+  }
+  return btn;
+}
+
+function makeLosslessSnapshot(overrides: Partial<LosslessSnapshot> = {}): LosslessSnapshot {
+  const expiresAtMs = Date.now() + 2 * 60 * 60 * 1000;
+  return {
+    autoVerify: true,
+    authMode: 'external',
+    lastPersistError: 'OS secure storage unavailable; previous session preserved',
+    providers: {
+      tidal: {
+        id: 'tidal',
+        label: 'Tidal',
+        enabled: true,
+        priority: 0,
+        verified: true,
+        expired: false,
+        expiresAtMs,
+        suppressed: false,
+      },
+      qobuz: {
+        id: 'qobuz',
+        label: 'Qobuz',
+        enabled: true,
+        priority: 1,
+        verified: false,
+        expired: false,
+        expiresAtMs: null,
+        suppressed: false,
+      },
+    },
+    pending: null,
+    ...overrides,
+  };
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  localStorage.clear();
+  setLocale('ko');
+  useGriffinTranslationSettings.getState().reset();
+  resetLosslessStoreForTest(null);
+
+  mocks.settingsGet.mockClear();
+  mocks.settingsSet.mockClear();
+  for (const fn of Object.values(mocks.griffinLossless)) {
+    if ('mockClear' in fn) fn.mockClear();
+  }
+  for (const fn of Object.values(mocks.griffinClaude)) {
+    if ('mockClear' in fn) fn.mockClear();
+  }
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  document.body.innerHTML = '';
+  setLocale('ko');
+  localStorage.clear();
+});
+
+describe('Griffin v3 cross-feature Korean/English UI integration', () => {
+  it('switches AppearanceSettingsPage between Korean 해요체 and English and syncs Phase 4 target language', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    act(() => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <AppearanceSettingsPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Starts in Korean 해요체
+    expect(host.textContent).toContain('화면 및 모양');
+    expect(host.textContent).toContain('언어');
+    expect(host.textContent).toContain('화면, 트레이, 작업 표시줄에 바로 적용돼요.');
+    expect(host.textContent).toContain('다크');
+    expect(document.documentElement.lang).toBe('ko');
+    expect(resolveTargetLanguage('')).toBe('ko');
+
+    // Switch to English via the language radio pill
+    const koRadioGroup = host.querySelector('[role="radiogroup"][aria-label="언어"]')!;
+    const enRadio = findButton(koRadioGroup, 'English');
+    await act(async () => {
+      enRadio.click();
+    });
+
+    expect(host.textContent).toContain('Appearance');
+    expect(host.textContent).toContain('Language');
+    expect(host.textContent).toContain('Applies right away across screens, tray, and taskbar.');
+    expect(host.textContent).toContain('Dark');
+    expect(document.documentElement.lang).toBe('en');
+    expect(mocks.settingsSet).toHaveBeenCalledWith({ language: 'en' });
+    expect(resolveTargetLanguage('')).toBe('en');
+
+    // Switch back to Korean
+    const enRadioGroup = host.querySelector('[role="radiogroup"][aria-label="Language"]')!;
+    const koRadio = findButton(enRadioGroup, '한국어');
+    await act(async () => {
+      koRadio.click();
+    });
+
+    expect(host.textContent).toContain('화면 및 모양');
+    expect(host.textContent).toContain('화면, 트레이, 작업 표시줄에 바로 적용돼요.');
+    expect(document.documentElement.lang).toBe('ko');
+    expect(mocks.settingsSet).toHaveBeenCalledWith({ language: 'ko' });
+    expect(resolveTargetLanguage('')).toBe('ko');
+  });
+
+  it('renders BuiltInLosslessSection & LosslessVerifyHost in Korean and dispatches mocked griffinLossless IPCs', async () => {
+    const initialSnapshot = makeLosslessSnapshot();
+    mocks.griffinLossless.snapshot.mockResolvedValue(initialSnapshot);
+    mocks.griffinLossless.setEnabled.mockResolvedValue(initialSnapshot);
+    mocks.griffinLossless.setAutoVerify.mockResolvedValue({ ...initialSnapshot, autoVerify: false });
+    mocks.griffinLossless.verify.mockResolvedValue(initialSnapshot);
+    mocks.griffinLossless.verifyAll.mockResolvedValue(initialSnapshot);
+    mocks.griffinLossless.cancelVerify.mockResolvedValue({ ...initialSnapshot, pending: null });
+    mocks.griffinLossless.retryVerify.mockResolvedValue(initialSnapshot);
+
+    useGriffinLossless.setState({ loaded: true, snapshot: initialSnapshot });
+
+    await act(async () => {
+      root.render(
+        <>
+          <BuiltInLosslessSection />
+          <LosslessVerifyHost />
+        </>,
+      );
+    });
+
+    // Verified expiry timestamp, unverified provider status, localized persistError, and buttons
+    expect(host.textContent).toContain('내장 무손실 음원');
+    expect(host.textContent).toContain('Tidal');
+    expect(host.textContent).toContain('인증됨 · ');
+    expect(host.textContent).toContain('까지');
+    expect(host.textContent).toContain('Qobuz');
+    expect(host.textContent).toContain('인증 필요 · 다음에 앱을 열 때 다시 안내해요');
+    expect(host.textContent).toContain('보안 저장소 경고: OS 보안 저장소를 사용할 수 없어서 기존 세션을 유지했어요.');
+    expect(host.textContent).not.toContain('OS secure storage unavailable');
+
+    // Click Renew Now (Tidal), Verify (Qobuz), Verify Both, and toggle Tidal & Auto re-verify
+    await act(async () => {
+      findButton(host, '지금 갱신').click();
+    });
+    expect(mocks.griffinLossless.renewNow).toHaveBeenCalledWith('tidal');
+
+    await act(async () => {
+      findButton(host, '인증').click();
+    });
+    expect(mocks.griffinLossless.verify).toHaveBeenCalledWith('qobuz');
+
+    await act(async () => {
+      findButton(host, 'Tidal + Qobuz 한 번에 인증').click();
+    });
+    expect(mocks.griffinLossless.verifyAll).toHaveBeenCalledTimes(1);
+
+    const tidalSwitch = host.querySelector('input[aria-label="Tidal 사용"]') as HTMLInputElement;
+    await act(async () => {
+      tidalSwitch.click();
+    });
+    expect(mocks.griffinLossless.setEnabled).toHaveBeenCalledWith('tidal', false);
+
+    const autoVerifyLabel = Array.from(host.querySelectorAll('label')).find((el) =>
+      el.textContent?.includes('만료 시 자동 재인증'),
+    )!;
+    const autoVerifySwitch = autoVerifyLabel.querySelector('input[type="checkbox"], [role="switch"]') as HTMLElement;
+    await act(async () => {
+      autoVerifySwitch.click();
+    });
+    expect(mocks.griffinLossless.setAutoVerify).toHaveBeenCalledWith(false);
+
+    // Push pending verification snapshot into LosslessVerifyHost (WAITING_BROWSER)
+    await act(async () => {
+      useGriffinLossless.setState({
+        loaded: true,
+        snapshot: makeLosslessSnapshot({
+          pending: {
+            providerId: 'qobuz',
+            label: 'Qobuz',
+            stage: 'WAITING_BROWSER',
+            relayUrl: 'http://127.0.0.1:43210/relay',
+            error: null,
+            queueIndex: 1,
+            queueTotal: 2,
+            attemptId: 1,
+          },
+        }),
+      });
+    });
+
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('(1/2) Qobuz 인증');
+    expect(dialog.textContent).toContain(
+      '브라우저에서 Cloudflare 확인을 마쳐 주세요. 완료되면 Griffin이 자동으로 이어받아요.',
+    );
+
+    await act(async () => {
+      findButton(dialog, '링크 복사').click();
+    });
+    expect(mocks.griffinLossless.copyRelayUrl).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      findButton(dialog, '브라우저 다시 열기').click();
+    });
+    expect(mocks.griffinLossless.reopenBrowser).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      findButton(dialog, '취소').click();
+    });
+    expect(mocks.griffinLossless.cancelVerify).toHaveBeenCalledTimes(1);
+
+    // Error state in LosslessVerifyHost exposes localized Retry action
+    await act(async () => {
+      useGriffinLossless.setState({
+        loaded: true,
+        snapshot: makeLosslessSnapshot({
+          pending: {
+            providerId: 'qobuz',
+            label: 'Qobuz',
+            stage: 'WAITING_BROWSER',
+            relayUrl: null,
+            error: 'Verification timed out',
+            queueIndex: 1,
+            queueTotal: 1,
+            attemptId: 2,
+          },
+        }),
+      });
+    });
+
+    const retryDialog = document.body.querySelector('[role="dialog"]')!;
+    expect(retryDialog.textContent).toContain('Verification timed out');
+    await act(async () => {
+      findButton(retryDialog, '다시 시도').click();
+    });
+    expect(mocks.griffinLossless.retryVerify).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Claude API keys out of DOM in ClaudeSettingsSection and wires localized budget/key IPCs', async () => {
+    const STORED_SECRET_SENTINEL = 'sk-ant-api03-SECRET-NEVER-IN-DOM';
+
+    const initialStatus: ClaudeStatus = {
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: 'Failed to encrypt Claude API key',
+    };
+    const initialUsage: ClaudeUsageSnapshot = {
+      month: '2026-12',
+      inputByModel: { 'claude-haiku-5-5': 12000 },
+      outputByModel: { 'claude-haiku-5-5': 3400 },
+      previousMonthUsd: 1.25,
+      inputTokens: 12000,
+      outputTokens: 3400,
+      estimatedUsd: 1.5,
+      monthlyLimitUsd: 5,
+      overBudget: false,
+    };
+    const initialCache: ClaudeCacheStats = {
+      cacheFiles: 2,
+      cacheBytes: 2048,
+      keptFiles: 4,
+      keptBytes: 4096,
+      meaningFiles: 3,
+      meaningBytes: 1024,
+      backgroundFiles: 2,
+      backgroundBytes: 512,
+    };
+
+    mocks.griffinClaude.getStatus.mockResolvedValue(initialStatus);
+    mocks.griffinClaude.getUsage.mockResolvedValue(initialUsage);
+    mocks.griffinClaude.getCacheStats.mockResolvedValue(initialCache);
+    mocks.griffinClaude.setApiKey.mockResolvedValue({
+      ok: true,
+      status: { hasKey: true, keyRejected: false, modelGone: false, persistError: null },
+    });
+    mocks.griffinClaude.clearApiKey.mockResolvedValue({
+      hasKey: false,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
+    mocks.griffinClaude.setMonthlyLimit.mockImplementation(async (limitUsd: number) => ({
+      ...initialUsage,
+      monthlyLimitUsd: limitUsd,
+    }));
+    mocks.griffinClaude.resetUsage.mockResolvedValue({
+      ...initialUsage,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedUsd: 0,
+    });
+
+    await act(async () => {
+      root.render(<ClaudeSettingsSection />);
+    });
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('암호화되어 저장됨');
+      expect(host.textContent).toContain('2026-12: $1.50 / $5.00');
+    });
+
+    // Security invariant: raw stored API key is NEVER rendered in DOM or input value
+    const keyInput = host.querySelector('input[aria-label="Anthropic API 키"]') as HTMLInputElement;
+    expect(keyInput.type).toBe('password');
+    expect(keyInput.value).toBe('');
+    expect(host.innerHTML).not.toContain(STORED_SECRET_SENTINEL);
+    expect(document.body.innerHTML).not.toContain(STORED_SECRET_SENTINEL);
+
+    // Localized Korean persistError & monthly budget display
+    expect(host.textContent).toContain('Claude API 키를 암호화하지 못해서 기존 키를 유지했어요.');
+    expect(host.textContent).not.toContain('Failed to encrypt Claude API key');
+    expect(host.textContent).toContain('지난달: $1.25');
+
+    // Save new key -> calls griffinClaude.setApiKey and clears password input
+    await act(async () => {
+      setInputValue(keyInput, 'sk-ant-replacement-test-key');
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(mocks.griffinClaude.setApiKey).toHaveBeenCalledWith('sk-ant-replacement-test-key');
+    expect(keyInput.value).toBe('');
+
+    // Clear key -> calls griffinClaude.clearApiKey and updates status label
+    await act(async () => {
+      findButton(host, '지우기').click();
+    });
+    expect(mocks.griffinClaude.clearApiKey).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('설정 안 됨');
+
+    // Monthly USD budget save & reset
+    const limitInput = host.querySelector('input[aria-label="월간 USD 예산 한도"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(limitInput, '8');
+    });
+    await act(async () => {
+      findButton(host, '한도 저장').click();
+    });
+    expect(mocks.griffinClaude.setMonthlyLimit).toHaveBeenCalledWith(8);
+    expect(host.textContent).toContain('2026-12: $1.50 / $8.00');
+
+    await act(async () => {
+      findButton(host, '초기화').click();
+    });
+    expect(mocks.griffinClaude.resetUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders SongMeaningModal in Korean and English with localized confidence badges, highlights, and sources', async () => {
+    const cases: Array<{
+      confidence: 'high' | 'medium' | 'low';
+      koBadge: string;
+      enBadge: string;
+    }> = [
+      { confidence: 'high', koBadge: '신뢰도: 높음', enBadge: 'High confidence' },
+      { confidence: 'medium', koBadge: '신뢰도: 보통', enBadge: 'Medium confidence' },
+      { confidence: 'low', koBadge: '신뢰도: 낮음', enBadge: 'Low confidence' },
+    ];
+
+    for (const tc of cases) {
+      mocks.griffinClaude.explainSong.mockResolvedValue({
+        kind: 'ready',
+        meaning: {
+          summary: '한 줄 요약 텍스트',
+          meaning: '첫 번째 문단 해석이에요.\n\n두 번째 문단 해석이에요.',
+          highlights: [{ line: '抜錨を見て', note: '출항의 결의를 담은 표현이에요.' }],
+          background: '',
+          backgroundSources: [],
+        },
+        background: {
+          found: true,
+          background: '위키 기반 곡 배경 설명이에요.',
+          notes: [{ phrase: '抜錨', meaning: '닻을 올리고 출항함' }],
+          confidence: tc.confidence,
+          sources: ['namu.wiki', 'uta-net.com'],
+          at: Date.now(),
+          searches: 1,
+          language: 'ko',
+          title: '抜錨',
+        },
+      });
+
+      // Render in Korean
+      await act(async () => {
+        setLocale('ko');
+        root.render(
+          <SongMeaningModal
+            trackId={`track-${tc.confidence}`}
+            title="抜錨"
+            artist="ナナホシ管弦楽団"
+            lines={['抜錨を見て', '風に乗ろう']}
+            onClose={vi.fn()}
+          />,
+        );
+      });
+
+      await vi.waitFor(() => {
+        const dialog = document.body.querySelector('[role="dialog"]');
+        expect(dialog?.textContent).toContain(tc.koBadge);
+      });
+
+      const koDialog = document.body.querySelector('[role="dialog"]')!;
+      expect(koDialog.textContent).toContain('곡 해석');
+      expect(koDialog.textContent).toContain('한 줄 요약 텍스트');
+      expect(koDialog.textContent).toContain('첫 번째 문단 해석이에요.');
+      expect(koDialog.textContent).toContain('주요 구절');
+      expect(koDialog.textContent).toContain('抜錨を見て');
+      expect(koDialog.textContent).toContain('출항의 결의를 담은 표현이에요.');
+      expect(koDialog.textContent).toContain('웹 배경 정보');
+      expect(koDialog.textContent).toContain('표현 해설');
+      expect(koDialog.textContent).toContain('namu.wiki');
+      expect(koDialog.textContent).toContain('uta-net.com');
+
+      // Switch to English and verify localized labels & confidence badge
+      await act(async () => {
+        setLocale('en');
+      });
+
+      await vi.waitFor(() => {
+        const dialog = document.body.querySelector('[role="dialog"]');
+        expect(dialog?.textContent).toContain(tc.enBadge);
+      });
+
+      const enDialog = document.body.querySelector('[role="dialog"]')!;
+      expect(enDialog.textContent).toContain('Song Meaning');
+      expect(enDialog.textContent).toContain('Meaning');
+      expect(enDialog.textContent).toContain('Key Lines');
+      expect(enDialog.textContent).toContain('Web Background');
+      expect(enDialog.textContent).toContain('Expression Notes');
+      expect(enDialog.textContent).toContain('namu.wiki');
+      expect(enDialog.textContent).toContain('uta-net.com');
+    }
+  });
+});
