@@ -7,7 +7,8 @@
     "./bridge": "./src/bridge/index.ts",
     "./connect": "./src/connect/protocol.ts",
     "./griffin": "./src/griffin/brand.ts",
-    "./griffin/addonUserAgent": "./src/griffin/addonUserAgent.ts"
+    "./griffin/addonUserAgent": "./src/griffin/addonUserAgent.ts",
+    "./i18n": "./src/i18n/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

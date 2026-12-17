@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { getPlayhead, pauseForSleep, setSleepGain, setStopAfterTrack, usePlayer } from '@/state/player';
 import { trackLog } from '@/playback/trackLog';
+// GRIFFIN: i18n
+import { t } from '@/i18n';
 
 /**
  * The phone's sleep timer (SleepTimer.kt): pause after so many minutes, or at
@@ -137,12 +139,12 @@ export function setCustomMinutes(minutes: number): void {
   savePrefs();
 }
 
-/** "1 h 30 min", "45 min". */
+/** "1 h 30 min", "45 min" (localized). */
 export function sleepDuration(minutes: number): string {
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
-  if (!h) return `${m} min`;
-  return m ? `${h} h ${m} min` : h === 1 ? '1 hour' : `${h} hours`;
+  if (!h) return t('sleep.min', { m });
+  return m ? t('sleep.hourMin', { h, m }) : h === 1 ? t('sleep.oneHour') : t('sleep.hours', { h });
 }
 
 /** "12:04" left, for the menu's row while a timer runs. */

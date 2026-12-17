@@ -168,8 +168,8 @@ describe('Sidebar Downloads placement', () => {
       text: a.textContent?.trim(),
       href: a.getAttribute('href'),
     }));
-    const madeIdx = links.findIndex((l) => l.text === 'Made for You');
-    const dlIdx = links.findIndex((l) => l.text === 'Downloads');
+    const madeIdx = links.findIndex((l) => l.text === '나를 위한 추천');
+    const dlIdx = links.findIndex((l) => l.text === '다운로드');
     expect(madeIdx).toBeGreaterThan(-1);
     expect(dlIdx).toBe(madeIdx + 1);
     expect(links[dlIdx]!.href).toBe('/downloads');
@@ -185,7 +185,7 @@ describe('Sidebar Downloads placement', () => {
         </QueryClientProvider>,
       );
     });
-    expect(Array.from(host.querySelectorAll('a')).some((a) => a.textContent?.includes('Downloads'))).toBe(true);
+    expect(Array.from(host.querySelectorAll('a')).some((a) => a.textContent?.includes('다운로드'))).toBe(true);
   });
 });
 
@@ -248,19 +248,19 @@ describe('DownloadsPage', () => {
       await Promise.resolve();
     });
 
-    expect(host.textContent).toContain('Downloads');
-    expect(host.textContent).toContain('2 songs · 2 albums · 38.0 MB · 10 min');
+    expect(host.textContent).toContain('다운로드');
+    expect(host.textContent).toContain('2곡 · 앨범 2개 · 38.0 MB · 10분');
     expect(host.textContent).not.toContain('Total duration:');
-    expect(host.textContent).toContain('Stored locally in Music/Griffin');
+    expect(host.textContent).toContain('Music/Griffin 폴더에 로컬 저장됨');
     expect(host.querySelector('button[title="Toggle Download Lyrics with Songs"]')).toBeNull();
-    expect(host.textContent).toContain('Active Queue');
+    expect(host.textContent).toContain('진행 중인 대기열');
     expect(host.textContent).toContain('Starboy');
     expect(host.textContent).toContain('60%');
     expect(host.textContent).not.toContain('flac');
     expect(host.textContent).not.toContain('ttml');
-    expect(host.querySelector('[aria-label="Lossless (FLAC)"]')).not.toBeNull();
-    expect(host.querySelector('[aria-label="High quality (M4A)"]')).not.toBeNull();
-    expect(host.textContent).toContain('Motion');
+    expect(host.querySelector('[aria-label="무손실 (FLAC)"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="고음질 (M4A)"]')).not.toBeNull();
+    expect(host.textContent).toContain('모션');
 
     // Embedded cover art URLs from the downloaded files are rendered directly on track artwork.
     const imgs = Array.from(host.querySelectorAll('img')).map((i) => i.getAttribute('src'));
@@ -268,7 +268,7 @@ describe('DownloadsPage', () => {
     expect(imgs).toContain('bitchord-cover://track/M83%20-%20Midnight%20City.m4a');
 
     // Play queues downloaded songs.
-    const playBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Play') as HTMLButtonElement;
+    const playBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === '재생') as HTMLButtonElement;
     act(() => playBtn.click());
     expect(mockPlayTracks).toHaveBeenCalledTimes(1);
 
@@ -318,19 +318,19 @@ describe('DownloadsPage', () => {
       await Promise.resolve();
     });
 
-    const gridBtn = host.querySelector('button[aria-label="Grid view"]') as HTMLButtonElement;
+    const gridBtn = host.querySelector('button[aria-label="격자 보기"]') as HTMLButtonElement;
     act(() => gridBtn.click());
 
-    const grid = host.querySelector('[aria-label="Downloaded songs grid"]')!;
+    const grid = host.querySelector('[aria-label="다운로드한 노래 격자"]')!;
     expect(grid).not.toBeNull();
     expect(grid.textContent).not.toContain('flac');
     expect(grid.textContent).not.toContain('ttml');
-    expect(grid.querySelector('[aria-label="Lossless (FLAC)"]')).not.toBeNull();
-    expect(grid.querySelector('[role="img"][aria-label="Now playing"]')).not.toBeNull();
+    expect(grid.querySelector('[aria-label="무손실 (FLAC)"]')).not.toBeNull();
+    expect(grid.querySelector('[role="img"][aria-label="지금 재생 중"]')).not.toBeNull();
 
-    const menuBtn = grid.querySelector('button[aria-label="More options for After Hours"]') as HTMLButtonElement;
+    const menuBtn = grid.querySelector('button[aria-label="After Hours 추가 옵션"]') as HTMLButtonElement;
     expect(menuBtn).not.toBeNull();
     act(() => menuBtn.click());
-    expect(document.body.querySelector('[role="menu"]')?.textContent).toContain('Remove');
+    expect(document.body.querySelector('[role="menu"]')?.textContent).toContain('제거');
   });
 });

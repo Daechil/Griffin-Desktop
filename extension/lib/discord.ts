@@ -1,4 +1,13 @@
-import { discordButtonLabel, type DiscordNowPlaying, type DiscordPresenceOptions, type DiscordState } from '@bitchord/shared/bridge';
+import {
+  DEFAULT_DISCORD_BUTTON_1,
+  DEFAULT_DISCORD_BUTTON_2,
+  DISCORD_APP_NAME,
+  DISCORD_PROJECT_URL,
+  discordButtonLabel,
+  type DiscordNowPlaying,
+  type DiscordPresenceOptions,
+  type DiscordState,
+} from '@bitchord/shared/bridge';
 import { installDiscordFetchRule } from './rules';
 
 declare const __DISCORD_PRESENCE__: boolean;
@@ -30,10 +39,11 @@ declare const __DISCORD_PRESENCE__: boolean;
 export const APPLICATION_ID = '1543679166967193620';
 const GATEWAY = 'wss://gateway.discord.gg/?v=9&encoding=json';
 const API = 'https://discord.com/api/v9';
-const PROJECT_URL = 'https://github.com/TeamBitChord/BitChord-PC';
-const DEFAULT_BUTTON_1 = 'Listen on YouTube Music';
-const DEFAULT_BUTTON_2 = 'Visit BitChord';
-const APP_NAME = 'BitChord';
+// GRIFFIN: Discord Rich Presence branding & repository URL (preserving APPLICATION_ID for protocol compatibility).
+const PROJECT_URL = DISCORD_PROJECT_URL;
+const DEFAULT_BUTTON_1 = DEFAULT_DISCORD_BUTTON_1;
+const DEFAULT_BUTTON_2 = DEFAULT_DISCORD_BUTTON_2;
+const APP_NAME = DISCORD_APP_NAME;
 
 const INITIAL_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 60_000;

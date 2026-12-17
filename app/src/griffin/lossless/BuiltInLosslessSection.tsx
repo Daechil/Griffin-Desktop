@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Toggle } from '@/pages/IntegrationSettings';
 import { settingsUi } from '@/pages/settingsStyles';
+import { useT } from '@/i18n';
 import { ensureLosslessLoaded, useGriffinLossless } from './losslessStore';
 import type { LosslessProviderId, LosslessProviderSnapshot } from './types';
 
@@ -17,25 +18,11 @@ function formatSessionEnd(ms: number): string {
     : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-function statusLine(provider: LosslessProviderSnapshot, autoVerify: boolean): { text: string; tone: string; dot: string } {
-  if (provider.verified) {
-    const until = provider.expiresAtMs ? `Verified · until ${formatSessionEnd(provider.expiresAtMs)}` : 'Verified';
-    return { text: until, tone: 'text-secondary', dot: 'bg-green' };
-  }
-  if (provider.enabled && autoVerify) {
-    return { text: 'Needs verifying · asked next time the app opens', tone: 'text-secondary', dot: 'bg-tertiary' };
-  }
-  if (provider.expired) {
-    return { text: 'Verification expired · turn on again', tone: 'text-red', dot: 'bg-red' };
-  }
-  return { text: 'Verifies when turned on', tone: 'text-secondary', dot: 'bg-tertiary' };
-}
-
 /**
  * Built-in Tidal & Qobuz lossless sources section, mounted at the top of AddonsPage.
- * Keeps English labels matching Phase 0/1 UI (Phase 3 handles Korean localization).
  */
 export function BuiltInLosslessSection() {
+  const t = useT();
   const loaded = useGriffinLossless((s) => s.loaded);
   const snapshot = useGriffinLossless((s) => s.snapshot);
   const setEnabled = useGriffinLossless((s) => s.setEnabled);
@@ -52,6 +39,22 @@ export function BuiltInLosslessSection() {
 
   if (!loaded || !snapshot) return null;
 
+  const statusLine = (provider: LosslessProviderSnapshot, autoVerify: boolean): { text: string; tone: string; dot: string } => {
+    if (provider.verified) {
+      const until = provider.expiresAtMs
+        ? t('lossless.verifiedUntil', { time: formatSessionEnd(provider.expiresAtMs) })
+        : t('lossless.verified');
+      return { text: until, tone: 'text-secondary', dot: 'bg-green' };
+    }
+    if (provider.enabled && autoVerify) {
+      return { text: t('lossless.needsVerifying'), tone: 'text-secondary', dot: 'bg-tertiary' };
+    }
+    if (provider.expired) {
+      return { text: t('lossless.expired'), tone: 'text-red', dot: 'bg-red' };
+    }
+    return { text: t('lossless.verifiesOnToggle'), tone: 'text-secondary', dot: 'bg-tertiary' };
+  };
+
   const providers = [snapshot.providers.tidal, snapshot.providers.qobuz];
   const bothVerified = providers.every((p) => p.verified);
   const verifying = snapshot.pending !== null;
@@ -67,7 +70,7 @@ export function BuiltInLosslessSection() {
 
   return (
     <>
-      <h2 className={settingsUi.sectionHeader}>Built-in Lossless</h2>
+      <h2 className={settingsUi.sectionHeader}>{t('lossless.sectionTitle')}</h2>
       <section className={settingsUi.group}>
         {providers.map((provider) => {
           const status = statusLine(provider, snapshot.autoVerify);
@@ -89,7 +92,7 @@ export function BuiltInLosslessSection() {
                     disabled={isRenewing}
                     onClick={() => void handleRenew(provider.id)}
                   >
-                    {isRenewing ? 'Renewing…' : 'Renew now'}
+                    {isRenewing ? t('lossless.renewing') : t('lossless.renewNow')}
                   </button>
                 )}
                 {!provider.verified && provider.enabled && (
@@ -99,7 +102,7 @@ export function BuiltInLosslessSection() {
                     disabled={verifying}
                     onClick={() => void verify(provider.id)}
                   >
-                    Verify
+                    {t('lossless.verify')}
                   </button>
                 )}
                 <input
@@ -107,7 +110,7 @@ export function BuiltInLosslessSection() {
                   className={settingsUi.switch}
                   checked={provider.enabled}
                   onChange={(e) => void setEnabled(provider.id, e.currentTarget.checked)}
-                  aria-label={`Use ${provider.label}`}
+                  aria-label={t('lossless.useProvider', { label: provider.label })}
                 />
               </div>
             </div>
@@ -116,10 +119,8 @@ export function BuiltInLosslessSection() {
 
         <div className={`${settingsUi.row} gap-4`}>
           <div className={settingsUi.rowText}>
-            <span>Verify Tidal + Qobuz</span>
-            <span className={settingsUi.rowDetail}>
-              Enable and verify both built-in lossless sources in one step
-            </span>
+            <span>{t('lossless.verifyBothTitle')}</span>
+            <span className={settingsUi.rowDetail}>{t('lossless.verifyBothDetail')}</span>
           </div>
           <button
             type="button"
@@ -127,13 +128,13 @@ export function BuiltInLosslessSection() {
             disabled={bothVerified || verifying}
             onClick={() => void verifyAll()}
           >
-            {bothVerified ? 'Verified' : verifying ? 'Verifying…' : 'Verify Tidal + Qobuz'}
+            {bothVerified ? t('lossless.verified') : verifying ? t('lossless.verifying') : t('lossless.verifyBothTitle')}
           </button>
         </div>
 
         <Toggle
-          label="Auto re-verify on expiry"
-          detail="Keep enabled sources switched on and prompt for verification automatically when the window is focused."
+          label={t('lossless.autoReverifyLabel')}
+          detail={t('lossless.autoReverifyDetail')}
           checked={snapshot.autoVerify}
           onChange={(on) => void setAutoVerify(on)}
         />
@@ -141,14 +142,11 @@ export function BuiltInLosslessSection() {
 
       {snapshot.lastPersistError && (
         <p className={`${settingsUi.footer} text-red`}>
-          Secure storage warning: {snapshot.lastPersistError}
+          {t('lossless.secureStorageWarning', { error: snapshot.lastPersistError })}
         </p>
       )}
 
-      <p className={settingsUi.footer}>
-        Built-in Tidal and Qobuz stream FLAC without adding an external addon server. A brief audio gap may occur
-        when switching from YouTube to a lossless FLAC stream mid-track unless Direct Source Stream is enabled.
-      </p>
+      <p className={settingsUi.footer}>{t('lossless.footer')}</p>
     </>
   );
 }

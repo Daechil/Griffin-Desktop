@@ -19,6 +19,8 @@ import {
 import { getMixProgress, usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 const DECK_AREA_HEIGHT = 288;
 const DECK_HEIGHT = 110;
@@ -284,6 +286,7 @@ function MixDecks({
   outPalette: WavePalette;
   inPalette: WavePalette;
 }) {
+  const t = useT();
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pending = view.outgoing.analysing || view.incoming.analysing;
@@ -354,10 +357,10 @@ function MixDecks({
   const bars = Math.max(1, Math.round(view.beats / 4));
   const chipLabel =
     view.beats <= 0
-      ? `${Math.max(1, Math.round(view.outEnd - view.outStart))} sec`
+      ? t('automixOverview.sec', { sec: Math.max(1, Math.round(view.outEnd - view.outStart)) })
       : bars === 1
-        ? '1 Bar'
-        : `${bars} Bars`;
+        ? t('automixOverview.oneBar')
+        : t('automixOverview.bars', { count: bars });
 
   return (
     <div ref={hostRef} className="relative w-full" style={{ height: DECK_AREA_HEIGHT }}>
@@ -392,6 +395,7 @@ function findNextTrack(queue: readonly { track: Track }[], index: number, repeat
 }
 
 function AutomixOverviewModal() {
+  const t = useT();
   const close = () => useUi.getState().setAutomixOverviewOpen(false);
   const pushModalDepth = useUi((s) => s.pushModalDepth);
   const popModalDepth = useUi((s) => s.popModalDepth);
@@ -535,16 +539,16 @@ function AutomixOverviewModal() {
   useEffect(() => {
     if (inParty || !automix) {
       close();
-      toast('No Automix transition coming up');
+      toast(t('automixOverview.noneToast'));
       return;
     }
     if (view !== null) return;
     const timer = window.setTimeout(() => {
       close();
-      toast('No Automix transition coming up');
+      toast(t('automixOverview.noneToast'));
     }, PREVIEW_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [inParty, automix, view]);
+  }, [inParty, automix, view, t]);
 
   if (!view) {
     if (inParty || !automix) return null;
@@ -558,7 +562,7 @@ function AutomixOverviewModal() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Automix overview"
+          aria-label={t('automixOverview.ariaLabel')}
           className="relative flex w-[min(480px,calc(100vw-32px))] animate-zoom flex-col items-center gap-3 rounded-[24px] bg-[#0D0D0D]/94 py-3.5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] ring-1 ring-white/10 backdrop-blur-2xl"
         >
           <DeckHeader
@@ -619,7 +623,7 @@ function AutomixOverviewModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Automix overview"
+        aria-label={t('automixOverview.ariaLabel')}
         data-automix-overview
         className="relative flex w-[min(480px,calc(100vw-32px))] animate-zoom flex-col items-center gap-3 rounded-[24px] bg-[#0D0D0D]/94 py-3.5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] ring-1 ring-white/10 backdrop-blur-2xl"
       >

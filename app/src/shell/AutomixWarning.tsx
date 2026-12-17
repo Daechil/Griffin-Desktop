@@ -1,6 +1,8 @@
 import { useCallback, type ReactNode } from 'react';
 import { useRememberedConfirm } from '@/components/ConfirmDialog';
 import { usePlayer } from '@/state/player';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 /** Set once the user ticks "Don't show this again". */
 const DISMISSED_KEY = 'bitchord:automix-memory-warning';
@@ -15,17 +17,15 @@ const DISMISSED_KEY = 'bitchord:automix-memory-warning';
  * Render `dialog` wherever `turnOn` is called from.
  */
 export function useTurnOnAutomix(): { turnOn: () => void; dialog: ReactNode } {
+  const t = useT();
   const enable = useCallback(() => usePlayer.getState().setAutomix(true), []);
   const { ask, dialog } = useRememberedConfirm(DISMISSED_KEY, enable, {
-    title: 'Automix Uses More Memory',
-    confirmLabel: 'Turn On Automix',
+    title: t('automixWarning.title'),
+    confirmLabel: t('automixWarning.confirm'),
     children: (
       <>
-        <p>
-          Automix listens to each new song with on-device models to find its beats, key and vocals. While it does, for about a
-          minute each time a new song comes up, BitChord can use up to around 1 GB of memory.
-        </p>
-        <p>The rest of the time it uses no more than usual. On a computer with little memory free, other apps may slow down meanwhile.</p>
+        <p>{t('automixWarning.body1')}</p>
+        <p>{t('automixWarning.body2')}</p>
       </>
     ),
   });

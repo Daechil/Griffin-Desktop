@@ -15,10 +15,13 @@ import { useAlbum, useYouTubeReady } from '@/data/music/queries';
 import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
 import { AlbumSkeleton } from '@/skeletons/PageSkeletons';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { detailFooter } from './pageStyles';
 
 /** An album (report §3): header, numbered tracks, footer, "more" shelves. */
 export default function AlbumPage() {
+  const t = useT();
   const id = decodeURIComponent(useParams().id ?? '');
   const { missing } = useYouTubeReady();
   const album = useAlbum(id);
@@ -111,7 +114,7 @@ export default function AlbumPage() {
         />
       ) : (
         <div className="mx-(--body-gutter) py-10 text-center type-body text-secondary">
-          No songs matching “{searchQuery.trim()}”
+          {t('page.albumNoMatches', { query: searchQuery.trim() })}
         </div>
       )}
       <footer className={detailFooter}>

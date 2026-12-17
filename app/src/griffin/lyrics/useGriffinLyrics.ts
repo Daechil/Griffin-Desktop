@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { desktop } from '@/desktop';
+import { t, useLocale, useT } from '@/i18n';
 import type { LyricLine } from '@/lyrics/model';
 import { checkedFurigana, furiganaWanted } from './furigana';
 import {
@@ -31,24 +32,24 @@ export interface UseGriffinLyricsInput {
 function failureLabel(failure: ClaudeFailure | null): string {
   switch (failure) {
     case 'BUDGET':
-      return 'Monthly Claude budget reached — using Google Translate';
+      return t('aiLyrics.failBudget');
     case 'KEY_REJECTED':
-      return 'Claude API key rejected — using Google Translate';
+      return t('aiLyrics.failKeyRejected');
     case 'NO_CREDIT':
-      return 'Claude credit balance empty — using Google Translate';
+      return t('aiLyrics.failNoCredit');
     case 'COOLDOWN':
     case 'RATE_LIMIT':
     case 'OVERLOADED':
-      return 'Claude temporarily busy — using Google Translate';
+      return t('aiLyrics.failBusy');
     case 'MODEL_GONE':
-      return 'Claude model retired — update Griffin; using Google Translate';
+      return t('aiLyrics.failModelGone');
     case 'REFUSAL':
-      return 'Claude declined this song — using Google Translate';
+      return t('aiLyrics.failRefusal');
     case 'TIMEOUT':
     case 'NETWORK':
-      return 'Claude unreachable — using Google Translate';
+      return t('aiLyrics.failNetwork');
     default:
-      return 'Claude unavailable — using Google Translate';
+      return t('aiLyrics.failGeneric');
   }
 }
 
@@ -91,8 +92,10 @@ export function useGriffinLyrics({
   album,
   lines,
 }: UseGriffinLyricsInput): GriffinLyricsState {
+  const translate = useT();
+  const appLocale = useLocale((s) => s.locale);
   const settings = useGriffinTranslationSettings();
-  const targetLanguage = resolveTargetLanguage(settings.translationLanguage);
+  const targetLanguage = settings.translationLanguage || appLocale || resolveTargetLanguage(settings.translationLanguage);
   const furiganaScript = settings.furiganaHangul ? 'hangul' : 'hiragana';
 
   const [translationOn, setTranslationOn] = useState(false);
@@ -427,11 +430,11 @@ export function useGriffinLyrics({
   }, [lines.length, translationOn, translationMap, readingOn, readingMap, furiganaOn, furiganaMap]);
 
   const statusMessage = useMemo(() => {
-    if (translationOn && isSameLanguage) return 'Lyrics are already in the target language';
+    if (translationOn && isSameLanguage) return translate('aiLyrics.alreadyTargetLang');
     if (translationOn && claudeFellBack) return failureLabel(claudeFailure);
-    if (translationOn && sonnetStandIn) return 'Translated with Claude Sonnet (stand-in)';
+    if (translationOn && sonnetStandIn) return translate('aiLyrics.sonnetStandInNotice');
     return null;
-  }, [translationOn, isSameLanguage, claudeFellBack, claudeFailure, sonnetStandIn]);
+  }, [translationOn, isSameLanguage, claudeFellBack, claudeFailure, sonnetStandIn, translate, appLocale]);
 
   const toggleTranslation = useCallback(() => {
     setTranslationOn((prev) => !prev);

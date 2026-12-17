@@ -194,9 +194,9 @@ describe('SongInfoDialog', () => {
     expect(dialog.textContent).toContain('Direct lossless');
     expect(dialog.textContent).toContain('-8.4 dB');
 
-    const copyBtn = dialog.querySelector('button[aria-label="Copy Video ID"]') as HTMLButtonElement;
+    const copyBtn = dialog.querySelector('button[aria-label="동영상 ID 복사"]') as HTMLButtonElement;
     act(() => copyBtn.click());
-    expect(mockCopyText).toHaveBeenCalledWith('dQw4w9WgXcQ', 'Video ID copied');
+    expect(mockCopyText).toHaveBeenCalledWith('dQw4w9WgXcQ', '동영상 ID을(를) 복사했어요');
   });
 
   it('shows Retry when full metadata fetch fails and allows re-fetching', async () => {
@@ -224,10 +224,10 @@ describe('SongInfoDialog', () => {
     });
 
     const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
-    expect(dialog.textContent).toContain('Unavailable');
-    expect(dialog.textContent).toContain('Retry');
+    expect(dialog.textContent).toContain('정보 없음');
+    expect(dialog.textContent).toContain('다시 시도');
 
-    const retryBtn = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent === 'Retry')!;
+    const retryBtn = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent === '다시 시도')!;
     mockFetchSongInfo.mockResolvedValueOnce({
       album: 'Whenever You Need Somebody',
       releaseYear: '1987',

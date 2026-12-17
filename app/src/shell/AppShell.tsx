@@ -29,6 +29,8 @@ import { LosslessVerifyHost } from '@/griffin/lossless/LosslessVerifyHost';
 import { Toaster } from '@/components/Toaster';
 import { FullScreenPlayer } from './fullScreenLoader';
 import { useRouteMemoryAndScroll } from './navigationMemory';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 const mobile = isMobileBrowser();
 
@@ -47,6 +49,7 @@ function FullScreenHost() {
   );
 }
 export function AppShell() {
+  const t = useT();
   const navigate = useNavigate();
   useKeyboardShortcuts();
   useDiscordPresence();
@@ -109,11 +112,11 @@ export function AppShell() {
   if (mobile) {
     banner = (
       <Banner
-        title="BitChord is better in the app."
-        detail="Phone browsers can’t run the BitChord extension. The Android app has everything."
+        title={t('banner.mobileTitle')}
+        detail={t('banner.mobileDetail')}
         action={
           <a className={bannerButtonClass} href={config.androidAppUrl} target="_blank" rel="noreferrer">
-            Get the App
+            {t('banner.getApp')}
           </a>
         }
       />
@@ -121,11 +124,11 @@ export function AppShell() {
   } else if (extension.state === 'missing' && !bannerDismissed) {
     banner = (
       <Banner
-        title="Play YouTube Music with the BitChord extension."
-        detail="Playback, YouTube Music sign-in, Spotify and Discord need the extension. Addons and lyrics work without it."
+        title={t('banner.extensionTitle')}
+        detail={t('banner.extensionDetail')}
         action={
           <PrefetchLink className={bannerButtonClass} to="/extension">
-            Get the Extension
+            {t('banner.getExtension')}
           </PrefetchLink>
         }
         onDismiss={dismissBanner}

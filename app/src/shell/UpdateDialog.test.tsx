@@ -74,46 +74,46 @@ describe('SoftwareUpdateHost', () => {
 
   it('asks when an update is found, with the release notes', () => {
     push(snapshot());
-    expect(dialog()?.textContent).toContain('Software Update');
-    expect(dialog()?.textContent).toContain('Griffin 3.0.0 is available to download. You have 3.0.0-beta.1.');
+    expect(dialog()?.textContent).toContain('소프트웨어 업데이트');
+    expect(dialog()?.textContent).toContain('Griffin 3.0.0을(를) 다운로드할 수 있어요. 현재 버전은 3.0.0-beta.1이에요.');
     expect(dialog()?.querySelector('strong')?.textContent).toBe('Bit-Perfect');
-    click(button('Download Now'));
+    click(button('지금 다운로드'));
     expect(updates.download).toHaveBeenCalledOnce();
   });
 
   it('shows progress while downloading, and Cancel stops it', () => {
     push(snapshot({ state: 'downloading', fraction: 0.4 }));
-    expect(dialog()?.textContent).toContain('Downloading Griffin 3.0.0…');
+    expect(dialog()?.textContent).toContain('Griffin 3.0.0 다운로드 중…');
     expect(document.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow')).toBe('40');
-    click(button('Cancel'));
+    click(button('취소'));
     expect(updates.cancel).toHaveBeenCalledOnce();
   });
 
   it('offers Install Now once downloaded', () => {
     push(snapshot({ state: 'ready' }));
-    expect(dialog()?.textContent).toContain('Griffin will close, update and open again.');
-    click(button('Install Now'));
+    expect(dialog()?.textContent).toContain('Griffin을(를) 닫고 업데이트한 뒤 다시 열어요.');
+    click(button('지금 설치'));
     expect(updates.install).toHaveBeenCalledOnce();
   });
 
   it('offers Try Again and the release page after a failure', () => {
     push(snapshot({ state: 'failed', message: 'The download failed its SHA-256 check.' }));
     expect(dialog()?.textContent).toContain('The download failed its SHA-256 check.');
-    click(button('Open Releases Page'));
+    click(button('릴리스 페이지 열기'));
     expect(updates.openRelease).toHaveBeenCalledOnce();
-    click(button('Try Again'));
+    click(button('다시 시도'));
     expect(updates.download).toHaveBeenCalledOnce();
   });
 
   it('asks once per release: Remind Me Later holds until a newer one, and the sidebar reopens it', () => {
     push(snapshot());
-    click(button('Remind Me Later'));
+    click(button('나중에 다시 알림'));
     expect(dialog()).toBeNull();
     push(snapshot({ state: 'idle' }));
     expect(dialog()).toBeNull();
     act(() => openUpdateDialog());
     expect(dialog()).not.toBeNull();
-    click(button('Remind Me Later'));
+    click(button('나중에 다시 알림'));
     push(snapshot({ state: 'idle' }, '3.0.1'));
     expect(dialog()?.textContent).toContain('Griffin 3.0.1');
   });

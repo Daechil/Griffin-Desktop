@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Dialog, DialogButton } from '@/components/Dialog';
+import { useT, type I18nKey } from '@/i18n';
 import { toast } from '@/state/toast';
 import { ensureLosslessLoaded, subscribeLosslessNotices, useGriffinLossless } from './losslessStore';
 import type { LosslessVerifyStage } from './types';
@@ -14,26 +15,16 @@ const INTERRUPTED_STAGES = new Set<LosslessVerifyStage>([
   'BROWSER_UNREACHABLE',
 ]);
 
-function stageHint(stage: LosslessVerifyStage): string {
-  switch (stage) {
-    case 'PREPARING':
-      return 'Connecting to the verification service…';
-    case 'WAITING_BROWSER':
-      return 'Complete the Cloudflare check in your browser. Griffin finishes by itself.';
-    case 'POPUP_BLOCKED':
-      return "Your browser blocked the popup. Press 'Open the check' in the browser tab.";
-    case 'POPUP_CLOSED':
-      return "The verification popup was closed. Click 'Reopen browser' below to continue.";
-    case 'TAB_CLOSED':
-      return "The verification tab was closed. Click 'Reopen browser' to open it again.";
-    case 'BROWSER_DISCONNECTED':
-      return 'Lost connection to the browser tab. Reopen the browser or copy the link into another browser.';
-    case 'BROWSER_UNREACHABLE':
-      return "Browser didn't open? Reopen it below or copy the link into another browser.";
-    case 'EXCHANGING':
-      return 'Verified! Saving your session…';
-  }
-}
+const STAGE_HINT_KEYS: Record<LosslessVerifyStage, I18nKey> = {
+  PREPARING: 'lossless.stagePreparing',
+  WAITING_BROWSER: 'lossless.stageWaitingBrowser',
+  POPUP_BLOCKED: 'lossless.stagePopupBlocked',
+  POPUP_CLOSED: 'lossless.stagePopupClosed',
+  TAB_CLOSED: 'lossless.stageTabClosed',
+  BROWSER_DISCONNECTED: 'lossless.stageBrowserDisconnected',
+  BROWSER_UNREACHABLE: 'lossless.stageBrowserUnreachable',
+  EXCHANGING: 'lossless.stageExchanging',
+};
 
 /**
  * Global host for built-in Tidal/Qobuz verification:
@@ -42,6 +33,7 @@ function stageHint(stage: LosslessVerifyStage): string {
  * - Displays expiry / renewal / verified notices as toasts
  */
 export function LosslessVerifyHost() {
+  const t = useT();
   const snapshot = useGriffinLossless((s) => s.snapshot);
   const cancelVerify = useGriffinLossless((s) => s.cancelVerify);
   const retryVerify = useGriffinLossless((s) => s.retryVerify);
@@ -90,29 +82,29 @@ export function LosslessVerifyHost() {
 
   const queuePrefix = pending.queueTotal > 1 ? `(${pending.queueIndex}/${pending.queueTotal}) ` : '';
   const interrupted = pending.error === null && INTERRUPTED_STAGES.has(pending.stage);
-  const hint = stageHint(pending.stage);
+  const hint = t(STAGE_HINT_KEYS[pending.stage]);
 
   const handleCopyLink = async () => {
     const ok = await copyRelayUrl();
-    if (ok) toast('Verification link copied');
+    if (ok) toast(t('lossless.linkCopied'));
   };
 
   return (
     <Dialog
-      title={`${queuePrefix}Verify ${pending.label}`}
+      title={t('lossless.verifyDialogTitle', { prefix: queuePrefix, label: pending.label })}
       onClose={() => void cancelVerify()}
       actions={
         <>
-          <DialogButton onClick={() => void cancelVerify()}>Cancel</DialogButton>
+          <DialogButton onClick={() => void cancelVerify()}>{t('common.cancel')}</DialogButton>
           {pending.error !== null ? (
             <DialogButton tone="primary" onClick={() => void retryVerify()}>
-              Try again
+              {t('common.retry')}
             </DialogButton>
           ) : pending.relayUrl && pending.stage !== 'EXCHANGING' ? (
             <>
-              <DialogButton onClick={() => void handleCopyLink()}>Copy link</DialogButton>
+              <DialogButton onClick={() => void handleCopyLink()}>{t('lossless.copyLink')}</DialogButton>
               <DialogButton tone="primary" onClick={() => void reopenBrowser()}>
-                Reopen browser
+                {t('lossless.reopenBrowser')}
               </DialogButton>
             </>
           ) : null}
@@ -129,7 +121,7 @@ export function LosslessVerifyHost() {
               className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
               aria-hidden
             />
-            <span>{pending.stage === 'EXCHANGING' ? 'Completing…' : 'Waiting…'}</span>
+            <span>{pending.stage === 'EXCHANGING' ? t('lossless.completing') : t('lossless.waiting')}</span>
           </div>
         ) : null}
       </div>

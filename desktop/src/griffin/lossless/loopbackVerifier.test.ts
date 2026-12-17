@@ -82,7 +82,7 @@ describe('loopbackVerifier', () => {
     const cbUrl = await callbackReady.promise;
     const reply = await getStatus(`${cbUrl}?grant=gr_direct_123`);
     expect(reply.status).toBe(200);
-    expect(reply.body).toContain('Tidal is verified');
+    expect(reply.body).toContain('Tidal 인증을 마쳤어요');
 
     const outcome = await run;
     expect(outcome).toEqual({ silent: false });

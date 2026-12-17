@@ -14,7 +14,7 @@ import { LYRIC_ORIGINS } from '../../extension/lib/lyricHosts';
 import { installRules } from '../../extension/lib/rules';
 import { installEngine, type RequestContext } from './dnr';
 import { releaseMemoryWhileHidden } from './memory';
-import { attachTrayWindow, closeToTray, flushDesktopSettings, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
+import { attachTrayWindow, closeToTray, flushDesktopSettings, onDesktopLanguageChange, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
 import { setUpThumbar, type ThumbarController } from './thumbar';
 import { ensureAppFolders } from './appPaths';
 import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
@@ -440,7 +440,9 @@ app.whenReady().then(async () => {
   });
 
   // Windows taskbar hover controls (Previous / Play-Pause / Next).
-  thumbar = setUpThumbar(() => mainWindow);
+  // GRIFFIN: pass active desktop language and refresh thumbar tooltips when language changes.
+  thumbar = setUpThumbar(() => mainWindow, () => settingsNow().language);
+  onDesktopLanguageChange(() => thumbar?.apply());
   ipcMain.on('bitchord-playback:thumbar', (event, state: unknown) => {
     if (fromPage(event)) thumbar?.update(state);
   });

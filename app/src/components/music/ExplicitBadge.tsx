@@ -1,9 +1,13 @@
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
+
 /**
  * The boxed "E" (report §2), 4px after the title. Drawn as one shape with the
  * letter cut out of it, so the E sits exactly in the middle at any size and
  * shows whatever is behind it (a tinted page, the full-screen mesh).
  */
 export function ExplicitBadge({ size = 12 }: { size?: number }) {
+  const t = useT();
   return (
     <svg
       className="ms-1 inline-block shrink-0 align-[-1px] text-secondary"
@@ -11,7 +15,7 @@ export function ExplicitBadge({ size = 12 }: { size?: number }) {
       height={size}
       viewBox="0 0 12 12"
       role="img"
-      aria-label="Explicit"
+      aria-label={t('explicit.label')}
     >
       <path
         fill="currentColor"

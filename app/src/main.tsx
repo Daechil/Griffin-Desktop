@@ -6,9 +6,14 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 import { desktop } from '@/desktop';
 import { registerTier3Resolver } from '@/griffin/originalNames';
 import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
+// GRIFFIN: sync UI locale with Electron Main for tray and dialogs
+import { initDesktopLocaleSync } from '@/i18n';
 import { queryClient } from '@/lib/queryClient';
 import { routes } from '@/routes';
 import '@/styles/global.css';
+
+// GRIFFIN: sync initial language between renderer and Electron Main
+void initDesktopLocaleSync();
 
 // GRIFFIN: Tier 3 resolver only runs on non-realtime/download opt-in (`allowTier3: true`), never blocking playback.
 if (desktop?.griffinClaude) {

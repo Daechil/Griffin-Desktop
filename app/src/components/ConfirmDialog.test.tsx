@@ -72,7 +72,7 @@ describe('useRememberedConfirm', () => {
 
     act(() => ask());
     expect(dialog()).not.toBeNull();
-    click(button('Cancel'));
+    click(button('취소'));
     expect(dialog()).toBeNull();
     expect(action).not.toHaveBeenCalled();
 

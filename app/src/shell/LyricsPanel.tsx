@@ -26,6 +26,7 @@ import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
 import { SongMeaningModal } from '@/griffin/lyrics/SongMeaningModal';
 import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
 import { useGriffinLyrics } from '@/griffin/lyrics/useGriffinLyrics';
+import { useT } from '@/i18n';
 import { setKaraokeSingable, useKaraoke } from '@/playback/karaoke/store';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
 import { KaraokeControl, KaraokeNote } from './KaraokeControl';
@@ -62,8 +63,8 @@ const HIDE_FOOTER = '.lyrics-footer { visibility: hidden !important; pointer-eve
 const HIDE_HEADER =
   '.lyrics-header { visibility: hidden !important; pointer-events: none !important; }';
 
-/** The phone's lyric typeface (@font-face in styles/global.css), then the app's. */
-const LYRIC_FONT = "'BitChord SF Pro Display', 'DM Sans', system-ui, sans-serif";
+/** GRIFFIN: The phone's lyric typeface + Pretendard for Korean lyrics, then the app's fallback. */
+const LYRIC_FONT = "'BitChord SF Pro Display', 'Pretendard', 'DM Sans', system-ui, sans-serif";
 
 let lyricFont: Promise<void> | null = null;
 let lyricFontLoaded = false;
@@ -488,6 +489,7 @@ export function LyricsView({
   hasCanvas?: boolean;
   darkSurface?: boolean;
 }) {
+  const t = useT();
   const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
   const videoId = trackId ?? liveVideoId;
   const isDarkTheme = useIsDarkTheme();
@@ -580,8 +582,8 @@ export function LyricsView({
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
             griffin.readingOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
           }`}
-          title="Pronounce (hold or right-click for Claude reading)"
-          aria-label="Pronounce"
+          title={t('lyrics.pronounceTitle')}
+          aria-label={t('lyrics.pronounce')}
           aria-pressed={griffin.readingOn}
           onClick={() => {
             if (longPressed.current) {
@@ -599,8 +601,8 @@ export function LyricsView({
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
             griffin.translationOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
           }`}
-          title="Translate (hold or right-click to re-translate)"
-          aria-label="Translate"
+          title={t('lyrics.translateTitle')}
+          aria-label={t('lyrics.translate')}
           aria-pressed={griffin.translationOn}
           onClick={() => {
             if (longPressed.current) {
@@ -619,8 +621,8 @@ export function LyricsView({
             className={`grid size-9 place-items-center rounded-pill text-[15px] font-bold transition-[background-color,color,scale] active:scale-95 ${
               griffin.furiganaOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
             }`}
-            title="Furigana"
-            aria-label="Furigana"
+            title={t('lyrics.furigana')}
+            aria-label={t('lyrics.furigana')}
             aria-pressed={griffin.furiganaOn}
             onClick={griffin.toggleFurigana}
           >
@@ -630,8 +632,8 @@ export function LyricsView({
         <button
           type="button"
           className="grid size-9 place-items-center rounded-pill text-secondary transition-[background-color,color,scale] hover:bg-quinary hover:text-primary active:scale-95"
-          title="Song Meaning"
-          aria-label="Song Meaning"
+          title={t('lyrics.songMeaning')}
+          aria-label={t('lyrics.songMeaning')}
           onClick={() => setMeaningOpen(true)}
         >
           <Sparkles size={16} />
@@ -677,6 +679,7 @@ function ProviderPicker({
   flushTop?: boolean;
   singable: boolean;
 }) {
+  const t = useT();
   const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
   const videoId = trackId ?? liveVideoId;
   const states = useLyricsUi((s) => s.states[videoId]) ?? NO_STATES;
@@ -685,7 +688,7 @@ function ProviderPicker({
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [settings, setSettings] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
-  const label = current === 'local' ? 'Local Storage' : current ? sourceById(current)?.label : 'Lyrics';
+  const label = current === 'local' ? t('stats.localStorage') : current ? sourceById(current)?.label : t('player.lyrics');
 
   return (
     // Shown on hover: in full screen it sits quietly above the lines; in the
@@ -715,18 +718,18 @@ function ProviderPicker({
         <KaraokeControl singable={singable} />
         <button
           className="grid size-7 place-items-center rounded-pill text-secondary transition-colors hover:bg-quinary hover:text-primary"
-          aria-label="Lyric settings"
+          aria-label={t('lyrics.settingsAria')}
           onClick={() => setSettings(true)}
         >
           <Settings2 size={16} />
         </button>
         {anchor && (
-          <Menu anchor={anchor} placement="below-start" onClose={close} label="Lyrics provider">
+          <Menu anchor={anchor} placement="below-start" onClose={close} label={t('lyrics.providerMenuLabel')}>
             <MenuItem checked={!picked} onSelect={() => (close(), pick(videoId, null))}>
-              Best available
+              {t('lyrics.bestAvailable')}
             </MenuItem>
             <MenuSeparator />
-            <MenuHeader>Providers</MenuHeader>
+            <MenuHeader>{t('lyrics.providersHeader')}</MenuHeader>
             {enabledSources().map((id) => {
               const state = states[id];
               return (
@@ -749,7 +752,7 @@ function ProviderPicker({
               );
             })}
             <MenuSeparator />
-            <MenuItem onSelect={() => (close(), setSettings(true))}>Lyric Settings…</MenuItem>
+            <MenuItem onSelect={() => (close(), setSettings(true))}>{t('lyrics.settingsMenuItem')}</MenuItem>
           </Menu>
         )}
         {settings && <LyricsSettings onClose={() => setSettings(false)} />}
@@ -759,19 +762,18 @@ function ProviderPicker({
 }
 
 function PermissionNotice({ origins }: { origins: string[] }) {
+  const t = useT();
   const names = origins.map((o) => new URL(o).host.replace(/^www\./, ''));
+  const more = names.length > 2 ? t('lyrics.permissionMore', { count: names.length - 2 }) : '';
   return (
     <div className="mx-4 my-1.5 flex items-center gap-2.5 rounded-[10px] bg-quinary px-2.5 py-2 type-callout text-secondary">
-      <span>
-        {names.slice(0, 2).join(', ')}
-        {names.length > 2 ? ` and ${names.length - 2} more` : ''} need the extension’s permission.
-      </span>
+      <span>{t('lyrics.permissionNeed', { names: names.slice(0, 2).join(', '), more })}</span>
       <button
         className="flex-none type-callout-emphasized text-key"
         // The notice stays until the extension confirms the grant (checked when this tab comes back).
         onClick={() => void getBridge()?.call('lyrics.requestPermissions', { origins })}
       >
-        Allow
+        {t('lyrics.allow')}
       </button>
     </div>
   );
@@ -845,6 +847,7 @@ export function LyricsPanel({
   /** Forces dark-glass styling inside the full-screen video overlay regardless of app light mode. */
   darkSurface?: boolean;
 }) {
+  const t = useT();
   const lyrics = useLyrics();
   const hasTrack = usePlayer((s) => s.nowPlaying !== null);
   const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
@@ -939,8 +942,8 @@ export function LyricsPanel({
       )}
       {!hasTrack ? (
         <div className={empty}>
-          <p className={emptyTitle}>No lyrics available</p>
-          <p>Play a song to see its lyrics here.</p>
+          <p className={emptyTitle}>{t('lyrics.emptyTitle')}</p>
+          <p>{t('lyrics.emptyNoTrack')}</p>
         </div>
       ) : waitingForTrackOrLyrics ? (
         <div className={empty}>
@@ -966,13 +969,15 @@ export function LyricsPanel({
         )
       ) : displayPicked ? (
         <div className={empty}>
-          <p className={emptyTitle}>Not on {sourceById(displayPicked)?.label ?? 'this provider'}</p>
-          <p>This provider hasn’t got this song. Pick another, or Best available, in the list above.</p>
+          <p className={emptyTitle}>
+            {t('lyrics.emptyNotOnProvider', { provider: sourceById(displayPicked)?.label ?? t('lyrics.thisProvider') })}
+          </p>
+          <p>{t('lyrics.emptyProviderDetail')}</p>
         </div>
       ) : (
         <div className={empty}>
-          <p className={emptyTitle}>No lyrics available</p>
-          <p>None of the lyric providers has this song. Try another in the list above.</p>
+          <p className={emptyTitle}>{t('lyrics.emptyTitle')}</p>
+          <p>{t('lyrics.emptyNoneDetail')}</p>
         </div>
       )}
     </div>

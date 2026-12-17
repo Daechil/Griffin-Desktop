@@ -186,10 +186,10 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     expect(host.querySelector('am-lyrics')).not.toBeNull();
     expect(host.querySelector('[data-griffin-lyrics-view]')).toBeNull();
     // Japanese with kanji enables the ふ button
-    expect(host.querySelector('button[aria-label="Furigana"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="후리가나"]')).not.toBeNull();
 
     // Toggle Translate ON -> switches to <GriffinLyricsView> and renders translation
-    const translateBtn = host.querySelector('button[aria-label="Translate"]') as HTMLButtonElement;
+    const translateBtn = host.querySelector('button[aria-label="번역"]') as HTMLButtonElement;
     await act(async () => {
       translateBtn.click();
     });

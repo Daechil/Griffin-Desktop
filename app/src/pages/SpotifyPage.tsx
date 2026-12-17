@@ -5,6 +5,8 @@ import type { MusicItem } from '@/data/music/types';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useExtension } from '@/extension/useExtension';
 import { openSpotifySignIn, useRefreshSpotifyAuth, useSetSpotifyConnected, useSpotifyAuth } from '@/extension/useSpotifyAuth';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { seeAllGrid } from './pageStyles';
 
@@ -14,29 +16,30 @@ import { seeAllGrid } from './pageStyles';
  * songs are matched to YouTube Music.
  */
 export default function SpotifyPage() {
+  const t = useT();
   const extension = useExtension();
   const auth = useSpotifyAuth();
   const playlists = useSpotifyPlaylists();
   const connect = useSetSpotifyConnected();
   const retry = useRefreshSpotifyAuth();
 
-  if (extension.state === 'missing') return <NeedsExtension what="your Spotify playlists" />;
+  if (extension.state === 'missing') return <NeedsExtension what={t('spotify.needsExtensionWhat')} />;
   if (auth.state === 'checking') return <PlainSkeleton />;
   if (auth.state === 'unavailable') {
     return (
       <>
         <PageHeader title="Spotify" />
-        <EmptyState title="Update the extension" detail="This version of the BitChord extension doesn’t include Spotify yet." />
+        <EmptyState title={t('spotify.updateExtTitle')} detail={t('spotify.updateExtDetail')} />
       </>
     );
   }
   const state = auth.auth;
   if (!state.signedIn) {
     const [title, detail, action] = !state.browserSignedIn
-      ? ['Sign in to Spotify', 'BitChord uses the Spotify account this browser is signed in to, through the extension.', 'Sign In']
+      ? [t('spotify.signInTitle'), t('spotify.signInDetail'), t('settingsIntegration.signIn')]
       : !state.connected
-        ? ['Spotify is disconnected', 'You’re signed in to Spotify in this browser. Connect to see your playlists here.', 'Connect']
-        : ['Couldn’t read your Spotify account', state.problem ?? 'Spotify didn’t answer.', 'Try Again'];
+        ? [t('spotify.disconnectedTitle'), t('spotify.disconnectedDetail'), t('settingsIntegration.connect')]
+        : [t('spotify.readErrorTitle'), state.problem ?? t('spotify.didntAnswer'), t('common.retry')];
     return (
       <>
         <PageHeader title="Spotify" />
@@ -74,7 +77,7 @@ export default function SpotifyPage() {
   return (
     <>
       <PageHeader title="Spotify" />
-      {!items.length && <EmptyState title="No playlists yet" />}
+      {!items.length && <EmptyState title={t('trackMenu.noPlaylistsYet')} />}
       <ul className={seeAllGrid}>
         {items.map((item) => (
           <li key={item.id}>

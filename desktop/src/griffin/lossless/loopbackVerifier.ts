@@ -1,5 +1,8 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
+import { DEFAULT_LOCALE, type Locale } from '@bitchord/shared/i18n';
+import { desktopT } from '../../i18n';
 import { randomHex } from './zarzProtocol';
 import type { LosslessAuthMode } from './losslessStore';
 
@@ -54,6 +57,7 @@ export interface LoopbackVerificationOptions {
   openBrowser: (url: string) => Promise<void>;
   openInAppWindow?: (opts: InAppWindowOptions) => InAppWindowHandle;
   authMode?: LosslessAuthMode;
+  locale?: Locale;
   onRelayReady?: (relayUrl: string) => void;
   onStage?: (stage: LosslessVerifyStage) => void;
   signal?: AbortSignal;
@@ -75,32 +79,34 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function completePageHtml(label: string, ok: boolean): string {
-  const title = `Verify ${label}`;
+function completePageHtml(label: string, ok: boolean, locale: Locale): string {
+  const appName = GRIFFIN_BRAND.appName;
+  const title = desktopT(locale, 'lossless.pageTitle', { label });
   const text = ok
-    ? `${label} is verified. You can close this tab and return to Griffin.`
-    : 'Verification failed.';
+    ? desktopT(locale, 'lossless.pageDone', { label, appName })
+    : desktopT(locale, 'lossless.pageFailed');
   const autoClose = ok ? '<script>setTimeout(function(){try{window.close();}catch(_){}},400);</script>' : '';
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)} · Griffin</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;color:#f4f4f5;font:15px/1.55 system-ui,sans-serif}
+  return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><title>${escapeHtml(title)} · ${escapeHtml(appName)}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;color:#f4f4f5;font:15px/1.55 'Pretendard','Malgun Gothic',system-ui,sans-serif}
 main{text-align:center;max-width:440px;padding:32px;background:#18181b;border:1px solid rgba(255,255,255,.1);border-radius:16px}
 h1{margin:0 0 12px;font-size:20px}p{margin:0;color:#a1a1aa}</style></head><body><main><h1>${escapeHtml(title)}</h1>
 <p>${escapeHtml(text)}</p>${autoClose}</main></body></html>`;
 }
 
-function verifyPageHtml(label: string, challengeUrl: string, token: string): string {
-  const title = `Verify ${label}`;
-  const intro = 'A Cloudflare check opens in a small window. Complete it there and Griffin finishes by itself.';
-  const openBtn = 'Open the check';
-  const blocked = 'Your browser blocked the window. Press the button to open it.';
-  const popupClosedText = 'The check window was closed. Press the button below to open it again.';
-  const doneText = `${label} is verified. You can close this tab and return to Griffin.`;
+function verifyPageHtml(label: string, challengeUrl: string, token: string, locale: Locale): string {
+  const appName = GRIFFIN_BRAND.appName;
+  const title = desktopT(locale, 'lossless.pageTitle', { label });
+  const intro = desktopT(locale, 'lossless.pageIntro', { appName });
+  const openBtn = desktopT(locale, 'lossless.pageOpenBtn');
+  const blocked = desktopT(locale, 'lossless.pageBlocked');
+  const popupClosedText = desktopT(locale, 'lossless.pagePopupClosed');
+  const doneText = desktopT(locale, 'lossless.pageDone', { label, appName });
 
   const target = JSON.stringify(challengeUrl);
   const js = (value: string) => JSON.stringify(value);
 
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)} · Griffin</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;color:#f4f4f5;font:15px/1.55 system-ui,sans-serif}
+  return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><title>${escapeHtml(title)} · ${escapeHtml(appName)}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e10;color:#f4f4f5;font:15px/1.55 'Pretendard','Malgun Gothic',system-ui,sans-serif}
 main{text-align:center;max-width:440px;padding:32px;background:#18181b;border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
 h1{margin:0 0 12px;font-size:20px;font-weight:700}p{margin:0 0 22px;color:#a1a1aa}p.warn{color:#fca5a5}
 button{font:inherit;font-weight:600;padding:12px 24px;border:0;border-radius:999px;background:#fff;color:#09090b;cursor:pointer}
@@ -211,6 +217,7 @@ export async function runLoopbackVerification(
     openBrowser,
     openInAppWindow,
     authMode = 'external',
+    locale = DEFAULT_LOCALE,
     onRelayReady,
     onStage,
     signal,
@@ -274,10 +281,10 @@ export async function runLoopbackVerification(
         const received = params.get('grant');
         if (received && received.startsWith('gr_')) {
           pendingGrant = received;
-          bodyText = completePageHtml(label, true);
+          bodyText = completePageHtml(label, true, locale);
         } else {
           status = 400;
-          bodyText = completePageHtml(label, false);
+          bodyText = completePageHtml(label, false, locale);
         }
       } else if (params.get('t') !== token) {
         status = 404;
@@ -323,7 +330,7 @@ export async function runLoopbackVerification(
         lastHeartbeatMs = now();
         tabClosedAtMs = 0;
         reportStage('WAITING_BROWSER');
-        bodyText = verifyPageHtml(label, challengeUrl, token);
+        bodyText = verifyPageHtml(label, challengeUrl, token, locale);
       }
 
       const body = Buffer.from(bodyText, 'utf8');

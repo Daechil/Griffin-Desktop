@@ -4,6 +4,8 @@ import { useUpgrades } from '@/addons/upgrade';
 import { getCachedExclusiveCapabilities, useDesktopSettings, useExclusiveCapabilities } from '@/desktop';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
+// GRIFFIN: i18n
+import { useT, type I18nKey } from '@/i18n';
 import { qualityOf } from './quality';
 
 /** The phone's lossless wave (ic_lossless.xml, traced from Apple Music's glyph), at its own 15×8 size. */
@@ -249,19 +251,20 @@ const shine: CSSProperties = {
   color: 'transparent',
 };
 
-const LABELS = {
-  upgrading: 'Upgrading quality',
-  dolby: 'Dolby Atmos',
-  'hi-res': 'Hi-Res Lossless',
-  lossless: 'Lossless',
-  high: 'High quality',
-} as const;
+const LABEL_KEYS = {
+  upgrading: 'quality.upgrading',
+  dolby: 'quality.dolby',
+  'hi-res': 'quality.hiRes',
+  lossless: 'quality.lossless',
+  high: 'quality.high',
+} as const satisfies Record<string, I18nKey>;
 
 /**
  * The quality badge: full label under the full-screen seek bar, or a compact
  * icon indicator inside the miniplayer (`compact`).
  */
 export function QualityBadge({ className = '', compact = false }: { className?: string; compact?: boolean }) {
+  const t = useT();
   const stream = usePlayer((s) => s.nowPlaying?.stream ?? null);
   const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? null);
   const mixing = usePlayer((s) => s.mixing);
@@ -299,7 +302,11 @@ export function QualityBadge({ className = '', compact = false }: { className?: 
   if (!quality && !bitPerfect) return null;
   const confirmed = bitPerfect || quality === 'dolby' || quality === 'hi-res' || quality === 'lossless';
   const upgradingWave = !bitPerfect && quality === 'upgrading';
-  const label = bitPerfect ? 'Bit-Perfect' : upgradingToBitPerfect ? 'Upgrading To Bit-Perfect' : LABELS[quality!];
+  const label = bitPerfect
+    ? t('quality.bitPerfect')
+    : upgradingToBitPerfect
+      ? t('quality.upgradingBitPerfect')
+      : t(LABEL_KEYS[quality!]);
 
   const iconClass = compact
     ? confirmed || upgradingWave
@@ -331,8 +338,11 @@ export function QualityBadge({ className = '', compact = false }: { className?: 
   };
 
   const pipelineTitle = bitPerfect
-    ? `Bit-Perfect · ${getCachedExclusiveCapabilities().backendLabel}${exclusive?.deviceName ? ` (${exclusive.deviceName})` : ''} — Audio Pipeline`
-    : `${label} — Audio Pipeline`;
+    ? t('quality.pipelineBitPerfectTooltip', {
+        backend: getCachedExclusiveCapabilities().backendLabel,
+        device: exclusive?.deviceName ? ` (${exclusive.deviceName})` : '',
+      })
+    : t('quality.pipelineTooltip', { label });
 
   if (compact) {
     return (

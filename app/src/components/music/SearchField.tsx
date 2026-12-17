@@ -7,6 +7,8 @@ import { Artwork } from './Artwork';
 import { hrefFor } from './links';
 import { playTrack, toTrack } from './play';
 import { TrackMenu } from './TrackMenu';
+// GRIFFIN: i18n
+import { t as i18nT, useT } from '@/i18n';
 
 type Option = { kind: 'query'; text: string; typed: string; rest: string } | { kind: 'item'; item: MusicItem };
 
@@ -16,6 +18,7 @@ type Option = { kind: 'query'; text: string; typed: string; rest: string } | { k
  * Arrow keys move through it; Enter picks; Escape closes.
  */
 export function SearchField({ initial, onSearch }: { initial: string; onSearch: (query: string) => void }) {
+  const t = useT();
   const [value, setValue] = useState(initial);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -73,8 +76,8 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
           className="h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden"
           type="search"
           value={value}
-          placeholder="Artists, Songs, Lyrics, and More"
-          aria-label="Search"
+          placeholder={t('search.placeholder')}
+          aria-label={t('common.search')}
           role="combobox"
           aria-expanded={showList}
           aria-controls={listId}
@@ -104,7 +107,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
           <button
             type="button"
             className="absolute right-[9px] grid size-4 place-items-center rounded-full bg-tertiary text-page"
-            aria-label="Clear"
+            aria-label={t('common.clear')}
             onClick={() => {
               setValue('');
               input.current?.focus();
@@ -183,5 +186,15 @@ const lockupCols = 'grid-cols-[46px_minmax(0,1fr)]';
 const lockupMenuCols = 'grid-cols-[46px_minmax(0,1fr)_auto]';
 
 function kindLabel(kind: MusicItem['kind']): string {
-  return { song: 'Song', video: 'Video', album: 'Album', playlist: 'Playlist', 'spotify-playlist': 'Spotify Playlist', artist: 'Artist', episode: 'Episode', podcast: 'Podcast', unknown: '' }[kind];
+  return {
+    song: i18nT('kind.song'),
+    video: i18nT('kind.video'),
+    album: i18nT('kind.album'),
+    playlist: i18nT('kind.playlist'),
+    'spotify-playlist': i18nT('kind.spotify-playlist'),
+    artist: i18nT('kind.artist'),
+    episode: i18nT('kind.episode'),
+    podcast: i18nT('kind.podcast'),
+    unknown: '',
+  }[kind];
 }

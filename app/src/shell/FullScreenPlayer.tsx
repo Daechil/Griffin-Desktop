@@ -27,6 +27,8 @@ import { useUi } from '@/state/ui';
 import { desktop } from '@/desktop';
 import { useHasVideo } from '@/state/video';
 import { useLyrics } from '@/lyrics/useLyrics';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { Credits, PageLink, pageLink } from './Lcd';
 import { LyricsPanel, preloadLyricFont } from './LyricsPanel';
 import { MeshBackdrop } from './MeshBackdrop';
@@ -111,6 +113,7 @@ function useWindowFullScreen(open: boolean): { maximized: boolean; fullscreen: b
 
 /** The seek line under the track's names: thicker on hover, with the times beneath its ends. */
 function Scrubber({ paused = false }: { paused?: boolean }) {
+  const t = useT();
   const { bar, elapsed, remaining, mixLabel, dragging, handlers } = useScrubber(paused);
   const { sheenVisible } = useVersionSwitching();
   return (
@@ -154,7 +157,7 @@ function Scrubber({ paused = false }: { paused?: boolean }) {
           data-active={usePlayer((s) => s.mixing) || undefined}
           aria-hidden="true"
         >
-          Mixing
+          {t('player.mixing')}
         </span>
         <span ref={remaining} />
       </div>
@@ -170,6 +173,7 @@ const skip = `${transportButton} size-12 text-primary`;
 
 /** Shuffle, previous, play/pause, next, repeat. No volume: the pill keeps that. */
 function Transport() {
+  const t = useT();
   const hasTrack = usePlayer((s) => s.nowPlaying !== null);
   const playing = usePlayer((s) => s.status === 'playing');
   const statusLoading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
@@ -188,7 +192,7 @@ function Transport() {
     <div className="flex h-13 w-full items-center justify-between">
       <button
         className={toggle}
-        aria-label="Shuffle"
+        aria-label={t('common.shuffle')}
         aria-pressed={shuffle}
         onClick={() => (setShufflePulse((n) => n + 1), toggleShuffle())}
       >
@@ -197,7 +201,7 @@ function Transport() {
       <button
         className={skip}
         disabled={!hasTrack}
-        aria-label="Previous"
+        aria-label={t('common.previous')}
         onClick={previous}
       >
         <BackwardIcon size={40} pulse={prevPulse} />
@@ -205,7 +209,7 @@ function Transport() {
       <button
         className={`${transportButton} size-14 text-primary`}
         disabled={!hasTrack}
-        aria-label={loading ? 'Loading' : playing ? 'Pause' : 'Play'}
+        aria-label={loading ? t('common.loading') : playing ? t('common.pause') : t('common.play')}
         onClick={togglePlay}
       >
         {loading ? <PillLoader size={30} /> : <PlayPauseIcon playing={playing} size={48} />}
@@ -213,14 +217,14 @@ function Transport() {
       <button
         className={skip}
         disabled={!hasTrack || !hasNext}
-        aria-label="Next"
+        aria-label={t('common.next')}
         onClick={next}
       >
         <ForwardIcon size={40} pulse={nextPulse} />
       </button>
       <button
         className={toggle}
-        aria-label={repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'Repeat'}
+        aria-label={repeat === 'one' ? t('player.repeatOne') : repeat === 'all' ? t('player.repeatAll') : t('common.repeat')}
         aria-pressed={repeat !== 'off'}
         onClick={() => (setRepeatPulse((n) => n + 1), cycleRepeat())}
       >
@@ -353,6 +357,7 @@ function DeferredMotionArtwork({
  * beside the lyrics or Up Next, it takes the artwork's place at 16:9.
  */
 export function FullScreenPlayer() {
+  const t = useT();
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   // The queue's row for what's playing: it carries the album and each artist's channel.
   const track = usePlayer((s) => {
@@ -811,7 +816,7 @@ export function FullScreenPlayer() {
         className={`fixed inset-0 z-[calc(var(--z-contextual-menus)-2)] isolate overflow-hidden text-primary [contain:strict] [transform:translate3d(0,0,0)] [--art:min(32vw,calc(100dvh-330px),720px)] max-md:[--art:min(84vw,calc(100dvh-330px),420px)]${isClosing ? ' pointer-events-none' : ''}${theater && playing && idle ? ' cursor-none' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label="Now Playing"
+        aria-label={t('player.nowPlaying')}
         data-full-screen
         data-paused={!playing || undefined}
         onPointerMove={wake}
@@ -835,8 +840,8 @@ export function FullScreenPlayer() {
         type="button"
         data-fs-grabber
         className={`group/grabber absolute top-0 left-1/2 z-2 flex h-9 w-28 -translate-x-1/2 touch-none cursor-grab items-start justify-center pt-2.5 transition-opacity duration-300 focus-visible:outline-none active:cursor-grabbing${hidden}`}
-        aria-label="Minimize player"
-        title="Slide down or click to minimize"
+        aria-label={t('player.minimize')}
+        title={t('player.minimizeHint')}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -847,7 +852,7 @@ export function FullScreenPlayer() {
         <span className="h-1 w-9 rounded-pill bg-white/30 transition-[width,background-color] duration-150 group-hover/grabber:w-11 group-hover/grabber:bg-white/55 group-focus-visible/grabber:bg-white/65" />
       </button>
 
-      <button ref={close} data-fs-corner className={`${corner} top-4 left-5`} aria-label="Close" onClick={() => setFullScreen(false)}>
+      <button ref={close} data-fs-corner className={`${corner} top-4 left-5`} aria-label={t('common.close')} onClick={() => setFullScreen(false)}>
         <ChevronDown size={22} />
       </button>
       {/* The music video's quality, just inside the full-screen button. */}
@@ -874,7 +879,7 @@ export function FullScreenPlayer() {
         <button
           data-fs-corner
           className={`${corner} top-4 ${videoLyricsOpen ? 'right-5 sm:right-[360px]' : 'right-5'}`}
-          aria-label={windowFullScreen ? 'Exit full screen' : 'Enter full screen'}
+          aria-label={windowFullScreen ? t('player.exitFullScreen') : t('player.enterFullScreen')}
           onClick={toggleWindowFullScreen}
         >
           {windowFullScreen ? <Minimize size={18} /> : <Maximize size={18} />}
@@ -899,7 +904,7 @@ export function FullScreenPlayer() {
           className={
             theater ? 'flex w-[min(720px,100%)] min-w-0 flex-col' : `flex w-(--art) min-w-0 flex-col${column ? ' max-md:order-2 max-md:w-full' : ''}`
           }
-          aria-label="Player"
+          aria-label={t('player.region')}
         >
           <div ref={artSlotRef} className={`w-(--art)${column ? ' max-md:hidden' : ''}${theater ? ' hidden' : ''}`}>
             <div ref={artFlyRef} className="origin-center">
@@ -1018,7 +1023,7 @@ export function FullScreenPlayer() {
           <section
             data-fs-column
             className="flex min-h-0 self-stretch [contain:layout_style] md:pl-6"
-            aria-label="Lyrics"
+            aria-label={t('player.lyrics')}
           >
             {/* Mount unblurred lyrics right after the expand finishes, then enable line blur. */}
             {settled && <LyricsPanel variant="full" deferMs={0} paused={isClosing} noBlur={!blurReady || isClosing} />}
@@ -1029,7 +1034,7 @@ export function FullScreenPlayer() {
           <section
             data-fs-column
             className={`flex min-h-0 flex-col self-stretch [contain:layout_style] [mask-image:linear-gradient(180deg,#000_calc(100%-80px),transparent)]${fullScreenPhase === 'open' ? ' animate-column-in' : ''}`}
-            aria-label="Up Next"
+            aria-label={t('player.upNext')}
           >
             <UpNext />
           </section>
@@ -1041,7 +1046,7 @@ export function FullScreenPlayer() {
         <aside
           data-fs-column
           className="absolute inset-y-0 right-0 z-2 flex w-[340px] animate-slide-in flex-col border-l border-white/14 bg-[#121216]/60 shadow-[-12px_0_40px_rgba(0,0,0,0.45)] [backdrop-filter:saturate(2)_blur(28px)] will-change-transform [contain:layout_style] max-sm:w-full"
-          aria-label="Lyrics"
+          aria-label={t('player.lyrics')}
         >
           <LyricsPanel variant="panel" darkSurface deferMs={0} paused={isClosing} noBlur={!blurReady || isClosing} />
         </aside>
@@ -1050,7 +1055,7 @@ export function FullScreenPlayer() {
       <button
         data-fs-corner
         className={`${corner} bottom-5 left-5 aria-pressed:text-primary`}
-        aria-label="Lyrics"
+        aria-label={t('player.lyrics')}
         aria-pressed={showLyrics}
         onClick={() => togglePanel('lyrics')}
       >
@@ -1098,7 +1103,7 @@ export function FullScreenPlayer() {
         </div>
         <button
           className={`${chromeStyle} aria-pressed:text-primary`}
-          aria-label="Up Next"
+          aria-label={t('player.upNext')}
           aria-pressed={showQueue}
           onClick={() => togglePanel('queue')}
         >

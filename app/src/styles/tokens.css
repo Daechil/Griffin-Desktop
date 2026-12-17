@@ -11,7 +11,8 @@
 
 :root {
   /* ---- Type ------------------------------------------------------------ */
-  --font-family: 'DM Sans', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  /* GRIFFIN: Pretendard primary font stack for crisp Korean glyphs and balanced Latin metrics. */
+  --font-family: 'Pretendard', 'SF Pro Display', 'DM Sans', system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 
   /* font: <weight> <size>/<line-height> (report §10) */
   --header-emphasized: 700 34px / 40px var(--font-family);

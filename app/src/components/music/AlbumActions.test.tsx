@@ -231,20 +231,20 @@ describe('AlbumActions', () => {
       );
     });
     expect(host.querySelector('button[aria-label="Share album"]')).toBeNull();
-    const sortBtn = host.querySelector('button[aria-label="Sort album"]') as HTMLButtonElement;
+    const sortBtn = host.querySelector('button[aria-label="앨범 정렬"]') as HTMLButtonElement;
     expect(sortBtn).not.toBeNull();
     act(() => sortBtn.click());
     const menu = document.body.querySelector('[role="menu"]');
     expect(menu).not.toBeNull();
     const sortLabels = Array.from(menu!.querySelectorAll('[role="menuitemradio"]')).map((el) => el.textContent?.trim());
-    expect(sortLabels).toEqual(['Default order', 'Alphabetical (A to Z)', 'Alphabetical (Z to A)', 'Reverse order']);
+    expect(sortLabels).toEqual(['기본 순서', '제목순 (가나다 / A-Z)', '제목 역순 (Z-A)', '역순']);
     act(() => (menu!.querySelectorAll('[role="menuitemradio"]')[1] as HTMLButtonElement).click());
     expect(onChangeSort).toHaveBeenCalledWith('title-asc');
   });
 
   it('opens Android-parity menu and wires Add to playlist, Play next, Add to queue, Download all, and Share', async () => {
     const openMenu = () => {
-      const moreBtn = host.querySelector('button[aria-label="More options for Test Album"]') as HTMLButtonElement;
+      const moreBtn = host.querySelector('button[aria-label="Test Album 추가 옵션"]') as HTMLButtonElement;
       act(() => moreBtn.click());
     };
 
@@ -270,7 +270,7 @@ describe('AlbumActions', () => {
       );
     });
 
-    act(() => (host.querySelector('button[aria-label="Search album"]') as HTMLButtonElement).click());
+    act(() => (host.querySelector('button[aria-label="앨범 내 검색"]') as HTMLButtonElement).click());
     expect(onOpenSearch).toHaveBeenCalledTimes(1);
 
     // Empty search collapses when clicking outside; non-empty search stays open
@@ -317,14 +317,14 @@ describe('AlbumActions', () => {
         />,
       );
     });
-    expect(host.querySelector('input[aria-label="Filter songs in album"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="앨범 노래 필터링"]')).not.toBeNull();
     expect(host.textContent).toContain('1/2');
-    expect(host.querySelector('button[aria-label="Sort album"]')?.getAttribute('aria-hidden')).toBe('true');
+    expect(host.querySelector('button[aria-label="앨범 정렬"]')?.getAttribute('aria-hidden')).toBe('true');
     act(() => {
       document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     });
     expect(onCloseSearch).toHaveBeenCalledTimes(1);
-    act(() => (host.querySelector('button[aria-label="Close album search"]') as HTMLButtonElement).click());
+    act(() => (host.querySelector('button[aria-label="앨범 검색 닫기"]') as HTMLButtonElement).click());
     expect(onCloseSearch).toHaveBeenCalledTimes(2);
 
     act(() => {
@@ -352,7 +352,7 @@ describe('AlbumActions', () => {
     expect(menu).not.toBeNull();
 
     const items = Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(['Add to playlist', 'Play next', 'Add to queue', 'Download all', 'Share']);
+    expect(items).toEqual(['플레이리스트에 추가', '바로 다음에 재생', '재생목록에 추가', '모두 다운로드', '공유']);
 
     act(() => (menu!.querySelectorAll('[role="menuitem"]')[1] as HTMLButtonElement).click());
     expect(mockPlayNext).toHaveBeenCalledTimes(1);
@@ -361,12 +361,12 @@ describe('AlbumActions', () => {
       thumbnail: 'https://example.com/art.jpg',
       artists: [{ id: 'UC_MAIN', name: 'Main Artist' }],
     });
-    expect(mockToast).toHaveBeenCalledWith('Playing next');
+    expect(mockToast).toHaveBeenCalledWith('바로 다음에 재생해요');
 
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[2] as HTMLButtonElement).click());
     expect(mockAddToQueue).toHaveBeenCalledTimes(1);
-    expect(mockToast).toHaveBeenCalledWith('Added to queue');
+    expect(mockToast).toHaveBeenCalledWith('재생목록에 추가했어요');
 
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[0] as HTMLButtonElement).click());
@@ -403,7 +403,7 @@ describe('AlbumActions', () => {
 
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[4] as HTMLButtonElement).click());
-    expect(mockCopyText).toHaveBeenCalledWith('https://music.youtube.com/browse/MPREb_123', 'Link copied');
+    expect(mockCopyText).toHaveBeenCalledWith('https://music.youtube.com/browse/MPREb_123', '링크를 복사했어요');
   });
 
   it('shows Apple-style header progress stop button and menu cancel row while album downloads, and Remove when complete', async () => {
@@ -442,19 +442,19 @@ describe('AlbumActions', () => {
 
     renderBar();
 
-    const headerCancelBtn = host.querySelector('button[aria-label="Cancel download for Test Album"]') as HTMLButtonElement;
+    const headerCancelBtn = host.querySelector('button[aria-label="Test Album 다운로드 취소"]') as HTMLButtonElement;
     expect(headerCancelBtn).not.toBeNull();
     expect(headerCancelBtn.title).toContain('75%');
     act(() => headerCancelBtn.click());
     expect(mockCancelAlbumDownload).toHaveBeenCalledWith('MPREb_123');
 
-    act(() => (host.querySelector('button[aria-label="More options for Test Album"]') as HTMLButtonElement).click());
+    act(() => (host.querySelector('button[aria-label="Test Album 추가 옵션"]') as HTMLButtonElement).click());
     const menu = document.body.querySelector('[role="menu"]')!;
-    expect(menu.textContent).toContain('Downloading');
-    expect(menu.textContent).toContain('1 of 2 songs');
-    expect(menu.textContent).toContain('75% · Cancel');
+    expect(menu.textContent).toContain('다운로드 중');
+    expect(menu.textContent).toContain('2곡 중 1곡');
+    expect(menu.textContent).toContain('75% · 취소');
     const cancelMenuRow = Array.from(menu.querySelectorAll('[role="menuitem"]')).find((el) =>
-      el.textContent?.includes('Downloading'),
+      el.textContent?.includes('다운로드 중'),
     ) as HTMLButtonElement;
     act(() => cancelMenuRow.click());
     expect(mockCancelAlbumDownload).toHaveBeenCalledTimes(2);
@@ -464,12 +464,12 @@ describe('AlbumActions', () => {
     mockDownloadsStore.active = {};
     mockDownloadsStore.downloaded = { v1: 'C:\\Music\\BitChord\\songs\\v1.m4a', v2: 'C:\\Music\\BitChord\\songs\\v2.m4a' };
     renderBar();
-    expect(host.querySelector('button[aria-label="Cancel download for Test Album"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Test Album 다운로드 취소"]')).toBeNull();
     const downloadedMenu = document.body.querySelector('[role="menu"]')!;
-    expect(downloadedMenu.textContent).toContain('Downloaded');
-    expect(downloadedMenu.textContent).toContain('Remove');
+    expect(downloadedMenu.textContent).toContain('다운로드됨');
+    expect(downloadedMenu.textContent).toContain('제거');
     const removeRow = Array.from(downloadedMenu.querySelectorAll('[role="menuitem"]')).find((el) =>
-      el.textContent?.includes('Downloaded'),
+      el.textContent?.includes('다운로드됨'),
     ) as HTMLButtonElement;
     act(() => removeRow.click());
     expect(mockRemoveAlbumDownloads).toHaveBeenCalledWith('Test Album', expect.any(Array));
@@ -496,9 +496,9 @@ describe('AlbumActions', () => {
         />,
       );
     });
-    act(() => (host.querySelector('button[aria-label="More options for Test Album"]') as HTMLButtonElement).click());
+    act(() => (host.querySelector('button[aria-label="Test Album 추가 옵션"]') as HTMLButtonElement).click());
     const items = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(['Play next', 'Add to queue', 'Download all', 'Share']);
+    expect(items).toEqual(['바로 다음에 재생', '재생목록에 추가', '모두 다운로드', '공유']);
   });
 });
 
@@ -535,13 +535,13 @@ describe('ArtistPage Back & Share buttons', () => {
     expect(iconColor).not.toBe('#ff5533');
     expect(useArtistIconColor).toHaveBeenCalledWith('#ff5533');
 
-    const shareBtn = host.querySelector('button[aria-label="Share artist"]') as HTMLButtonElement;
+    const shareBtn = host.querySelector('button[aria-label="아티스트 공유"]') as HTMLButtonElement;
     expect(shareBtn).not.toBeNull();
     expect(shareBtn.className).toContain(overlayGlassButtonClass);
     expect(shareBtn.className).toContain('right-(--body-gutter)');
     expect(shareBtn.className).toContain('top-[52px]');
     act(() => shareBtn.click());
-    expect(mockCopyText).toHaveBeenCalledWith('https://music.youtube.com/channel/UC_ARTIST_99', 'Link copied');
+    expect(mockCopyText).toHaveBeenCalledWith('https://music.youtube.com/channel/UC_ARTIST_99', '링크를 복사했어요');
   });
 
   it('keeps crisp luminous overlay icons even when page background is static white', () => {

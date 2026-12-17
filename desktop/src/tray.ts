@@ -13,6 +13,9 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
+// GRIFFIN: shared locale + Electron Main i18n
+import { DEFAULT_LOCALE, isLocale, type Locale } from '@bitchord/shared/i18n';
+import { desktopT, getTrayPopupStrings } from './i18n';
 import { FileStorage } from './storage';
 import { configSet } from './configStore';
 import { isPreReleaseVersion } from './griffin/updateSemver';
@@ -30,6 +33,8 @@ export interface DesktopSettings {
   bitPerfectAutoExternalOnly: boolean;
   // GRIFFIN: opt-in/out of prerelease builds from Daechil/Griffin-Desktop (defaults to running channel).
   betaUpdates: boolean;
+  // GRIFFIN: UI language synced with renderer ('ko' default).
+  language: Locale;
 }
 
 export type TrayRepeatMode = 'off' | 'all' | 'one';
@@ -92,6 +97,7 @@ const DEFAULTS: DesktopSettings = {
   bitPerfectDeviceId: null,
   bitPerfectAutoExternalOnly: true,
   betaUpdates: false,
+  language: DEFAULT_LOCALE,
 };
 const TRAY_POPUP_WIDTH = 268;
 const TRAY_POPUP_DEFAULT_HEIGHT = 290;
@@ -105,12 +111,24 @@ function settingsStore(): FileStorage {
 
 export async function desktopSettings(): Promise<DesktopSettings> {
   const stored = (await settingsStore().get('settings')).settings as Partial<DesktopSettings> | undefined;
-  return { ...DEFAULTS, betaUpdates: defaultBetaUpdates(), ...stored };
+  return {
+    ...DEFAULTS,
+    betaUpdates: defaultBetaUpdates(),
+    ...stored,
+    language: isLocale(stored?.language) ? stored.language : DEFAULT_LOCALE,
+  };
 }
 
 let current: DesktopSettings = { ...DEFAULTS };
 /** The settings as last read, for the window's close handler (which can't wait). */
 export const settingsNow = () => current;
+
+// GRIFFIN: notify Main-process listeners (e.g. Windows thumbar) when UI language changes.
+const languageListeners = new Set<(locale: Locale) => void>();
+export function onDesktopLanguageChange(listener: (locale: Locale) => void): () => void {
+  languageListeners.add(listener);
+  return () => languageListeners.delete(listener);
+}
 
 export function flushDesktopSettings(): void {
   store?.flush();
@@ -264,7 +282,9 @@ export interface TrayMenuCallbacks {
 export function buildTrayMenuTemplate(
   state: TrayPlaybackState,
   callbacks: TrayMenuCallbacks,
+  locale: Locale = current.language,
 ): MenuItemConstructorOptions[] {
+  const t = (key: Parameters<typeof desktopT>[1], params?: Parameters<typeof desktopT>[2]) => desktopT(locale, key, params);
   const items: MenuItemConstructorOptions[] = [];
 
   if (state.hasTrack && state.title) {
@@ -276,31 +296,31 @@ export function buildTrayMenuTemplate(
   }
 
   items.push(
-    { label: state.playing ? 'Pause' : 'Play', enabled: state.hasTrack, click: () => callbacks.onAction('togglePlay') },
-    { label: 'Previous', enabled: state.hasTrack, click: () => callbacks.onAction('previous') },
-    { label: 'Next', enabled: state.hasNext, click: () => callbacks.onAction('next') },
+    { label: state.playing ? t('tray.pause') : t('tray.play'), enabled: state.hasTrack, click: () => callbacks.onAction('togglePlay') },
+    { label: t('tray.previous'), enabled: state.hasTrack, click: () => callbacks.onAction('previous') },
+    { label: t('tray.next'), enabled: state.hasNext, click: () => callbacks.onAction('next') },
     { type: 'separator' },
-    { label: 'Shuffle', type: 'checkbox', checked: state.shuffle, click: () => callbacks.onAction('toggleShuffle') },
+    { label: t('tray.shuffle'), type: 'checkbox', checked: state.shuffle, click: () => callbacks.onAction('toggleShuffle') },
     {
-      label: 'Repeat',
+      label: t('tray.repeat'),
       submenu: [
-        { label: 'Off', type: 'radio', checked: state.repeat === 'off', click: () => callbacks.onAction('repeatOff') },
-        { label: 'Repeat All', type: 'radio', checked: state.repeat === 'all', click: () => callbacks.onAction('repeatAll') },
-        { label: 'Repeat One', type: 'radio', checked: state.repeat === 'one', click: () => callbacks.onAction('repeatOne') },
+        { label: t('tray.repeatOff'), type: 'radio', checked: state.repeat === 'off', click: () => callbacks.onAction('repeatOff') },
+        { label: t('tray.repeatAll'), type: 'radio', checked: state.repeat === 'all', click: () => callbacks.onAction('repeatAll') },
+        { label: t('tray.repeatOne'), type: 'radio', checked: state.repeat === 'one', click: () => callbacks.onAction('repeatOne') },
       ],
     },
-    { label: state.muted ? 'Unmute' : 'Mute', type: 'checkbox', checked: state.muted, click: () => callbacks.onAction('toggleMute') },
+    { label: state.muted ? t('tray.unmute') : t('tray.mute'), type: 'checkbox', checked: state.muted, click: () => callbacks.onAction('toggleMute') },
     { type: 'separator' },
-    { label: `Open ${GRIFFIN_BRAND.appName}`, click: callbacks.onShow },
+    { label: t('tray.openApp', { appName: GRIFFIN_BRAND.appName }), click: callbacks.onShow },
   );
 
   if (callbacks.windowVisible) {
-    items.push({ label: 'Minimize to Tray', click: callbacks.onHide });
+    items.push({ label: t('tray.minimizeToTray'), click: callbacks.onHide });
   }
 
   items.push(
     { type: 'separator' },
-    { label: `Quit ${GRIFFIN_BRAND.appName}`, click: callbacks.onQuit },
+    { label: t('tray.quitApp', { appName: GRIFFIN_BRAND.appName }), click: callbacks.onQuit },
   );
 
   return items;
@@ -316,6 +336,9 @@ function popupPayload() {
   return {
     ...playbackState,
     windowVisible: isWindowVisible(trayWindowGetter?.() ?? null),
+    // GRIFFIN: pass active locale & localized tray popup labels live to tray.html.
+    language: current.language,
+    strings: getTrayPopupStrings(current.language),
   };
 }
 
@@ -351,13 +374,17 @@ export function resolveTrayRpc(raw: unknown): void {
 function callMainTrayRpc(payload: { type: 'getPlaylists' } | { type: 'addToPlaylist'; playlistId: string }): Promise<unknown> {
   const win = trayWindowGetter?.();
   if (!win || win.isDestroyed()) {
-    return Promise.resolve({ ok: false, playlists: [], error: 'BitChord window is not ready' });
+    return Promise.resolve({
+      ok: false,
+      playlists: [],
+      error: desktopT(current.language, 'tray.windowNotReady', { appName: GRIFFIN_BRAND.appName }),
+    });
   }
   const id = nextRpcId++;
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pendingRpc.delete(id);
-      resolve({ ok: false, playlists: [], error: 'Timed out' });
+      resolve({ ok: false, playlists: [], error: desktopT(current.language, 'tray.timedOut') });
     }, 12_000);
     pendingRpc.set(id, { resolve, timer });
     win.webContents.send('bitchord-playback:tray-rpc', { id, ...payload });
@@ -379,7 +406,7 @@ function installTrayPopupIpc(): void {
 
   ipcMain.handle('bitchord-tray:add-to-playlist', async (event, playlistId: unknown) => {
     if (!isPopup(event) || typeof playlistId !== 'string' || !playlistId.trim()) {
-      return { ok: false, error: 'Invalid playlist' };
+      return { ok: false, error: desktopT(current.language, 'tray.invalidPlaylist') };
     }
     return callMainTrayRpc({ type: 'addToPlaylist', playlistId });
   });
@@ -576,10 +603,12 @@ export async function setUpTray(
   current = await desktopSettings();
   syncTray(getWindow, create);
   return async (change) => {
+    const prevLanguage = current.language;
     current = {
       ...current,
       ...(typeof change.closeToTray === 'boolean' && { closeToTray: change.closeToTray }),
       ...(typeof change.betaUpdates === 'boolean' && { betaUpdates: change.betaUpdates }),
+      ...(isLocale(change.language) && { language: change.language }),
       ...(typeof change.bitPerfectAudio === 'boolean' && { bitPerfectAudio: change.bitPerfectAudio }),
       ...(typeof change.bitPerfectAutoExternalOnly === 'boolean' && {
         bitPerfectAutoExternalOnly: change.bitPerfectAutoExternalOnly,
@@ -594,6 +623,16 @@ export async function setUpTray(
     await settingsStore().set({ settings: current });
     configSet({ desktop: current });
     syncTray(getWindow, create);
+    if (current.language !== prevLanguage) {
+      refreshTrayMenu();
+      for (const listener of languageListeners) {
+        try {
+          listener(current.language);
+        } catch {
+          // Ignore listener error.
+        }
+      }
+    }
     return current;
   };
 }
@@ -611,8 +650,8 @@ export function closeToTray(window: BrowserWindow, event: Electron.Event): void 
     if (seen || process.platform !== 'win32' || !tray) return;
     tray.displayBalloon({
       iconType: 'info',
-      title: `${GRIFFIN_BRAND.appName} is still running`,
-      content: `Music keeps playing. Click the tray icon to bring ${GRIFFIN_BRAND.appName} back, or right-click it to quit.`,
+      title: desktopT(current.language, 'tray.balloonTitle', { appName: GRIFFIN_BRAND.appName }),
+      content: desktopT(current.language, 'tray.balloonContent', { appName: GRIFFIN_BRAND.appName }),
     });
     await settingsStore().set({ trayHintShown: true });
   })();

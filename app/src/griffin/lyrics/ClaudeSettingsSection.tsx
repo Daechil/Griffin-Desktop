@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
 import { desktop } from '@/desktop';
+import { useT, type I18nKey } from '@/i18n';
 import { useGriffinTranslationSettings } from './translationSettings';
 import {
   CLAUDE_HAIKU,
@@ -29,16 +30,16 @@ const smallBtn =
 const primaryBtn =
   'flex-none rounded-pill bg-key-bg px-3.5 py-1.5 type-callout-emphasized text-white disabled:opacity-45';
 
-const LANGUAGE_OPTIONS = [
-  { value: '', label: 'Follow app language' },
-  { value: 'ko', label: 'Korean (ko)' },
-  { value: 'en', label: 'English (en)' },
-  { value: 'ja', label: 'Japanese (ja)' },
-  { value: 'zh-CN', label: 'Chinese Simplified (zh-CN)' },
-  { value: 'zh-TW', label: 'Chinese Traditional (zh-TW)' },
-  { value: 'es', label: 'Spanish (es)' },
-  { value: 'fr', label: 'French (fr)' },
-  { value: 'de', label: 'German (de)' },
+const LANGUAGE_OPTIONS: { value: string; labelKey: I18nKey }[] = [
+  { value: '', labelKey: 'aiLyrics.langFollowApp' },
+  { value: 'ko', labelKey: 'aiLyrics.langKo' },
+  { value: 'en', labelKey: 'aiLyrics.langEn' },
+  { value: 'ja', labelKey: 'aiLyrics.langJa' },
+  { value: 'zh-CN', labelKey: 'aiLyrics.langZhCn' },
+  { value: 'zh-TW', labelKey: 'aiLyrics.langZhTw' },
+  { value: 'es', labelKey: 'aiLyrics.langEs' },
+  { value: 'fr', labelKey: 'aiLyrics.langFr' },
+  { value: 'de', labelKey: 'aiLyrics.langDe' },
 ];
 
 function formatBytes(bytes: number): string {
@@ -56,6 +57,7 @@ function formatUsd(usd: number): string {
  * Strictly never displays or fetches raw stored API keys.
  */
 export function ClaudeSettingsSection() {
+  const t = useT();
   const settings = useGriffinTranslationSettings();
   const api = desktop?.griffinClaude;
 
@@ -151,19 +153,14 @@ export function ClaudeSettingsSection() {
 
   return (
     <div data-claude-settings-section="">
-      <h3 className={section}>AI Lyrics &amp; Translation</h3>
-      <p className={note}>
-        Translate lyrics, show Hangul/romaji readings, add Japanese furigana, and inspect song meanings.
-        Claude API keys stay encrypted in OS secure storage and never leave the desktop process.
-      </p>
+      <h3 className={section}>{t('aiLyrics.sectionTitle')}</h3>
+      <p className={note}>{t('aiLyrics.sectionNote')}</p>
 
       <div className={group}>
         <div className={row}>
           <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">Use Claude for lyrics</div>
-            <div className="type-callout text-secondary">
-              Falls back automatically to Google Translate when off, over budget, or unavailable.
-            </div>
+            <div className="type-body-emphasized">{t('aiLyrics.useClaudeTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.useClaudeDetail')}</div>
           </div>
           <LiquidSwitch checked={settings.claudeEnabled} onChange={settings.setClaudeEnabled} />
         </div>
@@ -171,15 +168,15 @@ export function ClaudeSettingsSection() {
         {api && (
           <div className={`${row} flex-col items-stretch gap-2.5`}>
             <div className="flex items-center justify-between gap-2">
-              <span className="type-body-emphasized">Anthropic API Key</span>
+              <span className="type-body-emphasized">{t('aiLyrics.apiKeyTitle')}</span>
               <span className="type-callout text-secondary">
                 {status?.modelGone
-                  ? 'Model retired · update app'
+                  ? t('aiLyrics.statusModelGone')
                   : status?.keyRejected
-                    ? 'Key rejected'
+                    ? t('aiLyrics.statusKeyRejected')
                     : status?.hasKey
-                      ? 'Encrypted & saved'
-                      : 'Not set'}
+                      ? t('aiLyrics.statusSaved')
+                      : t('aiLyrics.statusNotSet')}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -187,8 +184,8 @@ export function ClaudeSettingsSection() {
                 type="password"
                 autoComplete="off"
                 className={inputClass}
-                aria-label="Anthropic API key"
-                placeholder={status?.hasKey ? 'Enter new sk-ant-... key to replace' : 'sk-ant-...'}
+                aria-label={t('aiLyrics.apiKeyAria')}
+                placeholder={status?.hasKey ? t('aiLyrics.keyPlaceholderReplace') : 'sk-ant-...'}
                 value={keyInput}
                 onChange={(e) => setKeyInput(e.currentTarget.value)}
               />
@@ -198,7 +195,7 @@ export function ClaudeSettingsSection() {
                 disabled={keyBusy || !keyInput.trim()}
                 onClick={() => void saveApiKey()}
               >
-                Save
+                {t('common.save')}
               </button>
               {status?.hasKey && (
                 <button
@@ -207,15 +204,15 @@ export function ClaudeSettingsSection() {
                   disabled={keyBusy}
                   onClick={() => void clearApiKey()}
                 >
-                  Clear
+                  {t('common.clear')}
                 </button>
               )}
             </div>
             {status?.keyRejected && (
               <div className="flex items-center justify-between gap-2 rounded-[10px] bg-red/15 px-3 py-2 type-callout text-red">
-                <span>Anthropic rejected this key or its credit balance is empty.</span>
+                <span>{t('aiLyrics.keyRejectedNote')}</span>
                 <button type="button" className="font-semibold underline" onClick={() => void retryRejectedKey()}>
-                  Try again
+                  {t('common.retry')}
                 </button>
               </div>
             )}
@@ -226,138 +223,138 @@ export function ClaudeSettingsSection() {
         )}
 
         <div className={row}>
-          <span className="type-body-emphasized">Claude Model</span>
+          <span className="type-body-emphasized">{t('aiLyrics.modelTitle')}</span>
           <select
             className={selectClass}
-            aria-label="Claude model"
+            aria-label={t('aiLyrics.modelAria')}
             value={settings.claudeModel}
             onChange={(e) => settings.setClaudeModel(e.currentTarget.value as ClaudeModelId)}
           >
-            <option value={CLAUDE_HAIKU}>Claude Haiku 5.5 (Fast &amp; low cost)</option>
-            <option value={CLAUDE_SONNET}>Claude Sonnet 5.5 (Higher quality)</option>
+            <option value={CLAUDE_HAIKU}>{t('aiLyrics.modelHaiku')}</option>
+            <option value={CLAUDE_SONNET}>{t('aiLyrics.modelSonnet')}</option>
           </select>
         </div>
 
         <div className={row}>
-          <span className="type-body-emphasized">Target Language</span>
+          <span className="type-body-emphasized">{t('aiLyrics.targetLanguageTitle')}</span>
           <select
             className={selectClass}
-            aria-label="Translation target language"
+            aria-label={t('aiLyrics.targetLanguageAria')}
             value={settings.translationLanguage}
             onChange={(e) => settings.setTranslationLanguage(e.currentTarget.value)}
           >
             {LANGUAGE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey)}
               </option>
             ))}
           </select>
         </div>
 
         <div className={row}>
-          <span className="type-body-emphasized">Speech Register</span>
+          <span className="type-body-emphasized">{t('aiLyrics.speechTitle')}</span>
           <select
             className={selectClass}
-            aria-label="Translation speech register"
+            aria-label={t('aiLyrics.speechAria')}
             value={settings.translationSpeech}
             onChange={(e) => settings.setTranslationSpeech(e.currentTarget.value as TranslationSpeech)}
           >
-            <option value="auto">Auto</option>
-            <option value="casual">Casual</option>
-            <option value="polite">Polite</option>
+            <option value="auto">{t('aiLyrics.speechAuto')}</option>
+            <option value="casual">{t('aiLyrics.speechCasual')}</option>
+            <option value="polite">{t('aiLyrics.speechPolite')}</option>
           </select>
         </div>
 
         <div className={row}>
-          <span className="type-body-emphasized">Translation Style</span>
+          <span className="type-body-emphasized">{t('aiLyrics.styleTitle')}</span>
           <select
             className={selectClass}
-            aria-label="Translation mode"
+            aria-label={t('aiLyrics.styleAria')}
             value={settings.translationMode}
             onChange={(e) => settings.setTranslationMode(e.currentTarget.value as TranslationMode)}
           >
-            <option value="natural">Natural (lyric feel)</option>
-            <option value="literal">Literal (word-faithful)</option>
+            <option value="natural">{t('aiLyrics.styleNatural')}</option>
+            <option value="literal">{t('aiLyrics.styleLiteral')}</option>
           </select>
         </div>
 
         <div className={row}>
-          <span className="type-body-emphasized">Pronunciation Mode</span>
+          <span className="type-body-emphasized">{t('aiLyrics.pronunciationTitle')}</span>
           <select
             className={selectClass}
-            aria-label="Pronunciation mode"
+            aria-label={t('aiLyrics.pronunciationAria')}
             value={settings.pronunciationMode}
             onChange={(e) => settings.setPronunciationMode(e.currentTarget.value as PronunciationMode)}
           >
-            <option value="free">Free Hangul (offline)</option>
-            <option value="claude">Claude (sing-along)</option>
-            <option value="romaji">Romaji (Latin)</option>
+            <option value="free">{t('aiLyrics.pronunciationFree')}</option>
+            <option value="claude">{t('aiLyrics.pronunciationClaude')}</option>
+            <option value="romaji">{t('aiLyrics.pronunciationRomaji')}</option>
           </select>
         </div>
 
         <div className={row}>
-          <span className="type-body-emphasized">Sub-line Size</span>
+          <span className="type-body-emphasized">{t('aiLyrics.subLineSizeTitle')}</span>
           <select
             className={selectClass}
-            aria-label="Sub-line size"
+            aria-label={t('aiLyrics.subLineSizeAria')}
             value={String(settings.subLineSize)}
             onChange={(e) => settings.setSubLineSize(Number(e.currentTarget.value) as SubLineSize)}
           >
-            <option value="0">Compact</option>
-            <option value="1">Normal</option>
-            <option value="2">Large</option>
+            <option value="0">{t('aiLyrics.sizeCompact')}</option>
+            <option value="1">{t('aiLyrics.sizeNormal')}</option>
+            <option value="2">{t('aiLyrics.sizeLarge')}</option>
           </select>
         </div>
 
         <div className={row}>
           <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">Auto-translate foreign songs</div>
-            <div className="type-callout text-secondary">Automatically skips songs already in your script.</div>
+            <div className="type-body-emphasized">{t('aiLyrics.autoTranslateTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.autoTranslateDetail')}</div>
           </div>
           <LiquidSwitch checked={settings.autoTranslate} onChange={settings.setAutoTranslate} />
         </div>
 
         <div className={row}>
           <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">Hangul furigana over kanji</div>
-            <div className="type-callout text-secondary">Off uses standard hiragana furigana.</div>
+            <div className="type-body-emphasized">{t('aiLyrics.furiganaHangulTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.furiganaHangulDetail')}</div>
           </div>
           <LiquidSwitch checked={settings.furiganaHangul} onChange={settings.setFuriganaHangul} />
         </div>
 
         <div className={row}>
           <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">Research song background</div>
-            <div className="type-callout text-secondary">Uses web search (wikis first) for puns and context.</div>
+            <div className="type-body-emphasized">{t('aiLyrics.songBackgroundTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.songBackgroundDetail')}</div>
           </div>
           <LiquidSwitch checked={settings.songBackground} onChange={settings.setSongBackground} />
         </div>
 
         <div className={row}>
           <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">Widen web search on miss</div>
-            <div className="type-callout text-secondary">Search the broader web once if song wikis have nothing.</div>
+            <div className="type-body-emphasized">{t('aiLyrics.widenSearchTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.widenSearchDetail')}</div>
           </div>
           <LiquidSwitch checked={settings.widenWhenMissing} onChange={settings.setWidenWhenMissing} />
         </div>
 
         <div className={row}>
           <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">Sonnet stand-in on Haiku refusal</div>
-            <div className="type-callout text-secondary">Retry once with Sonnet before falling back to Google.</div>
+            <div className="type-body-emphasized">{t('aiLyrics.sonnetStandInTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.sonnetStandInDetail')}</div>
           </div>
           <LiquidSwitch checked={settings.sonnetStandIn} onChange={settings.setSonnetStandIn} />
         </div>
 
         <div className={`${row} flex-col items-stretch gap-2`}>
           <label className="type-body-emphasized" htmlFor="griffin-listener-instructions">
-            Listener Instructions
+            {t('aiLyrics.listenerInstructionsTitle')}
           </label>
           <textarea
             id="griffin-listener-instructions"
             rows={2}
             className={`${inputClass} resize-none`}
-            placeholder="Optional guidance for Claude (e.g. keep character names untranslated)"
+            placeholder={t('aiLyrics.listenerInstructionsPlaceholder')}
             value={settings.listenerInstructions}
             onChange={(e) => settings.setListenerInstructions(e.currentTarget.value)}
           />
@@ -366,16 +363,19 @@ export function ClaudeSettingsSection() {
 
       {api && usage && (
         <>
-          <h3 className={section}>Monthly Claude Usage</h3>
+          <h3 className={section}>{t('aiLyrics.monthlyUsageTitle')}</h3>
           <div className={group}>
             <div className={`${row} flex-col items-stretch gap-2.5`}>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="type-body-emphasized">
                   {usage.month}: {formatUsd(usage.estimatedUsd)}
-                  {usage.monthlyLimitUsd > 0 ? ` / ${formatUsd(usage.monthlyLimitUsd)}` : ' (Unlimited)'}
+                  {usage.monthlyLimitUsd > 0 ? ` / ${formatUsd(usage.monthlyLimitUsd)}` : t('aiLyrics.unlimited')}
                 </span>
                 <span className="type-callout text-secondary">
-                  {usage.inputTokens.toLocaleString()} in · {usage.outputTokens.toLocaleString()} out
+                  {t('aiLyrics.tokenCounts', {
+                    input: usage.inputTokens.toLocaleString(),
+                    output: usage.outputTokens.toLocaleString(),
+                  })}
                 </span>
               </div>
               {usage.monthlyLimitUsd > 0 && (
@@ -388,19 +388,19 @@ export function ClaudeSettingsSection() {
               )}
               {usage.previousMonthUsd !== null && (
                 <p className="type-callout text-secondary">
-                  Previous month: {formatUsd(usage.previousMonthUsd)}
+                  {t('aiLyrics.previousMonth', { amount: formatUsd(usage.previousMonthUsd) })}
                 </p>
               )}
             </div>
 
             <div className={row}>
               <div className="flex items-center gap-2">
-                <span className="type-body-emphasized">Monthly Limit (USD)</span>
+                <span className="type-body-emphasized">{t('aiLyrics.monthlyLimitTitle')}</span>
                 <input
                   type="number"
                   min="0"
                   step="0.5"
-                  aria-label="Monthly USD budget limit"
+                  aria-label={t('aiLyrics.monthlyLimitAria')}
                   className="w-24 rounded-[10px] border-0 bg-quaternary px-2.5 py-1 type-callout text-primary outline-none"
                   value={limitInput}
                   onChange={(e) => setLimitInput(e.currentTarget.value)}
@@ -408,10 +408,10 @@ export function ClaudeSettingsSection() {
               </div>
               <div className="flex items-center gap-2">
                 <button type="button" className={smallBtn} onClick={() => void saveLimit()}>
-                  Save Limit
+                  {t('aiLyrics.saveLimit')}
                 </button>
                 <button type="button" className={smallBtn} onClick={() => void resetMonth()}>
-                  Reset
+                  {t('common.reset')}
                 </button>
               </div>
             </div>
@@ -421,22 +421,26 @@ export function ClaudeSettingsSection() {
 
       {api && cacheStats && (
         <>
-          <h3 className={section}>Lyrics Cache &amp; Diagnostics</h3>
+          <h3 className={section}>{t('aiLyrics.cacheDiagTitle')}</h3>
           <div className={group}>
             <div className={row}>
               <div className="min-w-0 flex-1">
-                <div className="type-body-emphasized">Stored AI Lyrics</div>
+                <div className="type-body-emphasized">{t('aiLyrics.storedTitle')}</div>
                 <div className="type-callout text-secondary">
-                  Kept: {cacheStats.keptFiles} ({formatBytes(cacheStats.keptBytes)}) · Meanings:{' '}
-                  {cacheStats.meaningFiles} · Backgrounds: {cacheStats.backgroundFiles}
+                  {t('aiLyrics.storedSummary', {
+                    kept: cacheStats.keptFiles,
+                    bytes: formatBytes(cacheStats.keptBytes),
+                    meanings: cacheStats.meaningFiles,
+                    backgrounds: cacheStats.backgroundFiles,
+                  })}
                 </div>
               </div>
               <div className="flex flex-none items-center gap-2">
                 <button type="button" className={smallBtn} onClick={() => void clearCache('cache')}>
-                  Clear Temp
+                  {t('aiLyrics.clearTemp')}
                 </button>
                 <button type="button" className={smallBtn} onClick={() => void clearCache('all')}>
-                  Clear All
+                  {t('aiLyrics.clearAll')}
                 </button>
               </div>
             </div>
@@ -448,19 +452,19 @@ export function ClaudeSettingsSection() {
                   className="type-body-emphasized text-key hover:underline"
                   onClick={() => setShowDiagnostics((v) => !v)}
                 >
-                  {showDiagnostics ? 'Hide Diagnostics Log' : 'Show Diagnostics Log'}
+                  {showDiagnostics ? t('aiLyrics.hideDiag') : t('aiLyrics.showDiag')}
                 </button>
                 {showDiagnostics && (
                   <div className="flex items-center gap-2">
                     <button type="button" className={smallBtn} onClick={() => void refreshDiagnostics()}>
-                      Refresh
+                      {t('aiLyrics.refresh')}
                     </button>
                     <button
                       type="button"
                       className={smallBtn}
                       onClick={() => void api.clearDiagnostics().then(refreshDiagnostics)}
                     >
-                      Clear Log
+                      {t('aiLyrics.clearLog')}
                     </button>
                   </div>
                 )}
@@ -469,7 +473,7 @@ export function ClaudeSettingsSection() {
               {showDiagnostics && (
                 <div className="max-h-48 overflow-y-auto rounded-[10px] bg-black/20 p-2.5 font-mono text-[11px] text-secondary">
                   {diagnostics.length === 0 ? (
-                    <p>No Claude requests recorded yet.</p>
+                    <p>{t('aiLyrics.noDiag')}</p>
                   ) : (
                     diagnostics.map((entry, idx) => (
                       <div key={`${entry.at}-${idx}`} className="border-b border-white/5 py-1 last:border-b-0">

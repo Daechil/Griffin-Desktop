@@ -1,6 +1,8 @@
 import { app, BrowserWindow, clipboard, ipcMain, net, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
+import { desktopT } from '../../i18n';
+import { settingsNow } from '../../tray';
 import {
   runLoopbackVerification,
   type InAppWindowHandle,
@@ -53,7 +55,10 @@ function openIsolatedVerifyWindow(
   const win = new BrowserWindow({
     width: 520,
     height: 760,
-    title: `Verify ${opts.label} · ${GRIFFIN_BRAND.appName}`,
+    title: desktopT(settingsNow().language, 'lossless.verifyWindowTitle', {
+      label: opts.label,
+      appName: GRIFFIN_BRAND.appName,
+    }),
     autoHideMenuBar: true,
     ...(parent && !parent.isDestroyed() ? { parent } : {}),
     webPreferences: {
@@ -126,6 +131,7 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
       runLoopbackVerification({
         label: provider.label,
         authMode,
+        locale: settingsNow().language,
         signal,
         fetchChallenge: (cb) => provider.session.verificationUrl(cb),
         completeGrant: (grant) => provider.session.completeGrant(grant),
@@ -150,6 +156,7 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
       win.show();
       win.focus();
     },
+    getLocale: () => settingsNow().language,
   });
 
   unsubBroadcast = [

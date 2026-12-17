@@ -40,12 +40,12 @@ describe('PlayingIndicator', () => {
 
   it('renders a 3-bar indicator with plate by default and unplated when requested', () => {
     act(() => root.render(<PlayingIndicator playing={false} />));
-    const plated = host.querySelector('[aria-label="Now playing"]')!;
+    const plated = host.querySelector('[aria-label="지금 재생 중"]')!;
     expect(plated.className).toContain('bg-[rgb(0_0_0/0.52)]');
     expect(plated.querySelectorAll(':scope > span > span').length).toBe(3);
 
     act(() => root.render(<PlayingIndicator playing={false} plate={false} />));
-    const bare = host.querySelector('[aria-label="Now playing"]')!;
+    const bare = host.querySelector('[aria-label="지금 재생 중"]')!;
     expect(bare.className).not.toContain('bg-[rgb(0_0_0/0.52)]');
     expect(bare.querySelectorAll(':scope > span > span').length).toBe(3);
   });

@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, type Locale } from '@bitchord/shared/i18n';
+import { desktopT } from '../../i18n';
 import {
   VerificationCancelledError,
   VerificationTimeoutError,
@@ -61,6 +63,7 @@ export interface LosslessManagerOptions {
   openExternal: (url: string) => Promise<void>;
   copyText: (text: string) => boolean;
   bringToFront?: () => void;
+  getLocale?: () => Locale;
   now?: () => number;
   checkIntervalMs?: number;
   reminderLeadsMinutes?: readonly number[];
@@ -84,6 +87,7 @@ export class LosslessManager {
   private readonly openExternal: (url: string) => Promise<void>;
   private readonly copyText: (text: string) => boolean;
   private readonly bringToFront?: () => void;
+  private readonly getLocale: () => Locale;
   private readonly now: () => number;
   private readonly checkIntervalMs: number;
   private readonly reminderLeadsMinutes: readonly number[];
@@ -111,6 +115,7 @@ export class LosslessManager {
     this.openExternal = options.openExternal;
     this.copyText = options.copyText;
     this.bringToFront = options.bringToFront;
+    this.getLocale = options.getLocale ?? (() => DEFAULT_LOCALE);
     this.now = options.now ?? (() => Date.now());
     this.checkIntervalMs = options.checkIntervalMs ?? CHECK_INTERVAL_MS;
     this.reminderLeadsMinutes = options.reminderLeadsMinutes ?? DEFAULT_REMINDER_LEADS_MINUTES;
@@ -409,9 +414,9 @@ export class LosslessManager {
     const provider = this.providers[id];
     const untilMs = await provider.session.renewNow();
     if (untilMs !== null) {
-      this.emitNotice('renewed', `${provider.label} session renewed.`, id);
+      this.emitNotice('renewed', desktopT(this.getLocale(), 'lossless.noticeRenewed', { label: provider.label }), id);
     } else {
-      this.emitNotice('error', `Could not renew ${provider.label} session. Verify again when ready.`, id);
+      this.emitNotice('error', desktopT(this.getLocale(), 'lossless.noticeRenewFailed', { label: provider.label }), id);
     }
     this.emitChange();
     return untilMs;
@@ -477,14 +482,14 @@ export class LosslessManager {
         if (hadBrowser && !silent) {
           this.bringToFront?.();
         }
-        this.emitNotice('verified', `${provider.label} verified`, id);
+        this.emitNotice('verified', desktopT(this.getLocale(), 'lossless.noticeVerified', { label: provider.label }), id);
         this.advanceQueueAfterSuccess(id);
       },
       (error: unknown) => {
         if (this.pending?.attemptId !== attemptId) return;
         if (this.activeAbort === controller) this.activeAbort = null;
         if (error instanceof VerificationCancelledError) return;
-        ownUpdate((p) => ({ ...p, error: failureMessage(error) }));
+        ownUpdate((p) => ({ ...p, error: failureMessage(error, this.getLocale()) }));
       },
     );
   }
@@ -522,7 +527,7 @@ export class LosslessManager {
     const label = this.providers[id].label;
     this.emitNotice(
       'expired',
-      `${label} verification expired. Turn it on again in Addons to keep lossless.`,
+      desktopT(this.getLocale(), 'lossless.noticeExpired', { label }),
       id,
     );
     this.emitChange();
@@ -567,7 +572,7 @@ export class LosslessManager {
     if (renewed !== null) return;
     this.emitNotice(
       'expiring',
-      `${provider.label} verification expires in about ${minutesLeft} minutes. Renew in Addons to keep lossless.`,
+      desktopT(this.getLocale(), 'lossless.noticeExpiring', { label: provider.label, minutes: minutesLeft }),
       id,
     );
   }
@@ -602,15 +607,15 @@ export class LosslessManager {
   }
 }
 
-function failureMessage(error: unknown): string {
+function failureMessage(error: unknown, locale: Locale): string {
   if (error instanceof VerificationTimeoutError) {
-    return 'Verification timed out. Please try again.';
+    return desktopT(locale, 'lossless.errorTimeout');
   }
   if (error instanceof ZarzError) {
-    return 'Verification failed';
+    return desktopT(locale, 'lossless.errorFailed');
   }
   if (error instanceof TypeError || (error instanceof Error && /fetch|network|ECONN|ENOTFOUND/i.test(error.message))) {
-    return 'Verification service unreachable';
+    return desktopT(locale, 'lossless.errorUnreachable');
   }
-  return 'Verification failed';
+  return desktopT(locale, 'lossless.errorFailed');
 }

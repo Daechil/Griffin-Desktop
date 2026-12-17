@@ -11,6 +11,8 @@ import { playList, playTrack, prepareTrack, type ListContext } from './play';
 import { isTrackRowCurrent } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 type Variant = 'album' | 'playlist';
 
@@ -99,6 +101,7 @@ interface RowProps {
 }
 
 function Row({ track, variant, position, fallbackArtwork, fallbackArtists, source, onPlayRow }: RowProps) {
+  const t = useT();
   const current = usePlayer((s) =>
     isTrackRowCurrent(s.nowPlaying, s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null, track, {
       source,
@@ -116,7 +119,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       data-variant={variant}
       data-current={current || undefined}
       data-unavailable={unavailable}
-      title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
+      title={unavailable === 'matching' ? t('trackList.matching') : unavailable === 'missing' ? t('trackList.missing') : undefined}
       onDoubleClick={onPlay}
     >
       <div className={`${cell} gap-3`}>
@@ -145,7 +148,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
             className={`absolute inset-0 grid place-items-center rounded-artwork-sm opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 group-data-unavailable/row:hidden ${
               variant === 'playlist' ? 'bg-lockup-hover text-white' : 'text-primary'
             }`}
-            aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
+            aria-label={playing ? t('trackList.pauseTrack', { title: track.title }) : t('trackList.playTrack', { title: track.title })}
             onClick={onPlay}
             disabled={!!unavailable}
           >
@@ -190,7 +193,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       <div className={`${cell} ${time[variant]} ${dimmed}`}>
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
         <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}>
-          {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
+          {unavailable === 'missing' ? t('trackList.notFoundShort') : formatDuration(track.durationSec)}
         </span>
         {!unavailable && (
           <TrackMenu
@@ -205,12 +208,13 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
 }
 
 function Header() {
+  const t = useT();
   return (
     <div className={`grid h-8 items-center ${playlistColumns} type-callout-emphasized text-secondary max-md:hidden`} aria-hidden="true">
-      <div className={`${cell} gap-3 ps-[7px]`}>Song</div>
-      <div className={secondary}>Artist</div>
-      <div className={tertiary}>Album</div>
-      <div className={`${cell} ${time.playlist}`}>Time</div>
+      <div className={`${cell} gap-3 ps-[7px]`}>{t('trackList.colSong')}</div>
+      <div className={secondary}>{t('trackList.colArtist')}</div>
+      <div className={tertiary}>{t('trackList.colAlbum')}</div>
+      <div className={`${cell} ${time.playlist}`}>{t('trackList.colTime')}</div>
     </div>
   );
 }
@@ -221,6 +225,7 @@ function Header() {
  * are virtualized against the page's scroll container (prompt §3).
  */
 export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack }: TrackListProps) {
+  const t = useT();
   const playRow = (i: number) => {
     const track = tracks[i]!;
     if (onPlayTrack) return onPlayTrack(track, i);
@@ -252,7 +257,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
   }, [last?.index, tracks.length, virtual, onNearEnd]);
 
   return (
-    <div className="mx-(--body-gutter) type-callout text-secondary" data-variant={variant} role="table" aria-label="Songs">
+    <div className="mx-(--body-gutter) type-callout text-secondary" data-variant={variant} role="table" aria-label={t('nav.songs')}>
       {variant === 'playlist' && <Header />}
       <div ref={container}>
         {virtual ? (

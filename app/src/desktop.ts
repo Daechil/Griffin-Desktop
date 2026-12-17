@@ -5,6 +5,8 @@ import type { Track } from '@/data/music/types';
 import type { GriffinLosslessApi } from '@/griffin/lossless/types';
 // GRIFFIN: Claude AI lyrics security proxy API types
 import type { GriffinClaudeApi } from '@/griffin/lyrics/types';
+// GRIFFIN: shared UI locale type synced with Electron Main
+import type { Locale } from '@bitchord/shared/i18n';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { queryClient } from '@/lib/queryClient';
 
@@ -24,6 +26,8 @@ export interface DesktopSettings {
   bitPerfectAutoExternalOnly?: boolean;
   /** GRIFFIN: include prerelease builds from Daechil/Griffin-Desktop in update checks. */
   betaUpdates?: boolean;
+  /** GRIFFIN: UI language synced with Electron Main for tray and dialogs. */
+  language?: Locale;
 }
 
 /** Bit-Perfect is Windows-only (WASAPI Exclusive). */

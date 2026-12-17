@@ -147,7 +147,7 @@ describe('navigationMemory', () => {
     expect(getSavedRouteScroll('/search?q=khalid')).toBe(640);
 
     // Open Settings via sidebar gear icon.
-    clickLink('a[aria-label="Settings"]');
+    clickLink('a[aria-label="설정"]');
     expect(getLocationText()).toBe('/settings');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(0);
 
@@ -157,9 +157,9 @@ describe('navigationMemory', () => {
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(640);
 
     // Open Settings again and click Settings a second time to exit back to Search.
-    clickLink('a[aria-label="Settings"]');
+    clickLink('a[aria-label="설정"]');
     expect(getLocationText()).toBe('/settings');
-    clickLink('a[aria-label="Close Settings"]');
+    clickLink('a[aria-label="설정 닫기"]');
     expect(getLocationText()).toBe('/search?q=khalid');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(640);
   });
@@ -173,18 +173,18 @@ describe('navigationMemory', () => {
     scrollPageTo(1180);
     expect(getSavedRouteScroll('/home')).toBe(1180);
 
-    clickLink('a[aria-label="Settings"]');
+    clickLink('a[aria-label="설정"]');
     expect(getLocationText()).toBe('/settings');
 
     // Exit Settings via Home link -> restores Home at y = 1180.
-    clickLink('a[href="/home"]:not([aria-label="BitChord, Home"])');
+    clickLink('a[href="/home"]:not([aria-label="Griffin, 홈"])');
     expect(getLocationText()).toBe('/home');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(1180);
 
     // Clicking Settings then clicking Settings again also returns to Home at y = 1180.
-    clickLink('a[aria-label="Settings"]');
+    clickLink('a[aria-label="설정"]');
     expect(getLocationText()).toBe('/settings');
-    clickLink('a[aria-label="Close Settings"]');
+    clickLink('a[aria-label="설정 닫기"]');
     expect(getLocationText()).toBe('/home');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(1180);
   });

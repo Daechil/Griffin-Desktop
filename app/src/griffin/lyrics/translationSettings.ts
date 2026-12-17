@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getLocale } from '@/i18n';
 import {
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
@@ -108,14 +109,11 @@ function persistSettings(data: GriffinTranslationSettingsData): void {
   }
 }
 
-/** Resolves effective translation target language tag (falling back to navigator language or 'ko'). */
+/** Resolves effective translation target language tag (following active app i18n locale when blank). */
 export function resolveTargetLanguage(saved: string): string {
   const trimmed = saved.trim();
   if (trimmed) return trimmed;
-  if (typeof navigator !== 'undefined' && navigator.language) {
-    return navigator.language;
-  }
-  return 'ko';
+  return getLocale();
 }
 
 export const useGriffinTranslationSettings = create<GriffinTranslationSettingsStore>()((set, get) => {

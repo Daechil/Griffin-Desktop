@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { VolumeIcon } from '@/components/icons/Transport';
 import { usePlayer } from '@/state/player';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { nextVolumeFromWheel } from './wheelVolume';
 
 /**
@@ -75,6 +77,7 @@ function useVolumeWheel(onStep: () => void) {
 }
 
 export function VolumeControl({ open, onOpen, className, iconSize = 20 }: VolumeControlProps) {
+  const t = useT();
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const exclusiveActive = usePlayer((s) => Boolean(s.exclusiveState?.active));
@@ -115,8 +118,8 @@ export function VolumeControl({ open, onOpen, className, iconSize = 20 }: Volume
           step={0.01}
           value={level}
           disabled={exclusiveActive}
-          title={exclusiveActive ? 'WASAPI Exclusive pass-through: adjust volume on your external DAC or speaker' : undefined}
-          aria-label="Volume"
+          title={exclusiveActive ? t('player.volumeExclusiveTooltip') : undefined}
+          aria-label={t('player.volume')}
           tabIndex={open ? 0 : -1}
           onPointerDown={() => {
             if (!exclusiveActive) setDragging(true);
@@ -128,7 +131,7 @@ export function VolumeControl({ open, onOpen, className, iconSize = 20 }: Volume
       </div>
       <button
         className={className}
-        aria-label={muted ? 'Unmute' : 'Mute'}
+        aria-label={muted ? t('player.unmute') : t('player.mute')}
         aria-pressed={muted}
         onClick={toggleMute}
         onPointerEnter={onOpen}

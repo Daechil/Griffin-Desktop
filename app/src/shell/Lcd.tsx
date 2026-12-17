@@ -12,6 +12,8 @@ import type { Track } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { useHasVideo } from '@/state/video';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { albumPageFor, artistPageFor } from './nowPlayingLinks';
 import { MixWindowHighlight } from './NerdStats';
 import { QualityBadge } from './QualityBadge';
@@ -96,6 +98,7 @@ const titleClass = 'min-w-0 max-w-full self-start truncate type-body-emphasized'
 
 /** The now-playing tile inside the pill (report ┬º1, "LCD"). */
 export function Lcd() {
+  const t = useT();
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const status = usePlayer((s) => s.status);
   const error = usePlayer((s) => s.error);
@@ -127,7 +130,7 @@ export function Lcd() {
         // A music video plays here in small, at 16:9.
         data-mini-art
         className={`group/art relative block h-[34px] overflow-hidden rounded-[6px] bg-joe p-0 transition-[filter,opacity] ${video ? 'w-[60px] bg-black' : 'w-[34px]'}`}
-        aria-label="Open full screen player"
+        aria-label={t('player.openFullScreen')}
         onClick={() => openFullScreen(true)}
       >
         {nowPlaying.artworkUrl && (
@@ -171,7 +174,7 @@ export function Lcd() {
         ) : (
           <span className={titleClass}>
             {status === 'loading' ? (
-              <span className="my-[3px] block h-2.5 w-28 animate-matching rounded-pill bg-quaternary motion-reduce:animate-none" aria-label="Loading" />
+              <span className="my-[3px] block h-2.5 w-28 animate-matching rounded-pill bg-quaternary motion-reduce:animate-none" aria-label={t('common.loading')} />
             ) : (
               ''
             )}

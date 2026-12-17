@@ -4,11 +4,22 @@ import { PageHeader } from '@/components/PageHeader';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
-import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
+import { isLibrarySection, type LibrarySection } from '@/data/music/library';
 import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
 import { useYtAuth } from '@/extension/useYtAuth';
+// GRIFFIN: i18n
+import { useT, type I18nKey } from '@/i18n';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
+
+const SECTION_TITLE_KEYS: Record<LibrarySection, I18nKey> = {
+  recent: 'nav.recent',
+  artists: 'nav.artists',
+  albums: 'nav.albums',
+  songs: 'nav.songs',
+  'made-for-you': 'nav.madeForYou',
+  playlists: 'nav.allPlaylists',
+};
 
 /** Asks for the next page when [target] scrolls into view. */
 function useLoadMore(onVisible: (() => void) | null) {
@@ -27,6 +38,7 @@ function useLoadMore(onVisible: (() => void) | null) {
 
 /** A library section (prompt §5.3): Recently Played, Artists, Albums, Songs, Made for You, All Playlists. */
 export default function LibraryPage() {
+  const t = useT();
   const section = useParams().section ?? '';
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
@@ -39,16 +51,13 @@ export default function LibraryPage() {
   );
 
   if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
-  const title = LIBRARY_SECTIONS[section].title;
-  if (missing) return <NeedsExtension what="your library" />;
+  const title = t(SECTION_TITLE_KEYS[section]);
+  if (missing) return <NeedsExtension what={t('page.libraryNeedsExtensionWhat')} />;
   if (auth.state === 'ready' && !signedIn) {
     return (
       <>
         <PageHeader title={title} />
-        <EmptyState
-          title="Sign in to see your library"
-          detail="BitChord uses the YouTube Music account this browser is signed in to. Sign in on music.youtube.com, then come back."
-        />
+        <EmptyState title={t('page.librarySignInTitle')} detail={t('page.librarySignInDetail')} />
       </>
     );
   }
@@ -60,7 +69,7 @@ export default function LibraryPage() {
   return (
     <>
       <PageHeader title={title} />
-      {!grid.length && !tracks.length && <EmptyState title="Nothing here yet" />}
+      {!grid.length && !tracks.length && <EmptyState title={t('page.nothingHere')} />}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>
           {grid.map((item, i) => (

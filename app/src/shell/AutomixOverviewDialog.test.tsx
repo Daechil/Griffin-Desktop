@@ -190,7 +190,7 @@ describe('AutomixOverviewDialog', () => {
     act(() => trigger.click());
 
     const automixRow = Array.from(document.body.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Automix overview'),
+      b.textContent?.includes('AutoMix 개요'),
     );
     expect(automixRow).toBeTruthy();
     act(() => automixRow!.click());
@@ -206,7 +206,7 @@ describe('AutomixOverviewDialog', () => {
     expect(dialog!.textContent).toContain('171 bpm');
     expect(dialog!.textContent).toContain('8A');
     expect(dialog!.textContent).toContain('4A');
-    expect(dialog!.textContent).toContain('16 Bars');
+    expect(dialog!.textContent).toContain('16마디');
     expect(dialog!.querySelector('canvas')).not.toBeNull();
 
     // Pressing Escape dismisses cleanly.

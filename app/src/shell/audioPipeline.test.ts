@@ -51,9 +51,9 @@ describe('format helpers', () => {
     expect(formatSampleRate(48000)).toBe('48.0 kHz');
     expect(formatSampleRate(96000)).toBe('96.0 kHz');
     expect(formatSampleRate(null)).toBe('—');
-    expect(formatChannels(1)).toBe('Mono');
-    expect(formatChannels(2)).toBe('Stereo');
-    expect(formatChannels(6)).toBe('6 (Surround)');
+    expect(formatChannels(1)).toBe('모노');
+    expect(formatChannels(2)).toBe('스테레오');
+    expect(formatChannels(6)).toBe('6채널 (서라운드)');
   });
 });
 
@@ -64,18 +64,18 @@ describe('buildAudioPipeline', () => {
     expect(model.stages).toHaveLength(5);
 
     const track = model.stages[0]!.rows;
-    expect(track.find((r) => r.label === 'Source')?.value).toBe('YouTube (WEB_REMIX)');
-    expect(track.find((r) => r.label === 'Format')?.value).toBe('Opus (itag 251)');
-    expect(track.find((r) => r.label === 'Bit depth')?.value).toBe('—');
-    expect(track.find((r) => r.label === 'PCM rate')?.value).toBe('—');
+    expect(track.find((r) => r.label === '소스')?.value).toBe('YouTube (WEB_REMIX)');
+    expect(track.find((r) => r.label === '포맷')?.value).toBe('Opus (itag 251)');
+    expect(track.find((r) => r.label === '비트 심도')?.value).toBe('—');
+    expect(track.find((r) => r.label === 'PCM 레이트')?.value).toBe('—');
 
     const resampler = model.stages[2]!.rows;
-    expect(resampler.find((r) => r.label === 'I / O rate')?.value).toBe('48.0 kHz → 48.0 kHz');
-    expect(resampler.find((r) => r.label === 'Quality')?.value).toBe('Passthrough');
+    expect(resampler.find((r) => r.label === '입출력 레이트')?.value).toBe('48.0 kHz → 48.0 kHz');
+    expect(resampler.find((r) => r.label === '품질')?.value).toBe('패스스루');
 
     const dsp = model.stages[3]!.rows;
-    expect(dsp.find((r) => r.label === 'Bit-exact')?.value).toBe('No — lossy compressed source');
-    expect(dsp.find((r) => r.label === 'Latency')?.value).toBe('32 ms');
+    expect(dsp.find((r) => r.label === 'Bit-Exact')?.value).toBe('아니요 — 손실 압축 음원이에요');
+    expect(dsp.find((r) => r.label === '지연 시간')?.value).toBe('32 ms');
   });
 
   it('computes Hi-Res Lossless PCM rate and flags sample-rate mismatch', () => {
@@ -101,14 +101,14 @@ describe('buildAudioPipeline', () => {
 
     expect(model.subtitle).toBe('Hi-Res Lossless · 24-bit · 96.0 kHz');
     const track = model.stages[0]!.rows;
-    expect(track.find((r) => r.label === 'Bit depth')?.value).toBe('24-bit');
-    expect(track.find((r) => r.label === 'PCM rate')?.value).toBe('4608 kbps');
+    expect(track.find((r) => r.label === '비트 심도')?.value).toBe('24-bit');
+    expect(track.find((r) => r.label === 'PCM 레이트')?.value).toBe('4608 kbps');
 
     const resampler = model.stages[2]!.rows;
-    expect(resampler.find((r) => r.label === 'Quality')?.value).toBe('Resampled');
+    expect(resampler.find((r) => r.label === '품질')?.value).toBe('리샘플링됨');
 
     const dsp = model.stages[3]!.rows;
-    expect(dsp.find((r) => r.label === 'Bit-exact')?.value).toBe('No — resampled (96.0 kHz → 48.0 kHz)');
+    expect(dsp.find((r) => r.label === 'Bit-Exact')?.value).toBe('아니요 — 리샘플링됨 (96.0 kHz → 48.0 kHz)');
   });
 
   it('reports digital volume reduction before shared-mixer caveat on matched lossless', () => {
@@ -133,7 +133,7 @@ describe('buildAudioPipeline', () => {
       }),
     );
     const dsp = model.stages[3]!.rows;
-    expect(dsp.find((r) => r.label === 'Bit-exact')?.value).toBe('No — digital volume (72%)');
+    expect(dsp.find((r) => r.label === 'Bit-Exact')?.value).toBe('아니요 — 디지털 음량 조절 중이에요 (72%)');
   });
 
   it('labels local downloaded tracks as Local Storage in the pipeline source row', () => {
@@ -157,7 +157,7 @@ describe('buildAudioPipeline', () => {
       }),
     );
     const track = model.stages[0]!.rows;
-    expect(track.find((r) => r.label === 'Source')?.value).toBe('Local Storage');
+    expect(track.find((r) => r.label === '소스')?.value).toBe('로컬 저장소');
   });
 
   it('peaks node activation when the pulse passes the node center and stays 0 when paused', () => {
@@ -221,20 +221,20 @@ describe('buildAudioPipeline', () => {
     const dsp = model.stages.find((s) => s.id === 'dsp')!;
     const output = model.stages.find((s) => s.id === 'output')!;
 
-    expect(decoder.rows.find((r) => r.label === 'Decoder')?.value).toBe('Windows Media Foundation (Native)');
-    expect(resampler.rows.find((r) => r.label === 'Quality')).toEqual({
-      label: 'Quality',
-      value: 'Bit-Exact Pass-through',
+    expect(decoder.rows.find((r) => r.label === '디코더')?.value).toBe('Windows Media Foundation (Native)');
+    expect(resampler.rows.find((r) => r.label === '품질')).toEqual({
+      label: '품질',
+      value: 'Bit-Exact 패스스루',
       accent: 'good',
     });
-    expect(dsp.rows.find((r) => r.label === 'Output gain')?.value).toBe('Bypassed (Unity 100%)');
-    expect(dsp.rows.find((r) => r.label === 'Output API')?.value).toBe('WASAPI Exclusive');
-    expect(dsp.rows.find((r) => r.label === 'Bit-exact')).toEqual({
-      label: 'Bit-exact',
-      value: 'Yes — WASAPI Exclusive (24-bit · 96.0 kHz)',
+    expect(dsp.rows.find((r) => r.label === '출력 게인')?.value).toBe('우회 (유니티 100%)');
+    expect(dsp.rows.find((r) => r.label === '출력 API')?.value).toBe('WASAPI Exclusive');
+    expect(dsp.rows.find((r) => r.label === 'Bit-Exact')).toEqual({
+      label: 'Bit-Exact',
+      value: '예 — WASAPI Exclusive (24-bit · 96.0 kHz)',
       accent: 'good',
     });
-    expect(output.rows.find((r) => r.label === 'Device')?.value).toBe('Speakers (Topping DX3 Pro+)');
-    expect(output.rows.find((r) => r.label === 'Transport')?.value).toBe('Windows WASAPI Exclusive · Direct Hardware');
+    expect(output.rows.find((r) => r.label === '장치')?.value).toBe('Speakers (Topping DX3 Pro+)');
+    expect(output.rows.find((r) => r.label === '전송 경로')?.value).toBe('Windows WASAPI Exclusive · 직접 하드웨어');
   });
 });

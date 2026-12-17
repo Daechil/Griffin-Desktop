@@ -1,4 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { Dialog, DialogButton } from './Dialog';
 
 export interface ConfirmDialogProps {
@@ -25,11 +27,12 @@ export function ConfirmDialog({
   title,
   children,
   confirmLabel,
-  cancelLabel = 'Cancel',
+  cancelLabel,
   dontShowAgain,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const t = useT();
   const [skipNextTime, setSkipNextTime] = useState(false);
   return (
     <Dialog
@@ -39,7 +42,7 @@ export function ConfirmDialog({
       onClose={onCancel}
       actions={
         <>
-          <DialogButton onClick={onCancel}>{cancelLabel}</DialogButton>
+          <DialogButton onClick={onCancel}>{cancelLabel ?? t('common.cancel')}</DialogButton>
           <DialogButton tone="primary" onClick={() => onConfirm(skipNextTime)} autoFocus>
             {confirmLabel}
           </DialogButton>
@@ -49,7 +52,7 @@ export function ConfirmDialog({
       {dontShowAgain && (
         <label className="flex cursor-pointer items-center gap-2.5 type-callout text-secondary">
           <input type="checkbox" className="size-4 accent-key" checked={skipNextTime} onChange={(e) => setSkipNextTime(e.currentTarget.checked)} />
-          {typeof dontShowAgain === 'string' ? dontShowAgain : 'Don’t show this again'}
+          {typeof dontShowAgain === 'string' ? dontShowAgain : t('confirm.dontShowAgain')}
         </label>
       )}
     </Dialog>

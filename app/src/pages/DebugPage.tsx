@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { useTrackLog } from '@/playback/trackLog';
 import { usePlayer } from '@/state/player';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 /**
  * The phase 3 acceptance set (build prompt §11: old, new, regional, explicit
@@ -49,6 +51,7 @@ const sectionHeader = 'mt-7 mb-2 type-subhead-emphasized uppercase text-secondar
 
 /** The web equivalent of the app's track log viewer, plus a way to play anything. */
 export default function DebugPage() {
+  const t = useT();
   const [input, setInput] = useState('');
   const [filter, setFilter] = useState<'all' | 'current'>('current');
   const lines = useTrackLog((s) => s.lines);
@@ -67,7 +70,7 @@ export default function DebugPage() {
 
   return (
     <>
-      <PageHeader title="Debug" />
+      <PageHeader title={t('debug.title')} />
       <div className="mx-(--body-gutter) mt-5 max-w-[980px]">
         <form
           className="flex gap-2.5"
@@ -80,38 +83,38 @@ export default function DebugPage() {
             className="h-9 flex-1 rounded-[10px] border-0 bg-quinary px-3.5 type-title-3"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Video id or YouTube link"
-            aria-label="Video id or YouTube link"
+            placeholder={t('debug.inputPlaceholder')}
+            aria-label={t('debug.inputPlaceholder')}
           />
           <button className="h-9 rounded-pill bg-key-bg px-[18px] type-title-3-emphasized text-white disabled:opacity-40" type="submit" disabled={!id}>
-            Play
+            {t('common.play')}
           </button>
         </form>
         {nowPlaying?.streamInfo && <p className="mt-2 type-callout text-secondary">{nowPlaying.streamInfo}</p>}
 
-        <h2 className={sectionHeader}>Test tracks</h2>
+        <h2 className={sectionHeader}>{t('debug.testTracks')}</h2>
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-x-5 gap-y-0.5">
-          {TEST_TRACKS.map((t) => (
-            <li key={t.id}>
+          {TEST_TRACKS.map((track) => (
+            <li key={track.id}>
               <button
                 className="flex w-full justify-between gap-3 rounded-row px-2.5 py-[7px] text-left type-body hover:bg-tracklist-hover data-[current=true]:text-key"
-                data-current={nowPlaying?.videoId === t.id}
-                onClick={() => void playVideo(t.id)}
+                data-current={nowPlaying?.videoId === track.id}
+                onClick={() => void playVideo(track.id)}
               >
-                <span>{t.label}</span>
-                <code className="type-callout text-tertiary">{t.id}</code>
+                <span>{track.label}</span>
+                <code className="type-callout text-tertiary">{track.id}</code>
               </button>
             </li>
           ))}
         </ul>
 
         <div className="flex items-baseline justify-between">
-          <h2 className={sectionHeader}>Track log</h2>
+          <h2 className={sectionHeader}>{t('debug.trackLog')}</h2>
           <div className="flex gap-4 type-body text-key">
             <button onClick={() => setFilter(filter === 'all' ? 'current' : 'all')}>
-              {filter === 'all' ? 'Show current track' : 'Show everything'}
+              {filter === 'all' ? t('debug.showCurrent') : t('debug.showAll')}
             </button>
-            <button onClick={clear}>Clear</button>
+            <button onClick={clear}>{t('common.clear')}</button>
           </div>
         </div>
         <ol

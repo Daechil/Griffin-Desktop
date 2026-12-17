@@ -67,20 +67,20 @@ describe('SettingsPage colophon', () => {
     expect(footer!.textContent).not.toMatch(/Griffin Desktop\s+v?\d/);
     expect(footer!.textContent).toContain('GitHub');
     expect(footer!.textContent).toContain('Android');
-    expect(footer!.textContent).toContain('Upstream (BitChord-PC)');
-    expect(footer!.textContent).toContain('License (GPLv3)');
-    expect(footer!.textContent).toContain('modified from BitChord-PC');
+    expect(footer!.textContent).toContain('원본 프로젝트 (BitChord-PC)');
+    expect(footer!.textContent).toContain('라이선스 (GPLv3)');
+    expect(footer!.textContent).toContain('BitChord-PC 기반 한국어 비공식 포크');
     expect(footer!.textContent).toContain('GPLv3');
 
     const githubLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'GitHub')!;
     act(() => githubLink.click());
     expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/Daechil/Griffin-Desktop');
 
-    const upstreamLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'Upstream (BitChord-PC)')!;
+    const upstreamLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === '원본 프로젝트 (BitChord-PC)')!;
     act(() => upstreamLink.click());
     expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC');
 
-    const input = host.querySelector('input[aria-label="Search settings"]') as HTMLInputElement;
+    const input = host.querySelector('input[aria-label="설정 검색"]') as HTMLInputElement;
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
       setter.call(input, 'downloads');

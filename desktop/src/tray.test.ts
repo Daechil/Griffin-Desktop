@@ -181,7 +181,27 @@ describe('tray', () => {
       label: 'Simon && Garfunkel — Bridge Over Troubled Water',
       enabled: false,
     });
-    expect(template.find((item) => item.label === 'Minimize to Tray')).toBeDefined();
+    expect(template.find((item) => item.label === '트레이로 최소화')).toBeDefined();
+    const enTemplate = buildTrayMenuTemplate(
+      {
+        hasTrack: true,
+        playing: true,
+        hasNext: true,
+        shuffle: true,
+        repeat: 'all',
+        muted: false,
+        canRate: true,
+        canRadio: true,
+        radioActive: false,
+        liked: false,
+        title: 'Simon & Garfunkel',
+        artist: 'Bridge Over Troubled Water',
+        artworkUrl: null,
+      },
+      { windowVisible: true, onAction, onShow: vi.fn(), onHide: vi.fn(), onQuit: vi.fn() },
+      'en',
+    );
+    expect(enTemplate.find((item) => item.label === 'Minimize to Tray')).toBeDefined();
     expect(() => resolveTrayRpc({ id: 999, ok: true })).not.toThrow();
   });
 });

@@ -9,6 +9,8 @@ import { playTrack, toTrack } from './play';
 import { isMusicItemCurrent, isTrackRowCurrent } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 const isPlayable = (item: MusicItem) => item.kind === 'song' || item.kind === 'video';
 
@@ -45,10 +47,11 @@ function Byline({ item }: { item: MusicItem }) {
 }
 
 function PlayPlatter({ item }: { item: MusicItem }) {
+  const t = useT();
   return (
     <button
       className="pointer-events-auto absolute bottom-2.5 left-2.5 grid size-[30px] place-items-center rounded-full bg-thin-material text-white group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] group-focus-visible/art:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg"
-      aria-label={`Play ${item.title}`}
+      aria-label={t('trackList.playTrack', { title: item.title })}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -62,6 +65,7 @@ function PlayPlatter({ item }: { item: MusicItem }) {
 
 /** The artwork with its hover scrim, linking to the item or playing it. */
 function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number; aspect: number }) {
+  const t = useT();
   const href = hrefFor(item);
   const current = usePlayer((s) =>
     isMusicItemCurrent(
@@ -84,7 +88,7 @@ function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number
       {href ? (
         <PrefetchLink to={href} className={overlayLink} aria-label={item.title} />
       ) : (
-        <button className={overlayLink} aria-label={`Play ${item.title}`} onClick={() => playTrack(item)} />
+        <button className={overlayLink} aria-label={t('trackList.playTrack', { title: item.title })} onClick={() => playTrack(item)} />
       )}
       {/* Hover scrim and platter (report §2: --lockupHoverBGColor, opacity .1s ease-in). */}
       <div className="pointer-events-none absolute inset-0 z-2 rounded-[inherit] bg-lockup-hover opacity-0 transition-opacity duration-100 ease-in group-focus-visible/art:opacity-100 group-hover/art:opacity-100">{isPlayable(item) && <PlayPlatter item={item} />}</div>
@@ -154,6 +158,7 @@ export function CircleLockup({ item, width = 160 }: { item: MusicItem; width?: n
 
 /** A song row inside a shelf (report §2, track lockup): 40px art, title, byline. */
 export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => void }) {
+  const t = useT();
   const playable = isPlayable(item);
   const current = usePlayer(
     (s) =>
@@ -174,7 +179,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
     <div className="group/track grid h-[55px] grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-3 py-[7.5px] pr-3.5 pl-0 [contain:layout_style]">
       <button
         className="group/art relative w-10 rounded-artwork-sm"
-        aria-label={playing ? `Pause ${item.title}` : `Play ${item.title}`}
+        aria-label={playing ? t('trackList.pauseTrack', { title: item.title }) : t('trackList.playTrack', { title: item.title })}
         onClick={onArtClick}
       >
         <Artwork src={item.thumbnail} displayWidth={40} radius="var(--radius-artwork-small)" />

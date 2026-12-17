@@ -1,5 +1,13 @@
+import { GRIFFIN_BRAND } from '../griffin/brand';
+
 /** Discord drops a whole activity whose button label isn't 1 to 32 characters (DiscordRPC.BUTTON_LABEL_MAX). */
 export const DISCORD_BUTTON_LABEL_MAX = 32;
+
+// GRIFFIN: Discord Rich Presence branding defaults (Visit Griffin + Daechil/Griffin-Desktop).
+export const DISCORD_APP_NAME = GRIFFIN_BRAND.appName;
+export const DISCORD_PROJECT_URL = GRIFFIN_BRAND.githubRepoUrl;
+export const DEFAULT_DISCORD_BUTTON_1 = 'Listen on YouTube Music';
+export const DEFAULT_DISCORD_BUTTON_2 = `Visit ${GRIFFIN_BRAND.appName}`;
 
 /**
  * A button's label with {song_name}, {artist_name} and {album_name} filled in,

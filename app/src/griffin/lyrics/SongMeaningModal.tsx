@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PillLoader } from '@/components/PillLoader';
 import { desktop } from '@/desktop';
+import { useLocale, useT } from '@/i18n';
 import { resolveTargetLanguage, useGriffinTranslationSettings } from './translationSettings';
 import type { SongBackground, SongMeaning } from './types';
 
@@ -27,8 +28,10 @@ export function SongMeaningModal({
   lines,
   onClose,
 }: SongMeaningModalProps) {
+  const t = useT();
+  const appLocale = useLocale((s) => s.locale);
   const settings = useGriffinTranslationSettings();
-  const targetLanguage = resolveTargetLanguage(settings.translationLanguage);
+  const targetLanguage = settings.translationLanguage || appLocale || resolveTargetLanguage(settings.translationLanguage);
 
   const [loading, setLoading] = useState(true);
   const [meaning, setMeaning] = useState<SongMeaning | null>(null);
@@ -120,13 +123,13 @@ export function SongMeaningModal({
         className="flex max-h-[min(740px,calc(100vh-56px))] w-[min(560px,calc(100vw-32px))] flex-col rounded-[20px] border-[0.5px] border-vibrant-divider bg-page shadow-[0_24px_64px_var(--dialogShadowColor)]"
         role="dialog"
         aria-modal="true"
-        aria-label="Song Meaning"
+        aria-label={t('lyrics.songMeaning')}
       >
         <header className="flex items-center justify-between gap-3 border-b-[0.5px] border-divider px-5 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <Sparkles size={15} className="flex-none text-key" />
-              <h2 className="truncate type-title-2-emphasized">Song Meaning</h2>
+              <h2 className="truncate type-title-2-emphasized">{t('lyrics.songMeaning')}</h2>
             </div>
             <p className="truncate type-callout text-secondary">
               {title}
@@ -137,8 +140,8 @@ export function SongMeaningModal({
             <button
               type="button"
               className="grid size-[30px] place-items-center rounded-full bg-quaternary text-secondary transition-colors hover:bg-tertiary/30 hover:text-primary disabled:opacity-40"
-              aria-label="Refresh song meaning"
-              title="Refresh"
+              aria-label={t('meaning.refreshAria')}
+              title={t('aiLyrics.refresh')}
               disabled={loading}
               onClick={() => void load(true)}
             >
@@ -147,7 +150,7 @@ export function SongMeaningModal({
             <button
               type="button"
               className="grid size-[30px] place-items-center rounded-full bg-quaternary text-secondary transition-colors hover:bg-tertiary/30 hover:text-primary"
-              aria-label="Close"
+              aria-label={t('common.close')}
               onClick={onClose}
             >
               <X size={16} />
@@ -159,21 +162,17 @@ export function SongMeaningModal({
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12 text-secondary">
               <PillLoader size={24} />
-              <p className="type-callout">Analyzing lyrics with Claude…</p>
+              <p className="type-callout">{t('meaning.analyzing')}</p>
             </div>
           ) : errorKind === 'no_key' ? (
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
-              <p className="type-body-emphasized text-primary">Claude API key required</p>
-              <p className="mt-1 type-callout text-secondary">
-                Add your Anthropic API key in Lyric Settings to view song explanations and web-researched backgrounds.
-              </p>
+              <p className="type-body-emphasized text-primary">{t('meaning.noKeyTitle')}</p>
+              <p className="mt-1 type-callout text-secondary">{t('meaning.noKeyDetail')}</p>
             </div>
           ) : errorKind === 'unavailable' || !meaning ? (
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
-              <p className="type-body-emphasized text-primary">Explanation unavailable</p>
-              <p className="mt-1 type-callout text-secondary">
-                Claude could not generate an explanation right now. Check your budget or diagnostics in Lyric Settings.
-              </p>
+              <p className="type-body-emphasized text-primary">{t('meaning.unavailableTitle')}</p>
+              <p className="mt-1 type-callout text-secondary">{t('meaning.unavailableDetail')}</p>
             </div>
           ) : (
             <>
@@ -183,7 +182,7 @@ export function SongMeaningModal({
 
               <section className="flex flex-col gap-2.5 px-1">
                 <h3 className="type-subhead-emphasized uppercase tracking-[0.06em] text-secondary">
-                  Meaning
+                  {t('meaning.heading')}
                 </h3>
                 {meaning.meaning.split(/\n{2,}/).map((para, idx) => (
                   <p key={idx} className="type-body-tall text-primary/90">
@@ -195,7 +194,7 @@ export function SongMeaningModal({
               {meaning.highlights.length > 0 && (
                 <section className="flex flex-col gap-2">
                   <h3 className="px-1 type-subhead-emphasized uppercase tracking-[0.06em] text-secondary">
-                    Key Lines
+                    {t('meaning.keyLines')}
                   </h3>
                   <div className="flex flex-col gap-2">
                     {meaning.highlights.map((item, idx) => (
@@ -212,11 +211,11 @@ export function SongMeaningModal({
                 <section className="flex flex-col gap-2.5 rounded-[14px] bg-quinary px-4 py-3.5 ring-1 ring-white/10">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="type-subhead-emphasized uppercase tracking-[0.06em] text-secondary">
-                      Web Background
+                      {t('meaning.webBackground')}
                     </h3>
                     {background?.confidence && (
                       <span className="rounded-pill bg-quaternary px-2 py-0.5 text-[11px] font-medium text-secondary capitalize">
-                        {background.confidence} confidence
+                        {t('meaning.confidence', { level: background.confidence })}
                       </span>
                     )}
                   </div>
@@ -225,7 +224,7 @@ export function SongMeaningModal({
                   {background?.notes && background.notes.length > 0 && (
                     <div className="flex flex-col gap-1.5 border-t-[0.5px] border-divider pt-2.5">
                       <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-secondary">
-                        Expression Notes
+                        {t('meaning.expressionNotes')}
                       </p>
                       {background.notes.map((n, i) => (
                         <div key={i} className="type-callout">

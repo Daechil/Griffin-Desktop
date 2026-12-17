@@ -496,6 +496,39 @@
   }
 }
 
+/* GRIFFIN: Bundled Pretendard typography (weights 400, 500, 600, 700, OFL-1.1). */
+@font-face {
+  font-family: 'Pretendard';
+  src: url('../assets/fonts/pretendard_regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Pretendard';
+  src: url('../assets/fonts/pretendard_medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Pretendard';
+  src: url('../assets/fonts/pretendard_semibold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Pretendard';
+  src: url('../assets/fonts/pretendard_bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 /*
  * The phone's lyric typeface (SF Pro Display, app/src/main/res/font), cut to
  * Latin, Greek and Cyrillic. Other scripts fall through to DM Sans and the

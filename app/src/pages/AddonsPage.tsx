@@ -24,17 +24,13 @@ import {
 } from '@/addons/store';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
-// GRIFFIN: built-in Tidal & Qobuz lossless section
+// GRIFFIN: built-in Tidal & Qobuz lossless section + i18n
 import { BuiltInLosslessSection } from '@/griffin/lossless/BuiltInLosslessSection';
-
-/** The phone's "Track length tolerance" slider, as a menu: 0 to 10 seconds. */
-const SLACK_CHOICES = Array.from({ length: MAX_LENGTH_SLACK_SEC - MIN_LENGTH_SLACK_SEC + 1 }, (_, i) => {
-  const sec = MIN_LENGTH_SLACK_SEC + i;
-  return { value: sec, label: `${sec} s${sec === DEFAULT_LENGTH_SLACK_SEC ? ' (default)' : ''}` };
-});
+import { t as i18nT, useT } from '@/i18n';
 
 /** Addons (the phone's Sources screen, for addons): add, test, order, switch off, pick a quality. */
 export default function AddonsPage() {
+  const t = useT();
   const loaded = useAddons((s) => s.loaded);
   const sources = useAddons((s) => s.sources);
   const playFromAddons = useAddons((s) => s.playFromAddons);
@@ -46,80 +42,82 @@ export default function AddonsPage() {
   const inParty = useParty((s) => !!s.code);
   useEffect(() => void ensureAddonsLoaded(), []);
 
+  const slackChoices = Array.from({ length: MAX_LENGTH_SLACK_SEC - MIN_LENGTH_SLACK_SEC + 1 }, (_, i) => {
+    const sec = MIN_LENGTH_SLACK_SEC + i;
+    return {
+      value: sec,
+      label: sec === DEFAULT_LENGTH_SLACK_SEC ? t('settingsAddons.secOptionDefault', { sec }) : t('settingsAddons.secOption', { sec }),
+    };
+  });
+
   if (!config.desktop) {
     return (
       <div className={settingsUi.centered}>
-        <PageHeader title="Addons" back fallback="/settings" />
-        <p className={`${settingsUi.footer} mt-5`}>Addons are available in the BitChord desktop app and the Android app.</p>
+        <PageHeader title={t('settings.addonsTitle')} back fallback="/settings" />
+        <p className={`${settingsUi.footer} mt-5`}>{t('settingsAddons.desktopOnly')}</p>
       </div>
     );
   }
 
   return (
     <div className={settingsUi.centered}>
-      <PageHeader title="Addons" back fallback="/settings" />
+      <PageHeader title={t('settings.addonsTitle')} back fallback="/settings" />
       <div className={settingsUi.body}>
         <section className={settingsUi.group}>
           <Toggle
-            label="Play From Addons"
-            detail="When an addon has a song, play it from there, in the best quality it offers. YouTube Music plays the rest."
+            label={t('settingsAddons.playFromAddonsLabel')}
+            detail={t('settingsAddons.playFromAddonsDetail')}
             checked={playFromAddons}
             onChange={setPlayFromAddons}
           />
           {/* Off for the length of a party, as on the phone: a sync must never wait on an addon. */}
           <Toggle
-            label="Direct Source Stream"
-            detail={
-              inParty
-                ? 'Off while you’re in a Listen Together party.'
-                : 'Wait for your addons before a song starts, so it plays from one from the first note. Off, a song starts on whichever answers first, and a better copy takes over mid-song.'
-            }
+            label={t('settingsAddons.directStreamLabel')}
+            detail={inParty ? t('settingsAddons.directStreamParty') : t('settingsAddons.directStreamDetail')}
             checked={directSourceStream && !inParty}
             onChange={setDirectSourceStream}
             disabled={inParty}
           />
           <div className={settingsUi.integrationPlain}>
-            <span className={settingsUi.integrationName}>Track Length Tolerance</span>
+            <span className={settingsUi.integrationName}>{t('settingsAddons.lengthToleranceLabel')}</span>
             <Select<number>
               value={lengthSlackSec}
-              options={SLACK_CHOICES}
+              options={slackChoices}
               onChange={setLengthSlackSec}
-              label="Track length tolerance"
+              label={t('settingsAddons.lengthToleranceAria')}
             />
           </div>
         </section>
-        <p className={settingsUi.footer}>
-          How far an addon’s copy may run from the song’s length and still count as the same recording. Larger accepts more
-          matches; smaller is stricter. The default is {DEFAULT_LENGTH_SLACK_SEC} seconds. When a song plays from YouTube, the
-          addons keep looking, and a lossless copy, or one clearly better than YouTube’s, takes over. Upgrade Quality and Revert to
-          Original in the song’s menu do it by hand.
-        </p>
+        <p className={settingsUi.footer}>{t('settingsAddons.toleranceFooter', { sec: DEFAULT_LENGTH_SLACK_SEC })}</p>
 
         {/* GRIFFIN: built-in Tidal & Qobuz lossless sources */}
         <BuiltInLosslessSection />
 
-        <h2 className={settingsUi.sectionHeader}>Your Addons</h2>
+        <h2 className={settingsUi.sectionHeader}>{t('settingsAddons.yourAddons')}</h2>
         <section className={settingsUi.group}>
           {loaded && sources.map((source, i) => <AddonRow key={source.id} source={source} first={i === 0} last={i === sources.length - 1} />)}
           <AddAddon />
         </section>
-        <p className={settingsUi.footer}>
-          An addon is a server you host or were given a link to. BitChord asks it for songs over plain HTTP; no code is downloaded or run.
-          Addons are asked in this order, before YouTube Music.
-        </p>
+        <p className={settingsUi.footer}>{t('settingsAddons.yourAddonsFooter')}</p>
       </div>
     </div>
   );
 }
 
 function healthLine(health: AddonHealth | undefined, pending: boolean): { text: string; tone: string } {
-  if (pending || !health) return { text: 'Checking…', tone: 'text-secondary' };
-  if (health.kind === 'ok') return { text: health.detail ? `Working · ${health.detail}` : 'Working', tone: 'text-secondary' };
+  if (pending || !health) return { text: i18nT('settingsAccount.checking'), tone: 'text-secondary' };
+  if (health.kind === 'ok') {
+    return {
+      text: health.detail ? i18nT('settingsAddons.workingDetail', { detail: health.detail }) : i18nT('settingsAddons.working'),
+      tone: 'text-secondary',
+    };
+  }
   if (health.kind === 'rejected') return { text: health.reason, tone: 'text-red' };
-  return { text: `Not answering: ${health.reason}`, tone: 'text-secondary' };
+  return { text: i18nT('settingsAddons.notAnswering', { reason: health.reason }), tone: 'text-secondary' };
 }
 
 function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean; last: boolean }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   // GRIFFIN: allow editing per-addon custom User-Agent on existing addons
   const [editingUa, setEditingUa] = useState(false);
@@ -129,7 +127,7 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
     staleTime: 60_000,
     enabled: source.enabled,
   });
-  const line = source.enabled ? healthLine(health.data, health.isFetching) : { text: 'Off', tone: 'text-secondary' };
+  const line = source.enabled ? healthLine(health.data, health.isFetching) : { text: t('common.off'), tone: 'text-secondary' };
   const dot = !source.enabled ? 'bg-tertiary' : health.data?.kind === 'ok' ? 'bg-green' : health.data?.kind === 'rejected' ? 'bg-red' : 'bg-tertiary';
   let host = '';
   try {
@@ -146,7 +144,7 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
           <span className="truncate">{addonName(source)}</span>
           <span className={`${settingsUi.rowDetail} truncate`}>{host}</span>
           <span className={`${settingsUi.rowDetail} ${line.tone}`}>{line.text}</span>
-          {source.bitchordAuth === true && <span className={settingsUi.rowDetail}>Asks for BitChord verification</span>}
+          {source.bitchordAuth === true && <span className={settingsUi.rowDetail}>{t('settingsAddons.asksAuth')}</span>}
           {/* GRIFFIN: show custom User-Agent badge when configured */}
           {source.userAgent && <span className={`${settingsUi.rowDetail} truncate`}>User-Agent: {source.userAgent}</span>}
         </div>
@@ -154,23 +152,23 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
       <div className="flex flex-none items-center gap-1.5">
         {source.qualityOptions.length > 1 && (
           <Select<string>
-            label={`Quality for ${addonName(source)}`}
+            label={t('settingsAddons.qualityFor', { name: addonName(source) })}
             value={source.pickedQuality ?? source.qualityOptions[0]!.value}
             options={source.qualityOptions.map((o) => ({ value: o.value, label: o.label }))}
             onChange={(value) => addonsEditor.setPickedQuality(source.id, value === source.qualityOptions[0]!.value ? null : value)}
           />
         )}
         {/* GRIFFIN: edit custom User-Agent button */}
-        <button className={iconButton} onClick={() => setEditingUa(true)} aria-label={`Edit User-Agent for ${addonName(source)}`}>
+        <button className={iconButton} onClick={() => setEditingUa(true)} aria-label={t('settingsAddons.editUaFor', { name: addonName(source) })}>
           <Pencil size={14} />
         </button>
-        <button className={iconButton} disabled={first} onClick={() => addonsEditor.move(source.id, -1)} aria-label="Ask it earlier">
+        <button className={iconButton} disabled={first} onClick={() => addonsEditor.move(source.id, -1)} aria-label={t('settingsAddons.moveEarlier')}>
           <ChevronUp size={16} />
         </button>
-        <button className={iconButton} disabled={last} onClick={() => addonsEditor.move(source.id, 1)} aria-label="Ask it later">
+        <button className={iconButton} disabled={last} onClick={() => addonsEditor.move(source.id, 1)} aria-label={t('settingsAddons.moveLater')}>
           <ChevronDown size={16} />
         </button>
-        <button className={iconButton} onClick={() => setConfirming(true)} aria-label={`Remove ${addonName(source)}`}>
+        <button className={iconButton} onClick={() => setConfirming(true)} aria-label={t('upNext.removeTrack', { title: addonName(source) })}>
           <Trash2 size={15} />
         </button>
         <input
@@ -178,7 +176,7 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
           className={settingsUi.switch}
           checked={source.enabled}
           onChange={(e) => addonsEditor.setEnabled(source.id, e.currentTarget.checked)}
-          aria-label={`Use ${addonName(source)}`}
+          aria-label={t('lossless.useProvider', { label: addonName(source) })}
         />
       </div>
       {editingUa && (
@@ -189,15 +187,15 @@ function AddonRow({ source, first, last }: { source: AddonConfig; first: boolean
       )}
       {confirming && (
         <ConfirmDialog
-          title={`Remove ${addonName(source)}?`}
-          confirmLabel="Remove"
+          title={t('settingsAddons.removeTitle', { name: addonName(source) })}
+          confirmLabel={t('common.remove')}
           onConfirm={() => {
             setConfirming(false);
             addonsEditor.remove(source.id);
           }}
           onCancel={() => setConfirming(false)}
         >
-          BitChord stops asking it for songs. You can add it again with its URL.
+          {t('settingsAddons.removeBody')}
         </ConfirmDialog>
       )}
     </div>
@@ -208,6 +206,7 @@ const iconButton = 'grid size-7 place-items-center rounded-full text-secondary h
 
 /** The phone's "Add an addon" row: a popup asks for the URL and identifies the addon before saving it. */
 function AddAddon() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -216,8 +215,8 @@ function AddAddon() {
           <Plus size={16} strokeWidth={2.4} />
         </span>
         <span className={settingsUi.rowText}>
-          <span className="text-key">Add an Addon</span>
-          <span className={settingsUi.rowDetail}>Point BitChord at an addon server you host or were given a link to</span>
+          <span className="text-key">{t('settingsAddons.addTitle')}</span>
+          <span className={settingsUi.rowDetail}>{t('settingsAddons.addSub')}</span>
         </span>
       </button>
       {open && <AddAddonDialog onClose={() => setOpen(false)} />}
@@ -227,23 +226,28 @@ function AddAddon() {
 
 // GRIFFIN: dialog for editing an existing addon's optional custom User-Agent
 function EditUserAgentDialog({ source, onClose }: { source: AddonConfig; onClose: () => void }) {
+  const t = useT();
   const [userAgent, setUserAgent] = useState(source.userAgent ?? '');
   const submit = () => {
     addonsEditor.setUserAgent(source.id, userAgent);
-    toast(userAgent.trim() ? `Updated User-Agent for ${addonName(source)}` : `Reset User-Agent for ${addonName(source)}`);
+    toast(
+      userAgent.trim()
+        ? t('settingsAddons.uaUpdatedToast', { name: addonName(source) })
+        : t('settingsAddons.uaResetToast', { name: addonName(source) }),
+    );
     onClose();
   };
   return (
     <Dialog
-      title={`User-Agent for ${addonName(source)}`}
-      description="Optional custom User-Agent header for this addon's requests. Leave blank to use the default Griffin User-Agent."
+      title={t('settingsAddons.uaDialogTitle', { name: addonName(source) })}
+      description={t('settingsAddons.uaDialogDesc')}
       onClose={onClose}
       onSubmit={submit}
       actions={
         <>
-          <DialogButton onClick={onClose}>Cancel</DialogButton>
+          <DialogButton onClick={onClose}>{t('common.cancel')}</DialogButton>
           <DialogButton tone="primary" type="submit">
-            Save
+            {t('common.save')}
           </DialogButton>
         </>
       }
@@ -252,13 +256,13 @@ function EditUserAgentDialog({ source, onClose }: { source: AddonConfig; onClose
         <input
           className={dialogField}
           type="text"
-          placeholder="Default Griffin User-Agent"
+          placeholder={t('settingsAddons.uaPlaceholder')}
           value={userAgent}
           spellCheck={false}
           autoComplete="off"
           autoFocus
           onChange={(e) => setUserAgent(e.currentTarget.value)}
-          aria-label="Custom User-Agent (optional)"
+          aria-label={t('settingsAddons.uaAria')}
         />
       </div>
     </Dialog>
@@ -266,18 +270,19 @@ function EditUserAgentDialog({ source, onClose }: { source: AddonConfig; onClose
 }
 
 function AddAddonDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const [url, setUrl] = useState('');
   // GRIFFIN: optional per-addon custom User-Agent field
   const [userAgent, setUserAgent] = useState('');
   const add = useMutation({
     mutationFn: async (input: { raw: string; customUserAgent: string }) => {
       const duplicate = duplicateOf(input.raw);
-      if (duplicate) throw new Error(`${addonName(duplicate)} already uses this address`);
+      if (duplicate) throw new Error(t('settingsAddons.duplicateUrl', { name: addonName(duplicate) }));
       return identifyAddon(input.raw, undefined, input.customUserAgent);
     },
     onSuccess: (source) => {
       addonsEditor.add(source);
-      toast(`Added ${addonName(source)}`);
+      toast(t('settingsAddons.addedToast', { name: addonName(source) }));
       onClose();
     },
   });
@@ -286,15 +291,15 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <Dialog
-      title="Add an Addon"
-      description="Paste the addon’s URL, either its root or its manifest.json. BitChord reads what it can search and stream, then asks it for tracks over plain HTTP."
+      title={t('settingsAddons.addTitle')}
+      description={t('settingsAddons.addDialogDesc')}
       onClose={onClose}
       onSubmit={submit}
       actions={
         <>
-          <DialogButton onClick={onClose}>Cancel</DialogButton>
+          <DialogButton onClick={onClose}>{t('common.cancel')}</DialogButton>
           <DialogButton tone="primary" type="submit" disabled={!url.trim() || add.isPending}>
-            {add.isPending ? 'Checking…' : 'Add'}
+            {add.isPending ? t('settingsAccount.checking') : t('settingsAddons.addButton')}
           </DialogButton>
         </>
       }
@@ -312,14 +317,14 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
             setUrl(e.currentTarget.value);
             add.reset();
           }}
-          aria-label="Addon URL"
+          aria-label={t('settingsAddons.addonUrlAria')}
           aria-invalid={!!add.error}
         />
         {/* GRIFFIN: optional custom User-Agent input */}
         <input
           className={dialogField}
           type="text"
-          placeholder="Custom User-Agent (optional)"
+          placeholder={t('settingsAddons.uaAria')}
           value={userAgent}
           spellCheck={false}
           autoComplete="off"
@@ -327,7 +332,7 @@ function AddAddonDialog({ onClose }: { onClose: () => void }) {
             setUserAgent(e.currentTarget.value);
             add.reset();
           }}
-          aria-label="Custom User-Agent (optional)"
+          aria-label={t('settingsAddons.uaAria')}
         />
         {add.error && <span className="type-callout text-red">{add.error.message}</span>}
       </div>

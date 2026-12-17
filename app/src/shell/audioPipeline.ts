@@ -1,6 +1,8 @@
 import { fallbackExclusiveCapabilities } from '@/desktop';
 import { qualityOf } from '@/shell/quality';
 import type { AudioPipelineRuntime, NowPlaying } from '@/state/player';
+// GRIFFIN: i18n
+import { t } from '@/i18n';
 
 export interface PipelineRow {
   label: string;
@@ -46,9 +48,9 @@ export function formatSampleRate(hz: number | null | undefined): string {
 
 export function formatChannels(channels: number | null | undefined): string {
   if (!channels || !Number.isFinite(channels) || channels <= 0) return '—';
-  if (channels === 1) return 'Mono';
-  if (channels === 2) return 'Stereo';
-  return `${channels} (Surround)`;
+  if (channels === 1) return t('stats.mono');
+  if (channels === 2) return t('stats.stereo');
+  return t('pipeline.surround', { count: channels });
 }
 
 function isLosslessCodec(codec: string | null | undefined, bitDepth: number | null | undefined): boolean {
@@ -58,7 +60,7 @@ function isLosslessCodec(codec: string | null | undefined, bitDepth: number | nu
 }
 
 function transportLabel(isDesktop: boolean, platform: string | null): string {
-  if (!isDesktop) return 'Browser Audio';
+  if (!isDesktop) return t('pipeline.browserAudio');
   switch (platform) {
     case 'win32':
       return 'Electron · Windows';
@@ -67,29 +69,29 @@ function transportLabel(isDesktop: boolean, platform: string | null): string {
     case 'linux':
       return 'Electron · Linux';
     default:
-      return platform ? `Electron · ${platform}` : 'Electron Desktop';
+      return platform ? `Electron · ${platform}` : t('pipeline.electronDesktop');
   }
 }
 
 function qualitySubtitle(input: AudioPipelineInput): string {
   const { nowPlaying, upgrading } = input;
   const stream = nowPlaying?.stream ?? null;
-  if (upgrading && !stream) return 'Upgrading quality…';
-  if (!stream) return 'Playback signal path';
+  if (upgrading && !stream) return `${t('quality.upgrading')}…`;
+  if (!stream) return t('pipeline.playbackSignalPath');
 
   const tier = qualityOf(stream, upgrading);
   const tierName =
     tier === 'upgrading'
-      ? 'Upgrading quality'
+      ? t('quality.upgrading')
       : tier === 'dolby'
-        ? 'Dolby Atmos'
+        ? t('quality.dolby')
         : tier === 'hi-res'
-          ? 'Hi-Res Lossless'
+          ? t('quality.hiRes')
           : tier === 'lossless'
-            ? 'Lossless'
+            ? t('quality.lossless')
             : tier === 'high'
-              ? 'High quality'
-              : (stream.codec ?? 'Audio');
+              ? t('quality.high')
+              : (stream.codec ?? t('pipeline.audio'));
 
   const details: string[] = [];
   if (stream.bitDepth) details.push(`${stream.bitDepth}-bit`);
@@ -107,31 +109,41 @@ function bitExactVerdict(input: AudioPipelineInput): string {
   if (ext?.active) {
     const caps = fallbackExclusiveCapabilities(platform);
     if (!isLosslessCodec(stream.codec, stream.bitDepth)) {
-      return `Pass-through (lossy ${stream.codec ?? 'source'} via ${caps.backendLabel})`;
+      return t('pipeline.verdictPassThrough', {
+        codec: stream.codec ?? t('pipeline.verdictSourceFallback'),
+        backend: caps.backendLabel,
+      });
     }
-    return `Yes — ${caps.backendLabel} (${ext.outputBitDepth}-bit · ${formatSampleRate(ext.outputSampleRateHz)})`;
+    return t('pipeline.verdictYes', {
+      backend: caps.backendLabel,
+      bits: ext.outputBitDepth,
+      rate: formatSampleRate(ext.outputSampleRateHz),
+    });
   }
   if (!isLosslessCodec(stream.codec, stream.bitDepth)) {
-    return 'No — lossy compressed source';
+    return t('pipeline.verdictLossy');
   }
-  if (muted) return 'No — output muted';
+  if (muted) return t('pipeline.verdictMuted');
   const volumePct = Math.round(Math.min(1, Math.max(0, volume)) * 100);
-  if (volumePct < 100) return `No — digital volume (${volumePct}%)`;
-  if (mixing || runtime.deckGain < 0.999) return 'No — active mix gain';
+  if (volumePct < 100) return t('pipeline.verdictVolume', { pct: volumePct });
+  if (mixing || runtime.deckGain < 0.999) return t('pipeline.verdictMixGain');
   if (runtime.playbackRate != null && Math.abs(runtime.playbackRate - 1) > 0.001) {
-    return 'No — phase-lock rate nudge';
+    return t('pipeline.verdictRateNudge');
   }
   if (runtime.exclusiveFallbackReason) {
-    return `No — ${runtime.exclusiveFallbackReason}`;
+    return t('pipeline.verdictFallback', { reason: runtime.exclusiveFallbackReason });
   }
   if (
     runtime.outputSampleRateHz != null &&
     stream.sampleRateHz != null &&
     runtime.outputSampleRateHz !== stream.sampleRateHz
   ) {
-    return `No — resampled (${formatSampleRate(stream.sampleRateHz)} → ${formatSampleRate(runtime.outputSampleRateHz)})`;
+    return t('pipeline.verdictResampled', {
+      from: formatSampleRate(stream.sampleRateHz),
+      to: formatSampleRate(runtime.outputSampleRateHz),
+    });
   }
-  return runtime.webAudioActive ? 'No — Chromium Float32 OS mixer' : 'No — shared OS audio mixer';
+  return runtime.webAudioActive ? t('pipeline.verdictWebAudio') : t('pipeline.verdictSharedMixer');
 }
 
 export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineModel {
@@ -144,7 +156,7 @@ export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineMode
   const sourceValue = !stream
     ? '—'
     : stream.mode === 'local'
-      ? 'Local Storage'
+      ? t('stats.localStorage')
       : stream.mode === 'addon'
         ? stream.client
         : `YouTube (${stream.client})`;
@@ -187,7 +199,7 @@ export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineMode
     : runtime.outputSampleRateHz
       ? formatSampleRate(runtime.outputSampleRateHz)
       : stream
-        ? 'System'
+        ? t('pipeline.system')
         : '—';
   const ioRateValue = !stream ? '—' : `${inRate} → ${outRate}`;
   const bothRatesKnown = Boolean((ext ? ext.sourceSampleRateHz : stream?.sampleRateHz) && runtime.outputSampleRateHz);
@@ -197,49 +209,51 @@ export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineMode
   const resamplerType = !stream
     ? '—'
     : ext
-      ? 'None (Hardware Pass-through)'
+      ? t('pipeline.resamplerHardware')
       : !runtime.webAudioActive
-        ? 'OS Audio Mixer'
+        ? t('pipeline.resamplerOsMixer')
         : ratesMatch
-          ? 'None (Passthrough)'
+          ? t('pipeline.resamplerPassthrough')
           : 'Web Audio SRC';
   const resamplerQuality = !stream || !bothRatesKnown
     ? '—'
     : ext
-      ? 'Bit-Exact Pass-through'
+      ? t('pipeline.resamplerQualityBitExact')
       : ratesMatch
-        ? 'Passthrough'
-        : 'Resampled';
+        ? t('pipeline.resamplerQualityPassthrough')
+        : t('pipeline.resamplerQualityResampled');
 
   const dspFormat = !stream
     ? '—'
     : ext
-      ? `${ext.outputBitDepth}-bit in ${ext.outputContainerBits}-bit Integer`
+      ? t('pipeline.dspInteger', { bits: ext.outputBitDepth, container: ext.outputContainerBits })
       : runtime.webAudioActive
         ? 'Float32 PCM'
-        : 'System Mixer';
+        : t('pipeline.dspSystemMixer');
   const loudnessValue = ext
-    ? 'Bypassed (Unity)'
+    ? t('pipeline.loudnessBypassed')
     : nowPlaying?.loudnessDb != null
-      ? `${nowPlaying.loudnessDb >= 0 ? '+' : ''}${nowPlaying.loudnessDb.toFixed(1)} dB (source)`
-      : 'Flat';
+      ? t('pipeline.loudnessSource', {
+          db: `${nowPlaying.loudnessDb >= 0 ? '+' : ''}${nowPlaying.loudnessDb.toFixed(1)}`,
+        })
+      : t('pipeline.loudnessFlat');
   const blendValue = ext
-    ? 'Bypassed (Exclusive Mode)'
+    ? t('pipeline.blendExclusive')
     : mixing
-      ? 'AutoMix Loop Mix'
+      ? t('pipeline.blendLoopMix')
       : runtime.deckGain < 0.999
-        ? 'Crossfade Active'
+        ? t('pipeline.blendCrossfadeActive')
         : automix
-          ? `AutoMix (${automixBars} bars)`
+          ? t('pipeline.blendAutomixBars', { bars: automixBars })
           : crossfadeSec > 0
-            ? `Crossfade (${crossfadeSec}s)`
-            : 'Bypassed';
+            ? t('pipeline.blendCrossfadeSec', { sec: crossfadeSec })
+            : t('pipeline.bypassed');
   const gainValue = ext
     ? muted
-      ? 'Muted (Hardware Silence)'
-      : 'Bypassed (Unity 100%)'
+      ? t('pipeline.gainMutedHw')
+      : t('pipeline.gainUnity')
     : muted
-      ? 'Muted (0%)'
+      ? t('pipeline.gainMuted')
       : `${Math.round(Math.min(1, Math.max(0, volume)) * 100)}%`;
   const latencyTotalMs = ext
     ? Math.round(ext.latencyMs)
@@ -247,11 +261,11 @@ export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineMode
       ? (runtime.outputLatencyMs ?? 0) + (runtime.baseLatencyMs ?? 0)
       : null;
   const latencyValue = ext
-    ? `${ext.latencyMs.toFixed(1)} ms (${ext.bufferFrames} frames)`
+    ? t('pipeline.latencyFrames', { ms: ext.latencyMs.toFixed(1), frames: ext.bufferFrames })
     : latencyTotalMs != null
       ? `${latencyTotalMs} ms`
       : runtime.bufferedAheadSec != null
-        ? `${runtime.bufferedAheadSec.toFixed(1)}s buffered`
+        ? t('pipeline.latencyBuffered', { sec: runtime.bufferedAheadSec.toFixed(1) })
         : '—';
   const outputApi = ext ? caps.backendLabel : runtime.webAudioActive ? 'Web Audio API' : 'HTMLAudioElement';
   const bitExactGood = Boolean(ext && isLosslessCodec(stream?.codec, stream?.bitDepth));
@@ -266,64 +280,69 @@ export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineMode
     stages: [
       {
         id: 'track',
-        title: 'Track Info',
+        title: t('pipeline.stageTrack'),
         rows: [
-          { label: 'Source', value: sourceValue },
-          { label: 'Format', value: formatValue },
-          { label: 'Bit depth', value: bitDepthValue },
-          { label: 'Sample rate', value: sampleRateValue },
-          { label: 'Bitrate', value: bitrateValue },
-          { label: 'PCM rate', value: pcmRateValue },
-          { label: 'Channels', value: channelsValue },
+          { label: t('pipeline.rowSource'), value: sourceValue },
+          { label: t('pipeline.rowFormat'), value: formatValue },
+          { label: t('pipeline.rowBitDepth'), value: bitDepthValue },
+          { label: t('pipeline.rowSampleRate'), value: sampleRateValue },
+          { label: t('pipeline.rowBitrate'), value: bitrateValue },
+          { label: t('pipeline.rowPcmRate'), value: pcmRateValue },
+          { label: t('pipeline.rowChannels'), value: channelsValue },
         ],
       },
       {
         id: 'decoder',
-        title: 'Decoder',
+        title: t('pipeline.stageDecoder'),
         rows: [
-          { label: 'Decoder', value: decoderValue },
-          { label: 'Output', value: decoderOutValue },
+          { label: t('pipeline.rowDecoder'), value: decoderValue },
+          { label: t('pipeline.rowOutput'), value: decoderOutValue },
         ],
       },
       {
         id: 'resampler',
-        title: 'Resampler',
+        title: t('pipeline.stageResampler'),
         rows: [
-          { label: 'I / O rate', value: ioRateValue },
-          { label: 'Type', value: resamplerType },
-          { label: 'Quality', value: resamplerQuality, accent: ratesMatch ? 'good' : undefined },
+          { label: t('pipeline.rowIoRate'), value: ioRateValue },
+          { label: t('pipeline.rowType'), value: resamplerType },
+          { label: t('pipeline.rowQuality'), value: resamplerQuality, accent: ratesMatch ? 'good' : undefined },
         ],
       },
       {
         id: 'dsp',
-        title: 'DSP & Mixer',
+        title: t('pipeline.stageDsp'),
         rows: [
-          { label: 'Format', value: dspFormat },
-          { label: 'Sample rate', value: runtime.outputSampleRateHz ? formatSampleRate(runtime.outputSampleRateHz) : '—' },
-          { label: 'Loudness', value: loudnessValue },
-          { label: 'Blend / FX', value: blendValue },
-          { label: 'Output gain', value: gainValue },
-          { label: 'Latency', value: latencyValue },
-          { label: 'Output API', value: outputApi },
-          { label: 'Bit-exact', value: bitExactVerdict(input), accent: bitExactGood ? 'good' : 'muted' },
+          { label: t('pipeline.rowFormat'), value: dspFormat },
+          { label: t('pipeline.rowSampleRate'), value: runtime.outputSampleRateHz ? formatSampleRate(runtime.outputSampleRateHz) : '—' },
+          { label: t('pipeline.rowLoudness'), value: loudnessValue },
+          { label: t('pipeline.rowBlendFx'), value: blendValue },
+          { label: t('pipeline.rowOutputGain'), value: gainValue },
+          { label: t('pipeline.rowLatency'), value: latencyValue },
+          { label: t('pipeline.rowOutputApi'), value: outputApi },
+          { label: t('pipeline.rowBitExact'), value: bitExactVerdict(input), accent: bitExactGood ? 'good' : 'muted' },
         ],
       },
       {
         id: 'output',
-        title: 'Output Device',
+        title: t('pipeline.stageOutput'),
         rows: [
-          { label: 'Device', value: ext?.deviceName || input.outputDeviceLabel || 'System Default' },
+          { label: t('pipeline.rowDevice'), value: ext?.deviceName || input.outputDeviceLabel || t('pipeline.systemDefault') },
           {
-            label: 'Transport',
-            value: ext ? `${caps.osName} ${caps.backendLabel} · Direct Hardware` : transportLabel(input.isDesktop, input.platform),
+            label: t('pipeline.rowTransport'),
+            value: ext
+              ? t('pipeline.transportDirect', { os: caps.osName, backend: caps.backendLabel })
+              : transportLabel(input.isDesktop, input.platform),
           },
           {
-            label: 'Mixer out',
+            label: t('pipeline.rowMixerOut'),
             value: ext
-              ? `Bypassed (${ext.outputBitDepth}-bit · ${formatSampleRate(ext.outputSampleRateHz)})`
+              ? t('pipeline.mixerBypassed', {
+                  bits: ext.outputBitDepth,
+                  rate: formatSampleRate(ext.outputSampleRateHz),
+                })
               : outputRateParts.length > 0
                 ? outputRateParts.join(' · ')
-                : 'System Default',
+                : t('pipeline.systemDefault'),
             accent: ext ? 'good' : undefined,
           },
         ],

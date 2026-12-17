@@ -7,6 +7,8 @@ import type { QueueSource } from '@/playback/queue/timeline';
 import { browseHref } from './links';
 import { CircleLockup, SquareLockup, TrackLockup, VideoLockup } from './Lockups';
 import { playList } from './play';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 
 // Arrow buttons (report §2): 28×52 glass pills, only ≥1000px, shown on shelf hover.
 const arrow =
@@ -77,11 +79,12 @@ export function ShelfArrows({
   edges: { start: boolean; end: boolean };
   page: (direction: 1 | -1) => void;
 }) {
+  const t = useT();
   return (
     <>
       <button
         className={`${arrow} left-1.5`}
-        aria-label="Previous Page"
+        aria-label={t('shelf.prevPage')}
         disabled={edges.start}
         onClick={() => page(-1)}
       >
@@ -89,7 +92,7 @@ export function ShelfArrows({
       </button>
       <button
         className={`${arrow} right-1.5`}
-        aria-label="Next Page"
+        aria-label={t('shelf.nextPage')}
         disabled={edges.end}
         onClick={() => page(1)}
       >

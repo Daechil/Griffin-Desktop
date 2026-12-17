@@ -3,6 +3,7 @@ import { LyricClock } from '@/lyrics/clock';
 import { endMs, isGap, type LyricLine, type LyricWord } from '@/lyrics/model';
 import { adjustedLyricsPositionMs, adjustedLyricsSeekTargetSec, useLyricsSettings } from '@/lyrics/settings';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
+import { useT } from '@/i18n';
 import { furiganaSegments, type FuriganaSegment } from './furigana';
 import type { GriffinLineOverlay, SubLineSize } from './types';
 
@@ -143,6 +144,7 @@ export function GriffinLyricsView({
   onRetranslate,
   onSeek,
 }: GriffinLyricsViewProps) {
+  const t = useT();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wordRefs = useRef<Map<number, WordSpanRef[]>>(new Map());
@@ -393,7 +395,7 @@ export function GriffinLyricsView({
       data-full={full ? '' : undefined}
       data-no-blur={noBlur ? '' : undefined}
       className={`griffin-lyrics-view relative flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pt-14 pb-24 ${surfaceTone}`}
-      style={{ fontFamily: "'BitChord SF Pro Display', 'DM Sans', system-ui, sans-serif" }}
+      style={{ fontFamily: "'BitChord SF Pro Display', 'Pretendard', 'DM Sans', system-ui, sans-serif" }}
       onWheel={() => {
         manualScrollUntilRef.current = performance.now() + 4_000;
       }}
@@ -404,14 +406,14 @@ export function GriffinLyricsView({
             isLightPanel ? 'bg-black/[0.05] text-[#55555a]' : 'bg-white/[0.08] text-white/75'
           }`}
         >
-          <span>{loading ? 'Updating AI lyrics…' : statusMessage}</span>
+          <span>{loading ? t('aiLyrics.updating') : statusMessage}</span>
           {onRetranslate && !loading && (
             <button
               type="button"
               className="flex-none font-semibold text-key hover:underline"
               onClick={onRetranslate}
             >
-              Re-translate
+              {t('aiLyrics.retranslate')}
             </button>
           )}
         </div>

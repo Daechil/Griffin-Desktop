@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
+import { DEFAULT_DISCORD_BUTTON_2, DISCORD_PROJECT_URL } from '@bitchord/shared/bridge';
 
 const calls: { track: unknown }[] = [];
 let audio: (EventTarget & { currentTime: number; duration: number; playbackRate: number }) | null = null;
@@ -62,5 +63,10 @@ describe('discord presence', () => {
     player.setState({ status: 'playing' });
     await vi.advanceTimersByTimeAsync(500);
     expect(calls).toHaveLength(2);
+  });
+
+  it('uses Griffin branding constants for Rich Presence defaults', () => {
+    expect(DEFAULT_DISCORD_BUTTON_2).toBe('Visit Griffin');
+    expect(DISCORD_PROJECT_URL).toBe('https://github.com/Daechil/Griffin-Desktop');
   });
 });

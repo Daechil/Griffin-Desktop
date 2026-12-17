@@ -114,7 +114,11 @@ describe('thumbar', () => {
       },
     };
 
-    const controller = setUpThumbar(() => mockWindow as unknown as Electron.BrowserWindow);
+    let activeLocale: 'ko' | 'en' = 'ko';
+    const controller = setUpThumbar(
+      () => mockWindow as unknown as Electron.BrowserWindow,
+      () => activeLocale,
+    );
     controller.attach(mockWindow as unknown as Electron.BrowserWindow);
 
     // State update before show() must not call setThumbarButtons on a hidden window.
@@ -131,22 +135,22 @@ describe('thumbar', () => {
     vi.advanceTimersByTime(100);
     expect(mockWindow.setThumbarButtons).toHaveBeenCalledTimes(2);
     expect(lastButtons.map((b) => [b.tooltip, b.flags?.[0] ?? 'enabled'])).toEqual([
-      ['Shuffle: Off', 'enabled'],
-      ['Previous', 'enabled'],
-      ['Play', 'enabled'],
-      ['Next', 'enabled'],
-      ['Repeat: Off', 'enabled'],
+      ['셔플: 끔', 'enabled'],
+      ['이전 곡', 'enabled'],
+      ['재생', 'enabled'],
+      ['다음 곡', 'enabled'],
+      ['반복: 끔', 'enabled'],
     ]);
 
     // Update to playing, shuffle on, repeat one.
     controller.update({ hasTrack: true, playing: true, hasNext: true, shuffle: true, repeat: 'one' });
     expect(mockWindow.setThumbarButtons).toHaveBeenCalledTimes(3);
     expect(lastButtons.map((b) => [b.tooltip, b.flags?.[0] ?? 'enabled'])).toEqual([
-      ['Shuffle: On', 'enabled'],
-      ['Previous', 'enabled'],
-      ['Pause', 'enabled'],
-      ['Next', 'enabled'],
-      ['Repeat: One', 'enabled'],
+      ['셔플: 켬', 'enabled'],
+      ['이전 곡', 'enabled'],
+      ['일시정지', 'enabled'],
+      ['다음 곡', 'enabled'],
+      ['반복: 한 곡', 'enabled'],
     ]);
 
     // Duplicate update is skipped cleanly.
@@ -171,6 +175,18 @@ describe('thumbar', () => {
     nativeThemeMock.shouldUseDarkColors = false;
     for (const fn of themeListeners) fn();
     expect(mockWindow.setThumbarButtons).toHaveBeenCalledTimes(5);
+
+    // Switching locale to English updates tooltips live.
+    activeLocale = 'en';
+    controller.apply();
+    expect(mockWindow.setThumbarButtons).toHaveBeenCalledTimes(6);
+    expect(lastButtons.map((b) => b.tooltip)).toEqual([
+      'Shuffle: On',
+      'Previous',
+      'Pause',
+      'Next',
+      'Repeat: One',
+    ]);
 
     controller.dispose();
     expect(themeListeners.size).toBe(0);

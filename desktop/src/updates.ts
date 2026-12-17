@@ -7,6 +7,8 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { openExternally } from './windows';
 import { settingsNow } from './tray';
+// GRIFFIN: localized updater Main-process error messages
+import { desktopT } from './i18n';
 import {
   ALL_RELEASES_PAGE,
   RELEASES_PAGE,
@@ -137,11 +139,12 @@ async function startDownload(): Promise<void> {
 
   const out = createWriteStream(partial);
   try {
+    const locale = settingsNow().language;
     // GRIFFIN: allow downloads only from Daechil/Griffin-Desktop releases or GitHub asset CDNs.
-    if (!isAllowedDownloadUrl(asset.url)) throw new Error('Blocked update download URL.');
+    if (!isAllowedDownloadUrl(asset.url)) throw new Error(desktopT(locale, 'update.blockedUrl'));
     const response = await net.fetch(asset.url, { signal: controller.signal, cache: 'no-store' });
-    if (response.url && !isAllowedDownloadUrl(response.url)) throw new Error('Blocked update redirect URL.');
-    if (!response.ok || !response.body) throw new Error(`Download failed: HTTP ${response.status}`);
+    if (response.url && !isAllowedDownloadUrl(response.url)) throw new Error(desktopT(locale, 'update.blockedRedirect'));
+    if (!response.ok || !response.body) throw new Error(desktopT(locale, 'update.downloadFailedHttp', { status: response.status }));
     const total = asset.size ?? (Number(response.headers.get('content-length')) || null);
     const hash = createHash('sha256');
     const reader = response.body.getReader();
@@ -160,8 +163,8 @@ async function startDownload(): Promise<void> {
       }
     }
     await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())));
-    if (asset.size !== null && written !== asset.size) throw new Error('The download is incomplete. Try again.');
-    if (asset.sha256 && hash.digest('hex') !== asset.sha256) throw new Error('The download failed its SHA-256 check.');
+    if (asset.size !== null && written !== asset.size) throw new Error(desktopT(locale, 'update.downloadIncomplete'));
+    if (asset.sha256 && hash.digest('hex') !== asset.sha256) throw new Error(desktopT(locale, 'update.sha256Failed'));
     await rm(target, { force: true });
     await rename(partial, target);
     if (available !== update) return;
@@ -172,7 +175,7 @@ async function startDownload(): Promise<void> {
     await rm(partial, { force: true }).catch(() => {});
     if (available !== update) return;
     if (controller.signal.aborted) setDownload({ state: 'idle' });
-    else setDownload({ state: 'failed', message: error instanceof Error ? error.message : 'Download failed' });
+    else setDownload({ state: 'failed', message: error instanceof Error ? error.message : desktopT(settingsNow().language, 'update.downloadFailed') });
   } finally {
     if (abort === controller) abort = null;
   }
@@ -248,7 +251,7 @@ export function serveUpdates(window: () => BrowserWindow | null, fromPage: FromP
     try {
       return await install();
     } catch (error) {
-      setDownload({ state: 'failed', message: error instanceof Error ? error.message : 'Couldn’t start the installer' });
+      setDownload({ state: 'failed', message: error instanceof Error ? error.message : desktopT(settingsNow().language, 'update.installerStartFailed') });
       return false;
     }
   });

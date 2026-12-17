@@ -1,4 +1,7 @@
 import { nativeImage, nativeTheme, type BrowserWindow, type NativeImage, type ThumbarButton } from 'electron';
+// GRIFFIN: localized Windows taskbar thumbnail toolbar tooltips
+import { DEFAULT_LOCALE, type Locale } from '@bitchord/shared/i18n';
+import { desktopT } from './i18n';
 
 export type ThumbarAction = 'toggleShuffle' | 'previous' | 'togglePlay' | 'next' | 'cycleRepeat';
 export type ThumbarRepeatMode = 'off' | 'all' | 'one';
@@ -260,7 +263,10 @@ export interface ThumbarController {
  * Shuffle / Previous / Play-Pause / Next / Repeat.
  * No-ops on non-Windows platforms.
  */
-export function setUpThumbar(getWindow: () => BrowserWindow | null): ThumbarController {
+export function setUpThumbar(
+  getWindow: () => BrowserWindow | null,
+  getLocale: () => Locale = () => DEFAULT_LOCALE,
+): ThumbarController {
   if (process.platform !== 'win32') {
     return { attach() {}, update() {}, apply() {}, dispose() {} };
   }
@@ -292,8 +298,12 @@ export function setUpThumbar(getWindow: () => BrowserWindow | null): ThumbarCont
     win.webContents.send('bitchord-playback:thumbar-action', action);
   };
 
-  const repeatTooltip = (mode: ThumbarRepeatMode) =>
-    mode === 'one' ? 'Repeat: One' : mode === 'all' ? 'Repeat: All' : 'Repeat: Off';
+  const repeatTooltip = (mode: ThumbarRepeatMode, locale: Locale) =>
+    mode === 'one'
+      ? desktopT(locale, 'tray.repeatStatusOne')
+      : mode === 'all'
+        ? desktopT(locale, 'tray.repeatStatusAll')
+        : desktopT(locale, 'tray.repeatStatusOff');
 
   const repeatGlyph = (mode: ThumbarRepeatMode): ThumbarGlyph =>
     mode === 'one' ? 'repeatOne' : mode === 'all' ? 'repeatAll' : 'repeatOff';
@@ -304,33 +314,34 @@ export function setUpThumbar(getWindow: () => BrowserWindow | null): ThumbarCont
     // Never call setThumbarButtons before the window is visible (show() creates the taskbar button).
     if (!win || win.isDestroyed() || !win.isVisible()) return;
 
+    const locale = getLocale();
     const icons = iconsForTheme();
     const buttons: ThumbarButton[] = [
       {
-        tooltip: state.shuffle ? 'Shuffle: On' : 'Shuffle: Off',
+        tooltip: desktopT(locale, state.shuffle ? 'tray.shuffleOn' : 'tray.shuffleOff'),
         icon: state.shuffle ? icons.shuffleOn : icons.shuffleOff,
         click: () => sendAction('toggleShuffle'),
       },
       {
-        tooltip: 'Previous',
+        tooltip: desktopT(locale, 'tray.previous'),
         icon: icons.previous,
         ...(state.hasTrack ? {} : { flags: ['disabled'] }),
         click: () => sendAction('previous'),
       },
       {
-        tooltip: state.playing ? 'Pause' : 'Play',
+        tooltip: desktopT(locale, state.playing ? 'tray.pause' : 'tray.play'),
         icon: state.playing ? icons.pause : icons.play,
         ...(state.hasTrack ? {} : { flags: ['disabled'] }),
         click: () => sendAction('togglePlay'),
       },
       {
-        tooltip: 'Next',
+        tooltip: desktopT(locale, 'tray.next'),
         icon: icons.next,
         ...(state.hasNext ? {} : { flags: ['disabled'] }),
         click: () => sendAction('next'),
       },
       {
-        tooltip: repeatTooltip(state.repeat),
+        tooltip: repeatTooltip(state.repeat, locale),
         icon: icons[repeatGlyph(state.repeat)],
         click: () => sendAction('cycleRepeat'),
       },

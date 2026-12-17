@@ -79,6 +79,10 @@ await build({
 });
 
 cpSync(`${root}src/tray.html`, `${root}out/tray.html`);
+// GRIFFIN: copy bundled Pretendard fonts for tray.html
+if (existsSync(`${root}src/fonts`)) {
+  cpSync(`${root}src/fonts`, `${root}out/fonts`, { recursive: true });
+}
 
 buildNativeAudio();
 

@@ -8,6 +8,8 @@ import { compactCount, fetchSongInfo, type SongInfoData } from '@/data/music/son
 import type { Track } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
 import { copyText } from '@/state/toast';
+// GRIFFIN: i18n
+import { useT } from '@/i18n';
 import { describeStream } from './NerdStats';
 
 /** The phone's Song Info sheet: header, release/stats/credits metadata, and stream details while playing. */
@@ -26,6 +28,7 @@ const close = () => useSongInfo.setState({ track: null });
 const YT_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
 function SongInfoCard({ track }: { track: Track }) {
+  const t = useT();
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const canFetchRemote = YT_VIDEO_ID.test(track.videoId);
 
@@ -71,25 +74,25 @@ function SongInfoCard({ track }: { track: Track }) {
   const loading = canFetchRemote && query.isPending;
 
   const standardRows: [string, string | null][] = [
-    ['Album', info?.album ?? track.album?.name ?? null],
-    ['Release date', info?.releaseDate ?? info?.releaseYear ?? null],
-    ['Views', info?.views ? compactCount(info.views) : null],
-    ['Likes', info?.likes ?? null],
-    ['Comments', info?.comments ?? null],
+    [t('songInfo.album'), info?.album ?? track.album?.name ?? null],
+    [t('songInfo.releaseDate'), info?.releaseDate ?? info?.releaseYear ?? null],
+    [t('songInfo.views'), info?.views ? compactCount(info.views) : null],
+    [t('songInfo.likes'), info?.likes ?? null],
+    [t('songInfo.comments'), info?.comments ?? null],
   ];
 
   const extraRows: [string, string | null, boolean?][] = [
     [
-      'Duration',
+      t('songInfo.duration'),
       track.durationSec || playing?.durationSec ? formatDuration(track.durationSec ?? playing!.durationSec) : null,
     ],
-    ['Explicit', track.explicit ? 'Yes' : null],
-    ['Plays', track.plays],
-    [isAddonSource ? 'Source ID' : 'Video ID', track.videoId, true],
-    ['Playing ID', playing && playing.videoId !== track.videoId ? playing.videoId : null, true],
-    ['Stream', playing ? describeStream(playing) : null],
-    ['Format', playing?.format ?? null],
-    ['Loudness', playing?.loudnessDb != null ? `${playing.loudnessDb.toFixed(1)} dB` : null],
+    [t('songInfo.explicit'), track.explicit ? t('songInfo.yes') : null],
+    [t('songInfo.plays'), track.plays],
+    [isAddonSource ? t('songInfo.sourceId') : t('songInfo.videoId'), track.videoId, true],
+    [t('songInfo.playingId'), playing && playing.videoId !== track.videoId ? playing.videoId : null, true],
+    [t('songInfo.stream'), playing ? describeStream(playing) : null],
+    [t('songInfo.format'), playing?.format ?? null],
+    [t('songInfo.loudness'), playing?.loudnessDb != null ? `${playing.loudnessDb.toFixed(1)} dB` : null],
   ];
 
   return (
@@ -101,7 +104,7 @@ function SongInfoCard({ track }: { track: Track }) {
     >
       <div className="px-5 pt-4 pb-3.5 text-center">
         <h2 id="song-info-title" className="text-[17px] leading-[22px] font-bold tracking-[-0.01em]">
-          Song Info
+          {t('songInfo.title')}
         </h2>
         <p className="mt-1 line-clamp-2 text-[13px] leading-[17px] font-medium text-white/95">{track.title}</p>
         {artists && <p className="truncate text-[13px] leading-[17px] text-white/60">{artists}</p>}
@@ -115,9 +118,9 @@ function SongInfoCard({ track }: { track: Track }) {
               {value ? (
                 <span className="text-white">{value}</span>
               ) : loading ? (
-                <Loader2 size={14} className="ml-auto inline-block align-[-2px] animate-spin text-white/50" aria-label={`Loading ${label}`} />
+                <Loader2 size={14} className="ml-auto inline-block align-[-2px] animate-spin text-white/50" aria-label={t('songInfo.loadingField', { label })} />
               ) : (
-                <span className="text-white/45">Unavailable</span>
+                <span className="text-white/45">{t('songInfo.unavailable')}</span>
               )}
             </dd>
           </div>
@@ -133,8 +136,8 @@ function SongInfoCard({ track }: { track: Track }) {
                   <span className="inline-flex max-w-full items-center justify-end gap-1.5">
                     <button
                       className="shrink-0 rounded-full p-1 text-white/55 transition-colors hover:bg-white/12 hover:text-white"
-                      aria-label={`Copy ${label}`}
-                      onClick={() => void copyText(value!, `${label} copied`)}
+                      aria-label={t('songInfo.copyField', { label })}
+                      onClick={() => void copyText(value!, t('songInfo.copiedField', { label }))}
                     >
                       <Copy size={13} />
                     </button>
@@ -157,7 +160,7 @@ function SongInfoCard({ track }: { track: Track }) {
         ))}
 
         {info?.failed && (
-          <p className="pt-1 pb-2 text-[12px] leading-[16px] text-red">Couldn’t load full song info.</p>
+          <p className="pt-1 pb-2 text-[12px] leading-[16px] text-red">{t('songInfo.loadError')}</p>
         )}
       </dl>
 
@@ -167,7 +170,7 @@ function SongInfoCard({ track }: { track: Track }) {
             className="w-full rounded-[18px] py-2 text-[15px] font-medium text-white/90 hover:bg-white/10"
             onClick={() => void query.refetch()}
           >
-            Retry
+            {t('common.retry')}
           </button>
         </div>
       )}
@@ -176,7 +179,7 @@ function SongInfoCard({ track }: { track: Track }) {
           className="w-full rounded-[18px] py-2.5 text-[15px] font-semibold text-white hover:bg-white/10"
           onClick={close}
         >
-          Done
+          {t('common.done')}
         </button>
       </div>
     </div>

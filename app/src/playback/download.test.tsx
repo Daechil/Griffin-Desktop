@@ -544,11 +544,11 @@ describe('TrackMenu download UI lifecycle', () => {
       );
     });
 
-    act(() => (host.querySelector('button[aria-label="More options for Never Gonna Give You Up"]') as HTMLButtonElement).click());
+    act(() => (host.querySelector('button[aria-label="Never Gonna Give You Up 추가 옵션"]') as HTMLButtonElement).click());
     expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
 
     const dlBtn = Array.from(document.body.querySelectorAll('[role="menuitem"]')).find((el) =>
-      el.textContent?.includes('Download'),
+      el.textContent?.includes('다운로드'),
     ) as HTMLButtonElement;
     await act(async () => {
       dlBtn.click();
@@ -558,7 +558,7 @@ describe('TrackMenu download UI lifecycle', () => {
     // Menu remains open showing Downloading + percentage (using neutral primary/white, not red)
     const openMenu = document.body.querySelector('[role="menu"]');
     expect(openMenu).not.toBeNull();
-    expect(openMenu!.textContent).toContain('Downloading');
+    expect(openMenu!.textContent).toContain('다운로드 중');
     expect(openMenu!.textContent).toContain('45%');
     expect(openMenu!.querySelector('.text-key')).toBeNull();
 
@@ -568,9 +568,9 @@ describe('TrackMenu download UI lifecycle', () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
     const completedMenu = document.body.querySelector('[role="menu"]');
-    expect(completedMenu?.textContent).toContain('Downloaded');
-    expect(completedMenu?.textContent).toContain('Remove');
-    expect(completedMenu?.textContent).not.toContain('Delete');
+    expect(completedMenu?.textContent).toContain('다운로드됨');
+    expect(completedMenu?.textContent).toContain('제거');
+    expect(completedMenu?.textContent).not.toContain('삭제');
     expect(completedMenu?.querySelector('.text-key')).toBeNull();
 
     act(() => {
@@ -650,9 +650,9 @@ describe('TrackMenu download UI lifecycle', () => {
       );
     });
 
-    expect(host.textContent).toContain('Download Quality');
-    expect(host.textContent).toContain('Download Lyrics with Songs');
-    expect(host.textContent).toContain('Download animated song art');
+    expect(host.textContent).toContain('다운로드 음질');
+    expect(host.textContent).toContain('가사 함께 다운로드');
+    expect(host.textContent).toContain('움직이는 앨범 아트 다운로드');
 
     const switches = Array.from(host.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
     expect(switches).toHaveLength(2);
