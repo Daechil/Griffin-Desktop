@@ -14,6 +14,17 @@ import {
 } from '@/data/match/trackMatcher';
 // GRIFFIN: multilingual OriginalNames fallback (Tier 1 YT hl=en, Tier 2 Apple Music US ±3s, offline Tier 3)
 import { FALLBACK_LENGTH_SEC, forCrossCatalogue } from '@/griffin/originalNames';
+// GRIFFIN: built-in Tidal & Qobuz lossless resolver & store
+import {
+  clearLosslessLookups,
+  isLosslessKey,
+  losslessConfigId,
+  matchAndStreamLossless,
+  searchBuiltInLossless,
+  streamLosslessForKey,
+  warmLosslessSearch,
+} from '@/griffin/lossless/losslessResolve';
+import { activeLosslessProviders, ensureLosslessLoaded } from '@/griffin/lossless/losslessStore';
 import { trackLog } from '@/playback/trackLog';
 import { AddonNotFound } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, statesNothingLossy, summary, unplayable, type StreamFormat } from './format';
@@ -67,7 +78,8 @@ export function parseTrackKey(key: string): { configId: string; trackId: string 
   return { configId: key.slice(PREFIX.length, at), trackId: key.slice(at + SEPARATOR.length) };
 }
 
-export const isAddonKey = (key: string) => key.startsWith(PREFIX);
+// GRIFFIN: recognize both custom `src:` keys and built-in `lossless:{tidal|qobuz}:` keys
+export const isAddonKey = (key: string) => key.startsWith(PREFIX) || isLosslessKey(key);
 
 /** Rows recently handed over, by key: their runtime and their own `streamURL`, needed after the fact. */
 const rows = new Map<string, AddonTrack>();
@@ -324,7 +336,8 @@ export async function addonStreamFor(
     requireLossless = false,
   }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
-  await ensureAddonsLoaded();
+  // GRIFFIN: ensure built-in lossless snapshot is loaded alongside custom addons
+  await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
   // GRIFFIN: skip all addon matching when target artist is unnamed
   if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo || isUnnamed(target.artist)) return null;
   let sources = activeAddons().filter((source) => source.id !== exclude);
@@ -333,9 +346,28 @@ export async function addonStreamFor(
     const allowed = await Promise.all(sources.map((source) => downloadPermitted(source)));
     sources = sources.filter((_, i) => allowed[i]);
   }
-  if (!sources.length) return null;
-  const runs = sources.map((source) => matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null));
-  const answers: (ResolvedAddonStream | null | undefined)[] = sources.map(() => undefined);
+  // GRIFFIN: include verified built-in Tidal & Qobuz providers with same-recording Hi-Res peer selection
+  const builtIn = activeLosslessProviders().filter((provider) => losslessConfigId(provider.id) !== exclude);
+  if (!sources.length && !builtIn.length) return null;
+  const builtInRun: Promise<ResolvedAddonStream | null> | null = builtIn.length
+    ? Promise.all(
+        builtIn.map((provider) =>
+          matchAndStreamLossless(provider.id, target, signal, { forDownload, requireLossless }).catch(() => null),
+        ),
+      ).then((results) => {
+        const valid = results.filter((r): r is ResolvedAddonStream => r !== null);
+        if (!valid.length) return null;
+        const scored = valid.flatMap((stream) => (stream.match ? [{ match: stream.match, stream }] : []));
+        if (scored.length) {
+          const picked = selectBestAvailable(scored);
+          if (picked) return picked.stream;
+        }
+        return valid.reduce((best, next) => (isBetter(next.format, best.format) ? next : best));
+      })
+    : null;
+  const customRuns = sources.map((source) => matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null));
+  const runs = builtInRun ? [builtInRun, ...customRuns] : customRuns;
+  const answers: (ResolvedAddonStream | null | undefined)[] = runs.map(() => undefined);
   return new Promise((resolve) => {
     const settle = () => {
       // The highest-ranked acceptable answer, once everything ranked above it has answered.
@@ -363,8 +395,13 @@ export async function addonStreamFor(
   });
 }
 
-/** The stream for an addon row the listener picked (a `src:` key), or null. */
+/** The stream for an addon row the listener picked (a `src:` or `lossless:` key), or null. */
 export async function streamForKey(key: string, opts: { fresh?: boolean; forDownload?: boolean } = {}): Promise<ResolvedAddonStream | null> {
+  // GRIFFIN: handle built-in `lossless:{tidal|qobuz}:{id}` keys
+  if (isLosslessKey(key)) {
+    await ensureLosslessLoaded();
+    return streamLosslessForKey(key);
+  }
   await ensureAddonsLoaded();
   const parsed = parseTrackKey(key);
   const source = parsed && addonById(parsed.configId);
@@ -378,23 +415,28 @@ export async function streamForKey(key: string, opts: { fresh?: boolean; forDown
 
 /** Rows for the Addons search: every enabled addon at once, each addon's rows in its own order. */
 export async function searchAddons(query: string): Promise<{ key: string; row: AddonTrack; source: AddonConfig }[]> {
-  await ensureAddonsLoaded();
+  // GRIFFIN: include verified built-in Tidal & Qobuz rows alongside custom addons
+  await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
   const sources = activeAddons();
-  const answers = await Promise.all(
-    sources.map((source) =>
-      clientFor(source)
-        .search(query)
-        .then((found) => found.filter((r) => r.id && r.title).map((row) => ({ row, source })))
-        .catch((error: unknown) => {
-          trackLog.w(`${addonName(source)}: search failed: ${describe(error)}`);
-          return [];
-        }),
+  const [builtInAnswers, customAnswers] = await Promise.all([
+    searchBuiltInLossless(query),
+    Promise.all(
+      sources.map((source) =>
+        clientFor(source)
+          .search(query)
+          .then((found) => found.filter((r) => r.id && r.title).map((row) => ({ row, source })))
+          .catch((error: unknown) => {
+            trackLog.w(`${addonName(source)}: search failed: ${describe(error)}`);
+            return [];
+          }),
+      ),
     ),
-  );
-  return answers.flat().map(({ row, source }) => {
+  ]);
+  const custom = customAnswers.flat().map(({ row, source }) => {
     remember(source.id, row);
     return { key: trackKey(source.id, row.id), row, source };
   });
+  return [...builtInAnswers, ...custom];
 }
 
 /**
@@ -403,16 +445,20 @@ export async function searchAddons(query: string): Promise<{ key: string; row: A
  * fetched ahead: they expire, and a skipped track would waste the addon's work.
  */
 export async function warmAddonSearch(target: MatchTarget): Promise<void> {
-  await ensureAddonsLoaded();
+  await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
   // GRIFFIN: do not pre-warm addon searches for unnamed artists
   if (!useAddons.getState().playFromAddons || isUnnamed(target.artist)) return;
   const query = queries(target)[0];
   if (!query) return;
+  // GRIFFIN: warm built-in lossless search cache alongside custom addons
+  warmLosslessSearch(target);
   for (const source of activeAddons()) void clientFor(source).search(query, target.title, target.artist ?? '').catch(() => {});
 }
 
 /** Forgets completed lookups so an explicit retry asks the addons again. */
 export function clearAddonLookups(): void {
+  // GRIFFIN: clear built-in lossless lookup cache too
+  clearLosslessLookups();
   for (const source of activeAddons()) clientFor(source).clearCompletedTrackCalls();
 }
 

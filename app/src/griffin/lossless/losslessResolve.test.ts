@@ -1,0 +1,212 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectBestAvailable } from '@/addons/upgrade';
+import { configureOriginalNames, resetOriginalNamesForTest } from '@/griffin/originalNames';
+import { parseDashSegments } from '@/playback/manifestFile';
+import {
+  clearLosslessLookups,
+  DASH_DATA_URI_PREFIX,
+  isLosslessKey,
+  losslessTrackKey,
+  matchAndStreamLossless,
+  ownsLosslessKey,
+  parseLosslessKey,
+  streamLosslessForKey,
+  validateBuiltInLosslessUrl,
+  type LosslessResolveTransport,
+} from './losslessResolve';
+import type { LosslessStreamPayload, LosslessTrack } from './types';
+
+const SAMPLE_TIDAL_MPD = `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT3M58S">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4" codecs="flac">
+      <Representation id="1" bandwidth="1024000">
+        <SegmentTemplate initialization="https://sp-ad-cf.audio.tidal.com/init.mp4" media="https://sp-ad-cf.audio.tidal.com/chunk_$Number$.m4s" startNumber="1">
+          <SegmentTimeline>
+            <S t="0" d="176400" r="2"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+
+const SAMPLE_DASH_DATA_URI = `${DASH_DATA_URI_PREFIX}${btoa(SAMPLE_TIDAL_MPD)}`;
+
+function makeTrack(overrides: Partial<LosslessTrack> & { id: string; title: string; artist: string }): LosslessTrack {
+  return {
+    album: null,
+    durationSec: 238,
+    coverUrl: null,
+    explicit: false,
+    ...overrides,
+  };
+}
+
+describe('losslessResolve', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearLosslessLookups();
+    resetOriginalNamesForTest();
+  });
+
+  afterEach(() => {
+    clearLosslessLookups();
+    resetOriginalNamesForTest();
+  });
+
+  it('blocks unnamed artists before calling search or OriginalNames', async () => {
+    const fetchYouTubeEnglish = vi.fn();
+    configureOriginalNames({ transport: { fetchYouTubeEnglish } });
+    const search = vi.fn();
+    const stream = vi.fn();
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search,
+      stream,
+    };
+
+    for (const artist of ['', 'Unknown', ' Unknown Artist ', 'UNKNOWN ARTIST(S)']) {
+      const result = await matchAndStreamLossless(
+        'tidal',
+        { title: 'Dramaturgy', artist, durationSec: 238, album: null },
+        undefined,
+        { transport, lengthSlackSec: 5 },
+      );
+      expect(result).toBeNull();
+    }
+    expect(search).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(fetchYouTubeEnglish).not.toHaveBeenCalled();
+  });
+
+  it('matches localized CJK tracks via OriginalNames fallback within ±3s and returns inline DASH URI compatible with parseDashSegments()', async () => {
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue({ title: 'Through the Night', artist: 'IU' }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async (_id, query) => {
+        if (query.toLowerCase().includes('through the night')) {
+          return [
+            makeTrack({ id: 'too-far', title: 'Through the Night', artist: 'IU', durationSec: 260 }),
+            makeTrack({ id: 'right-one', title: 'Through the Night', artist: 'IU', durationSec: 255 }),
+          ];
+        }
+        return [];
+      }),
+      stream: vi.fn(async (): Promise<LosslessStreamPayload> => ({
+        url: SAMPLE_DASH_DATA_URI,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      })),
+    };
+
+    const resolved = await matchAndStreamLossless(
+      'tidal',
+      { videoId: 'BzYnNdJhZQw', title: '밤편지', artist: '아이유(IU)', durationSec: 253, album: null },
+      undefined,
+      { transport, lengthSlackSec: 5 },
+    );
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.trackId).toBe('right-one');
+    expect(resolved?.configId).toBe('lossless:tidal');
+    expect(resolved?.sourceName).toBe('Tidal');
+    expect(resolved?.transport).toBe('dash');
+    expect(resolved?.url.startsWith(DASH_DATA_URI_PREFIX)).toBe(true);
+
+    // Verify full compatibility with manifestFile.parseDashSegments()
+    const mpdText = atob(resolved!.url.slice(DASH_DATA_URI_PREFIX.length));
+    const parsed = parseDashSegments(mpdText, null);
+    expect('initialization' in parsed).toBe(true);
+    if ('initialization' in parsed) {
+      expect(parsed.initialization).toBe('https://sp-ad-cf.audio.tidal.com/init.mp4');
+      expect(parsed.media).toEqual([
+        'https://sp-ad-cf.audio.tidal.com/chunk_1.m4s',
+        'https://sp-ad-cf.audio.tidal.com/chunk_2.m4s',
+        'https://sp-ad-cf.audio.tidal.com/chunk_3.m4s',
+      ]);
+    }
+  });
+
+  it('enforces lossless:{provider}:{id} key parsing and strict provider ownership', () => {
+    const tidalKey = losslessTrackKey('tidal', '12345');
+    expect(tidalKey).toBe('lossless:tidal:12345');
+    expect(isLosslessKey(tidalKey)).toBe(true);
+    expect(parseLosslessKey(tidalKey)).toEqual({ providerId: 'tidal', trackId: '12345' });
+    expect(ownsLosslessKey('tidal', tidalKey)).toBe(true);
+    expect(ownsLosslessKey('qobuz', tidalKey)).toBe(false);
+
+    expect(isLosslessKey('dQw4w9WgXcQ')).toBe(false);
+    expect(isLosslessKey('src:addon-1::123')).toBe(false);
+    expect(isLosslessKey('lossless:spotify:123')).toBe(false);
+    expect(isLosslessKey('lossless:tidal:')).toBe(false);
+  });
+
+  it('validates trusted built-in DASH base64 URIs and rejects DRM/non-MPD or malformed URLs', async () => {
+    expect(validateBuiltInLosslessUrl(SAMPLE_DASH_DATA_URI, 'dash')).toBe(true);
+    expect(validateBuiltInLosslessUrl('https://cdn.example/track.flac', null)).toBe(true);
+
+    const drmDash = `${DASH_DATA_URI_PREFIX}${btoa('<MPD><ContentProtection schemeIdUri="urn:drm"/></MPD>')}`;
+    const badDash = `${DASH_DATA_URI_PREFIX}${btoa('<html>not dash</html>')}`;
+    expect(validateBuiltInLosslessUrl(drmDash, 'dash')).toBe(false);
+    expect(validateBuiltInLosslessUrl(badDash, 'dash')).toBe(false);
+    expect(validateBuiltInLosslessUrl('javascript:alert(1)', null)).toBe(false);
+    expect(validateBuiltInLosslessUrl('https://a.com/https://a.com/doubled', null)).toBe(false);
+
+    // streamLosslessForKey must refuse DRM DASH stream
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: async () => [],
+      stream: async () => ({
+        url: drmDash,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      }),
+    };
+    expect(await streamLosslessForKey('lossless:tidal:999', { transport })).toBeNull();
+  });
+
+  it('prefers same-recording Hi-Res Qobuz over Tidal 16/44.1 while rejecting a lower-confidence Hi-Res remix', async () => {
+    const target = { title: 'Dramaturgy', artist: 'Eve', durationSec: 238, album: 'Bunka' };
+    const tidalTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: async () => [makeTrack({ id: 't1', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 })],
+      stream: async () => ({
+        url: SAMPLE_DASH_DATA_URI,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      }),
+    };
+    const qobuzSameTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: async () => [makeTrack({ id: 'q1', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 })],
+      stream: async () => ({
+        url: 'https://cdn.qobuz.example/q1.flac',
+        format: { codec: 'flac', kbps: null, sampleRateHz: 96000, bitDepth: 24 },
+        transport: null,
+      }),
+    };
+
+    const tidal = await matchAndStreamLossless('tidal', target, undefined, { transport: tidalTransport, lengthSlackSec: 5 });
+    const qobuz = await matchAndStreamLossless('qobuz', target, undefined, { transport: qobuzSameTransport, lengthSlackSec: 5 });
+    expect(tidal?.match).toBeDefined();
+    expect(qobuz?.match).toBeDefined();
+
+    const picked = selectBestAvailable([
+      { match: tidal!.match!, stream: tidal! },
+      { match: qobuz!.match!, stream: qobuz! },
+    ]);
+    expect(picked?.stream.configId).toBe('lossless:qobuz');
+    expect(picked?.stream.format.bitDepth).toBe(24);
+    expect(picked?.stream.format.sampleRateHz).toBe(96000);
+  });
+});

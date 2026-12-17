@@ -24,6 +24,8 @@ import { AudioPipelineDialog } from './AudioPipelineDialog';
 import { AutomixOverviewDialog } from './AutomixOverviewDialog';
 import { SongInfoDialog } from './SongInfoDialog';
 import { SoftwareUpdateHost } from './UpdateDialog';
+// GRIFFIN: global built-in lossless verification modal, focus auto-verify & expiry toasts
+import { LosslessVerifyHost } from '@/griffin/lossless/LosslessVerifyHost';
 import { Toaster } from '@/components/Toaster';
 import { FullScreenPlayer } from './fullScreenLoader';
 import { useRouteMemoryAndScroll } from './navigationMemory';
@@ -178,6 +180,8 @@ export function AppShell() {
       <AutomixOverviewDialog />
       <SongInfoDialog />
       {config.desktop && <SoftwareUpdateHost />}
+      {/* GRIFFIN: built-in Tidal/Qobuz verification host */}
+      {config.desktop && <LosslessVerifyHost />}
       <Toaster />
     </div>
   );

@@ -164,6 +164,33 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-update:event', handler);
     },
   },
+  // GRIFFIN: built-in Tidal & Qobuz lossless engine bridge (secrets stay strictly in Main).
+  griffinLossless: {
+    snapshot: () => ipcRenderer.invoke('griffin-lossless:snapshot'),
+    setEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('griffin-lossless:set-enabled', id, enabled),
+    setAutoVerify: (on: boolean) => ipcRenderer.invoke('griffin-lossless:set-auto-verify', on),
+    setAuthMode: (mode: string) => ipcRenderer.invoke('griffin-lossless:set-auth-mode', mode),
+    verify: (id: string) => ipcRenderer.invoke('griffin-lossless:verify', id),
+    verifyAll: () => ipcRenderer.invoke('griffin-lossless:verify-all'),
+    retryVerify: () => ipcRenderer.invoke('griffin-lossless:retry-verify'),
+    cancelVerify: () => ipcRenderer.invoke('griffin-lossless:cancel-verify'),
+    reopenBrowser: () => ipcRenderer.invoke('griffin-lossless:reopen-browser'),
+    copyRelayUrl: () => ipcRenderer.invoke('griffin-lossless:copy-relay-url'),
+    renewNow: (id: string) => ipcRenderer.invoke('griffin-lossless:renew-now', id),
+    notifyWindowFocus: () => ipcRenderer.invoke('griffin-lossless:window-focus'),
+    search: (id: string, query: string, limit?: number) => ipcRenderer.invoke('griffin-lossless:search', id, query, limit),
+    stream: (id: string, trackId: string) => ipcRenderer.invoke('griffin-lossless:stream', id, trackId),
+    onChange: (callback: (snapshot: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => callback(value);
+      ipcRenderer.on('griffin-lossless:change', handler);
+      return () => ipcRenderer.removeListener('griffin-lossless:change', handler);
+    },
+    onNotice: (callback: (notice: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => callback(value);
+      ipcRenderer.on('griffin-lossless:notice', handler);
+      return () => ipcRenderer.removeListener('griffin-lossless:notice', handler);
+    },
+  },
   windowControls: {
     minimize: () => ipcRenderer.send('window:minimize'),
     maximize: () => ipcRenderer.send('window:maximize'),

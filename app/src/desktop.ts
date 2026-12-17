@@ -1,6 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { ConnectEvent, ConnectSnapshot, SessionMessage } from '@bitchord/shared/connect';
 import type { Track } from '@/data/music/types';
+// GRIFFIN: built-in Tidal & Qobuz lossless engine API types
+import type { GriffinLosslessApi } from '@/griffin/lossless/types';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { queryClient } from '@/lib/queryClient';
 
@@ -278,6 +280,8 @@ interface DesktopApi {
     send(id: string, message: SessionMessage): Promise<boolean>;
     onEvent(callback: (event: ConnectEvent) => void): () => void;
   };
+  /** GRIFFIN: built-in Tidal & Qobuz lossless engine (desktop/src/griffin/lossless). */
+  griffinLossless?: GriffinLosslessApi;
 }
 
 /** A release of TeamBitChord/BitChord-PC newer than this app (desktop/src/updateRelease.ts). */

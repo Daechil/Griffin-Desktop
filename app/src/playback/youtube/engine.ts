@@ -23,6 +23,8 @@ import { isLossless, summary } from '@/addons/format';
 import { mimeTypeFor, MEDIA_SCHEME, proxied } from '@/addons/media';
 import { addonStreamFor, clearAddonLookups, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { activeAddons, ensureAddonsLoaded, lengthSlackSec, useAddons } from '@/addons/store';
+// GRIFFIN: built-in Tidal & Qobuz lossless active check for secondLook
+import { ensureLosslessLoaded, hasActiveLosslessProviders } from '@/griffin/lossless/losslessStore';
 import {
   allowUpgrades,
   beginUpgrade,
@@ -661,8 +663,9 @@ export class YouTubeEngine {
     if (!byHand && upgradesRefused(videoId)) return false;
     // GRIFFIN: unnamed artist guard — keep YouTube original
     if (!isUpgradeAllowedForArtist(meta.artist)) return false;
-    await ensureAddonsLoaded();
-    if (!useAddons.getState().playFromAddons || !activeAddons().length) return false;
+    // GRIFFIN: include built-in Tidal/Qobuz providers in secondLook active guard
+    await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
+    if (!useAddons.getState().playFromAddons || (!activeAddons().length && !hasActiveLosslessProviders())) return false;
     const abort = (this.trackAbort ??= new AbortController());
     let generation = this.generation;
     beginUpgrade(videoId);
@@ -949,6 +952,10 @@ export class YouTubeEngine {
     // The SABR adapter's dispose() unregisters Shaka's http(s) schemes; the addon's go through ours too.
     for (const scheme of ['http', 'https', MEDIA_SCHEME]) {
       shaka.net.NetworkingEngine.registerScheme(scheme, shaka.net.HttpFetchPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
+    }
+    // GRIFFIN: ensure Shaka's data: URI plugin is registered for built-in Tidal inline Base64 DASH manifests
+    if (shaka.net.DataUriPlugin?.parse) {
+      shaka.net.NetworkingEngine.registerScheme('data', shaka.net.DataUriPlugin.parse, shaka.net.NetworkingEngine.PluginPriority.FALLBACK);
     }
     this.proxyMedia = true;
     this.onYouTube = null;

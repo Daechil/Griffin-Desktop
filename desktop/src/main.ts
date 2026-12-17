@@ -36,6 +36,8 @@ import {
 } from './exclusiveAudio';
 import { serveConnect } from './connect/ipc';
 import { serveUpdates } from './updates';
+// GRIFFIN: built-in Tidal & Qobuz lossless engine IPC and cleanup
+import { disposeLossless, serveLossless } from './griffin/lossless/losslessIpc';
 
 
 /**
@@ -395,6 +397,8 @@ app.whenReady().then(async () => {
   serveConnect(() => mainWindow, fromPage);
   // Software updates from TeamBitChord/BitChord-PC's releases (updates.ts).
   serveUpdates(() => mainWindow, fromPage);
+  // GRIFFIN: built-in Tidal & Qobuz lossless engine (api.zarz.moe).
+  serveLossless(() => mainWindow, fromPage);
 
   // The app's own folder in the user's Music directory, and its JSON config.
   ipcMain.handle('bitchord-app:get-root', (event) => (fromPage(event) ? ensureAppFolders() : null));
@@ -517,6 +521,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  // GRIFFIN: stop lossless timers and cancel active verification loopback servers.
+  disposeLossless();
   disposeExclusiveSync();
   thumbar?.dispose();
   playbackFlush();

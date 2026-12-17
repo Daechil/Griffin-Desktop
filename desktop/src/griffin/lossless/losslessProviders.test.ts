@@ -1,0 +1,325 @@
+import { describe, expect, it, vi } from 'vitest';
+import { QobuzProvider, TidalProvider } from './losslessProviders';
+import { VerificationRequiredError, sha256Hex } from './zarzProtocol';
+import { ZarzSession, type ZarzFetch, type ZarzSessionStorage } from './zarzSession';
+
+function verifiedSession(appVersion: string, fetchImpl: ZarzFetch, now = () => Date.parse('2026-12-17T10:00:00.000Z')) {
+  const storage: ZarzSessionStorage = {
+    read: () =>
+      JSON.stringify({
+        install_id: 'inst_1',
+        session_id: 'sess_1',
+        session_secret: 'sec_1',
+        expires_at: '2099-01-01T00:00:00.000Z',
+      }),
+    write: () => {},
+  };
+  return new ZarzSession({ appVersion, storage, fetchImpl, now, sleep: async () => {} });
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('TidalProvider', () => {
+  it('caches OAuth2 token with (expires_in - 60s, min 60s) and clears cache on 401', async () => {
+    let nowMs = 1_000_000;
+    let tokenCalls = 0;
+    let searchCalls = 0;
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      if (url === 'https://auth.tidal.com/v1/oauth2/token') {
+        tokenCalls++;
+        // expires_in=30 should clamp TTL to minimum 60s
+        return jsonResponse({ access_token: `tok_${tokenCalls}`, expires_in: 30 });
+      }
+      if (url.startsWith('https://tidal.com/v1/search/tracks')) {
+        searchCalls++;
+        const auth = (init.headers as Record<string, string>).Authorization;
+        if (searchCalls === 2) {
+          return jsonResponse({ status: 401 }, 401);
+        }
+        return jsonResponse({
+          items: [
+            {
+              id: 101,
+              title: 'Dramaturgy',
+              version: 'Remastered',
+              duration: 238,
+              streamReady: true,
+              explicit: true,
+              artists: [{ name: 'Eve' }, { name: 'Guest' }],
+              album: { title: 'Bunka', cover: 'abcd-1234-ef56' },
+            },
+            {
+              id: 102,
+              title: 'Blocked',
+              duration: 200,
+              streamReady: false,
+              artists: [{ name: 'Nobody' }],
+            },
+          ],
+          authEcho: auth,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs);
+    const tidal = new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+    const rows = await tidal.search('Dramaturgy', 10);
+    expect(tokenCalls).toBe(1);
+    expect(rows).toEqual([
+      {
+        id: '101',
+        title: 'Dramaturgy (Remastered)',
+        artist: 'Eve, Guest',
+        album: 'Bunka',
+        durationSec: 238,
+        coverUrl: 'https://resources.tidal.com/images/abcd/1234/ef56/640x640.jpg',
+        explicit: true,
+      },
+    ]);
+
+    // Still within clamped 60s TTL -> reuses cached token, gets 401 -> clears token
+    nowMs += 45_000;
+    await expect(tidal.search('Dramaturgy', 10)).rejects.toThrow(/HTTP 401/);
+    expect(tokenCalls).toBe(1);
+
+    // Next call must fetch a fresh token
+    await tidal.search('Dramaturgy', 10);
+    expect(tokenCalls).toBe(2);
+  });
+
+  it('rejects PREVIEW, parses BTS FLAC URL, converts DASH XML to inline data URI, and rejects ContentProtection', async () => {
+    const ticketHashes: string[] = [];
+    let manifestMode: 'preview' | 'bts' | 'dash' | 'drm' | 'invalid' = 'preview';
+
+    const dashXml =
+      '<?xml version="1.0"?><MPD mediaPresentationDuration="PT3M"><Period><AdaptationSet><Representation id="1" bandwidth="900000"><SegmentTemplate initialization="https://sp-ad-cf.audio.tidal.com/init.mp4" media="https://sp-ad-cf.audio.tidal.com/seg_$Number$.m4s" startNumber="1"><SegmentTimeline><S t="0" d="176400" r="1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    const drmXml = '<MPD><ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/></MPD>';
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      if (url.endsWith('/tickets')) {
+        const body = JSON.parse(String(init.body)) as { provider: string; resource_hash: string };
+        ticketHashes.push(`${body.provider}:${body.resource_hash}`);
+        return jsonResponse({ ticket_id: 'tk_tid_1' });
+      }
+      if (url.endsWith('/dl/tid')) {
+        expect((init.headers as Record<string, string>)['X-Zarz-Ticket']).toBe('tk_tid_1');
+        if (manifestMode === 'preview') {
+          return jsonResponse({ data: { assetPresentation: 'PREVIEW', manifest: Buffer.from('{}').toString('base64') } });
+        }
+        if (manifestMode === 'bts') {
+          const bts = JSON.stringify({
+            mimeType: 'audio/flac',
+            urls: ['https://sp-pr-cf.audio.tidal.com/track.flac'],
+          });
+          return jsonResponse({
+            data: {
+              assetPresentation: 'FULL',
+              sampleRate: 44100,
+              bitDepth: 16,
+              manifest: Buffer.from(bts, 'utf8').toString('base64'),
+            },
+          });
+        }
+        if (manifestMode === 'dash') {
+          return jsonResponse({
+            data: {
+              assetPresentation: 'FULL',
+              sampleRate: 44100,
+              bitDepth: 16,
+              manifest: Buffer.from(dashXml, 'utf8').toString('base64'),
+            },
+          });
+        }
+        if (manifestMode === 'drm') {
+          return jsonResponse({
+            data: {
+              assetPresentation: 'FULL',
+              manifest: Buffer.from(drmXml, 'utf8').toString('base64'),
+            },
+          });
+        }
+        return jsonResponse({
+          data: {
+            assetPresentation: 'FULL',
+            manifest: Buffer.from('not-xml-at-all', 'utf8').toString('base64'),
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('tidal-web@1.2.5', fetchMock);
+    const tidal = new TidalProvider({ session, fetchImpl: fetchMock });
+
+    manifestMode = 'preview';
+    expect(await tidal.stream('12345')).toBeNull();
+    expect(ticketHashes[0]).toBe(`tid:${sha256Hex('tid:track:12345')}`);
+
+    manifestMode = 'bts';
+    const btsStream = await tidal.stream('12345');
+    expect(btsStream).toEqual({
+      url: 'https://sp-pr-cf.audio.tidal.com/track.flac',
+      format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+      transport: null,
+    });
+
+    manifestMode = 'dash';
+    const dashStream = await tidal.stream('12345');
+    expect(dashStream?.transport).toBe('dash');
+    expect(dashStream?.url.startsWith('data:application/dash+xml;base64,')).toBe(true);
+    const decoded = Buffer.from(dashStream!.url.slice('data:application/dash+xml;base64,'.length), 'base64').toString('utf8');
+    expect(decoded).toContain('<MPD');
+
+    manifestMode = 'drm';
+    expect(await tidal.stream('12345')).toBeNull();
+
+    manifestMode = 'invalid';
+    expect(await tidal.stream('12345')).toBeNull();
+  });
+});
+
+describe('QobuzProvider', () => {
+  it('uses signed search, falls back to widget API on non-auth failure, and propagates VerificationRequiredError', async () => {
+    let signedMode: 'ok' | 'fail500' | 'expired' = 'ok';
+    const seenUrls: string[] = [];
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      seenUrls.push(url);
+      if (url.includes('/v2/qbz/track/search')) {
+        if (signedMode === 'expired') {
+          return jsonResponse({ code: 'SESSION_INVALID' }, 401);
+        }
+        if (signedMode === 'fail500') {
+          return jsonResponse({ error: 'upstream error' }, 500);
+        }
+        return jsonResponse({
+          tracks: {
+            items: [
+              {
+                id: 555,
+                title: 'Through the Night',
+                version: '24-Bit',
+                duration: 253,
+                streamable: true,
+                parental_warning: false,
+                performer: { name: 'IU' },
+                album: { title: 'Palette', image: { large: 'https://static.qobuz.com/cover.jpg' } },
+              },
+              { id: 556, title: 'Unstreamable', streamable: false },
+            ],
+          },
+        });
+      }
+      if (url.startsWith('https://www.qobuz.com/api.json/0.2/track/search')) {
+        expect((init.headers as Record<string, string>)['X-App-Id']).toBe('735532640');
+        return jsonResponse({
+          tracks: {
+            items: [
+              {
+                id: 777,
+                title: 'Widget Result',
+                duration: 200,
+                streamable: true,
+                album: { title: 'Widget Album', artist: { name: 'Fallback Artist' } },
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('qobuz-web@1.2.21', fetchMock);
+    const qobuz = new QobuzProvider({ session, fetchImpl: fetchMock });
+
+    signedMode = 'ok';
+    const signedRows = await qobuz.search('Through the Night', 10);
+    expect(signedRows).toHaveLength(1);
+    expect(signedRows[0]).toEqual({
+      id: '555',
+      title: 'Through the Night (24-Bit)',
+      artist: 'IU',
+      album: 'Palette',
+      durationSec: 253,
+      coverUrl: 'https://static.qobuz.com/cover.jpg',
+      explicit: false,
+    });
+
+    signedMode = 'fail500';
+    const fallbackRows = await qobuz.search('Widget Result', 5);
+    expect(fallbackRows).toHaveLength(1);
+    expect(fallbackRows[0]?.id).toBe('777');
+    expect(fallbackRows[0]?.artist).toBe('Fallback Artist');
+
+    signedMode = 'expired';
+    await expect(qobuz.search('Should Propagate', 5)).rejects.toBeInstanceOf(VerificationRequiredError);
+    // Must NOT fall back to widget API when VerificationRequiredError is thrown
+    expect(seenUrls[seenUrls.length - 1]).toContain('/v2/qbz/track/search');
+  });
+
+  it('hashes full open.qobuz.com track URL for ticket and normalizes kHz sample rates to Hz', async () => {
+    let seenTicketHash = '';
+    let seenBody: Record<string, unknown> = {};
+    let rateValue: number = 96;
+    let urlLayout: 'top' | 'nested' = 'nested';
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      if (url.endsWith('/tickets')) {
+        const body = JSON.parse(String(init.body)) as { resource_hash: string };
+        seenTicketHash = body.resource_hash;
+        return jsonResponse({ ticket: 'tk_qbz_1' });
+      }
+      if (url.endsWith('/dl/qbz')) {
+        seenBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        if (urlLayout === 'nested') {
+          return jsonResponse({
+            data: {
+              download_url: 'https://streaming-qobuz-std.akamaized.net/track.flac',
+              sampling_rate: rateValue,
+              bit_depth: 24,
+            },
+          });
+        }
+        return jsonResponse({
+          link: 'https://streaming-qobuz-std.akamaized.net/track44.flac',
+          sampling_rate: rateValue,
+          bit_depth: 16,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('qobuz-web@1.2.21', fetchMock);
+    const qobuz = new QobuzProvider({ session, fetchImpl: fetchMock });
+
+    const hiRes = await qobuz.stream('987654');
+    expect(seenTicketHash).toBe(sha256Hex('qbz:track:https://open.qobuz.com/track/987654'));
+    expect(seenBody).toEqual({
+      quality: 'hi-res-max',
+      upload_to_r2: false,
+      id: '987654',
+      type: 'track',
+      url: 'https://open.qobuz.com/track/987654',
+    });
+    expect(hiRes).toEqual({
+      url: 'https://streaming-qobuz-std.akamaized.net/track.flac',
+      format: { codec: 'flac', kbps: null, bitDepth: 24, sampleRateHz: 96000 },
+      transport: null,
+    });
+
+    // Already-Hz value stays Hz
+    urlLayout = 'top';
+    rateValue = 44100;
+    const cdQuality = await qobuz.stream('111222');
+    expect(cdQuality?.format.sampleRateHz).toBe(44100);
+    expect(cdQuality?.url).toBe('https://streaming-qobuz-std.akamaized.net/track44.flac');
+  });
+});

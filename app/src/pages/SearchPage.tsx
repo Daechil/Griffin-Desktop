@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { searchAddons } from '@/addons/resolve';
+// GRIFFIN: enable Addons search scope when built-in Tidal/Qobuz lossless is active
+import { ensureLosslessLoaded, useGriffinLossless } from '@/griffin/lossless/losslessStore';
 import { addonName, ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { TrackList } from '@/components/music/TrackList';
 import { config } from '@/config';
@@ -215,8 +217,20 @@ const scopeButton =
 
 /** YouTube Music or your addons, under the field (the phone's search source chips). Desktop, with an addon on. */
 function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange: (scope: 'music' | 'addons') => void }) {
-  const anyAddon = useAddons((s) => s.sources.some((x) => x.enabled));
-  useEffect(() => void ensureAddonsLoaded(), []);
+  const anyCustom = useAddons((s) => s.sources.some((x) => x.enabled));
+  // GRIFFIN: also show Addons search scope when built-in Tidal or Qobuz is verified & enabled
+  const anyBuiltIn = useGriffinLossless((s) =>
+    Boolean(
+      s.snapshot &&
+        ((s.snapshot.providers.tidal.enabled && s.snapshot.providers.tidal.verified) ||
+          (s.snapshot.providers.qobuz.enabled && s.snapshot.providers.qobuz.verified)),
+    ),
+  );
+  const anyAddon = anyCustom || anyBuiltIn;
+  useEffect(() => {
+    void ensureAddonsLoaded();
+    void ensureLosslessLoaded();
+  }, []);
   if (!config.desktop || !anyAddon) return null;
   return (
     <div className="mx-(--body-gutter) mt-1 flex">

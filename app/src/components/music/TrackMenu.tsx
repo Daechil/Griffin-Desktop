@@ -88,13 +88,13 @@ import { PillLoader } from '@/components/PillLoader';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
+// GRIFFIN: treat built-in lossless: keys identically to addon src: keys
+import { isAddonKey } from '@/addons/resolve';
 import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 
 export type TrackMenuVariant = 'outside' | 'now-playing';
-
-const isAddonKey = (videoId: string) => videoId.startsWith('src:');
 
 /** The link YouTube Music's own Share gives. */
 const shareUrl = (videoId: string) => `https://music.youtube.com/watch?v=${videoId}`;

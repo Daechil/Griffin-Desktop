@@ -24,6 +24,8 @@ import {
 } from '@/addons/store';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
+// GRIFFIN: built-in Tidal & Qobuz lossless section
+import { BuiltInLosslessSection } from '@/griffin/lossless/BuiltInLosslessSection';
 
 /** The phone's "Track length tolerance" slider, as a menu: 0 to 10 seconds. */
 const SLACK_CHOICES = Array.from({ length: MAX_LENGTH_SLACK_SEC - MIN_LENGTH_SLACK_SEC + 1 }, (_, i) => {
@@ -92,6 +94,9 @@ export default function AddonsPage() {
           addons keep looking, and a lossless copy, or one clearly better than YouTube’s, takes over. Upgrade Quality and Revert to
           Original in the song’s menu do it by hand.
         </p>
+
+        {/* GRIFFIN: built-in Tidal & Qobuz lossless sources */}
+        <BuiltInLosslessSection />
 
         <h2 className={settingsUi.sectionHeader}>Your Addons</h2>
         <section className={settingsUi.group}>
