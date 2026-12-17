@@ -530,7 +530,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       });
 
       const koDialog = document.body.querySelector('[role="dialog"]')!;
-      expect(koDialog.textContent).toContain('곡 해석');
+      expect(koDialog.textContent).toContain('곡 해설');
       expect(koDialog.textContent).toContain('한 줄 요약 텍스트');
       expect(koDialog.textContent).toContain('첫 번째 문단 해석이에요.');
       expect(koDialog.textContent).toContain('주요 구절');

@@ -253,7 +253,7 @@ describe('DownloadsPage', () => {
     expect(host.textContent).not.toContain('Total duration:');
     expect(host.textContent).toContain('Music/Griffin 폴더에 로컬 저장됨');
     expect(host.querySelector('button[title="Toggle Download Lyrics with Songs"]')).toBeNull();
-    expect(host.textContent).toContain('진행 중인 대기열');
+    expect(host.textContent).toContain('다운로드 대기열');
     expect(host.textContent).toContain('Starboy');
     expect(host.textContent).toContain('60%');
     expect(host.textContent).not.toContain('flac');

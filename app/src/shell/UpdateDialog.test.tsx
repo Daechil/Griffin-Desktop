@@ -91,7 +91,7 @@ describe('SoftwareUpdateHost', () => {
 
   it('offers Install Now once downloaded', () => {
     push(snapshot({ state: 'ready' }));
-    expect(dialog()?.textContent).toContain('Griffin을(를) 닫고 업데이트한 뒤 다시 열어요.');
+    expect(dialog()?.textContent).toContain('Griffin을 닫고 업데이트한 뒤 다시 열어요.');
     click(button('지금 설치'));
     expect(updates.install).toHaveBeenCalledOnce();
   });

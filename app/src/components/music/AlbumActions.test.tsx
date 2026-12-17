@@ -352,7 +352,7 @@ describe('AlbumActions', () => {
     expect(menu).not.toBeNull();
 
     const items = Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(['플레이리스트에 추가', '바로 다음에 재생', '재생목록에 추가', '모두 다운로드', '공유']);
+    expect(items).toEqual(['재생목록에 추가', '바로 다음에 재생', '대기열에 추가', '모두 다운로드', '공유']);
 
     act(() => (menu!.querySelectorAll('[role="menuitem"]')[1] as HTMLButtonElement).click());
     expect(mockPlayNext).toHaveBeenCalledTimes(1);
@@ -366,7 +366,7 @@ describe('AlbumActions', () => {
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[2] as HTMLButtonElement).click());
     expect(mockAddToQueue).toHaveBeenCalledTimes(1);
-    expect(mockToast).toHaveBeenCalledWith('재생목록에 추가했어요');
+    expect(mockToast).toHaveBeenCalledWith('대기열에 추가했어요');
 
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[0] as HTMLButtonElement).click());
@@ -498,7 +498,7 @@ describe('AlbumActions', () => {
     });
     act(() => (host.querySelector('button[aria-label="Test Album 추가 옵션"]') as HTMLButtonElement).click());
     const items = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(['바로 다음에 재생', '재생목록에 추가', '모두 다운로드', '공유']);
+    expect(items).toEqual(['바로 다음에 재생', '대기열에 추가', '모두 다운로드', '공유']);
   });
 });
 

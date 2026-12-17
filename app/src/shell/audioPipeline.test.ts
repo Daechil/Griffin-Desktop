@@ -133,7 +133,7 @@ describe('buildAudioPipeline', () => {
       }),
     );
     const dsp = model.stages[3]!.rows;
-    expect(dsp.find((r) => r.label === 'Bit-Exact')?.value).toBe('아니요 — 디지털 음량 조절 중이에요 (72%)');
+    expect(dsp.find((r) => r.label === 'Bit-Exact')?.value).toBe('아니요 — 디지털 볼륨 조절 중이에요 (72%)');
   });
 
   it('labels local downloaded tracks as Local Storage in the pipeline source row', () => {

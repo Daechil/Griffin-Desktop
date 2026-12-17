@@ -29,12 +29,12 @@
 
 - **BitChord-PC Electron 기반 & 독립 환경**: Electron 45 + React 19 기반으로 재구축했으며, 독립 앱 ID(`kr.daechil.griffin.desktop`) · `%APPDATA%\Griffin` · `Music/Griffin`을 사용해 원본 BitChord-PC와 충돌 없이 함께 설치·실행할 수 있어요.
 - **엄격한 트랙 매칭 & 원어명 폴백**: Android Griffin과 동일한 골든 규칙(`matchGolden.json`) 기반 `TrackMatcher`와 다국어 `OriginalNames` 폴백, 애드온별 사용자 지정 `User-Agent`를 지원해 엉뚱한 리믹스·커버 오매칭을 줄여요.
-- **내장 Tidal · Qobuz 무손실 스트리밍**: 외부 애드온 서버를 따로 띄우지 않고 `api.zarz.moe` 기반 내장 Tidal·Qobuz FLAC 스트리밍을 바로 켤 수 있어요. 세션 비밀값은 OS 보안 저장소(`safeStorage`)에 암호화 보관하며, 수동 브라우저(또는 격리 인앱 창) Cloudflare 확인과 만료 시 자동 재인증을 지원해요.
+- **내장 Tidal · Qobuz 무손실 스트리밍**: 외부 애드온 서버를 따로 띄우지 않고 `api.zarz.moe` 기반 내장 Tidal·Qobuz FLAC 스트리밍을 바로 켤 수 있어요. 세션 비밀값은 OS 보안 저장소(`safeStorage`)에 암호화 보관하며, 브라우저(또는 격리된 앱 내 창)에서 직접 하는 Cloudflare 확인과 만료 시 자동 재인증을 지원해요.
 - **한국어 해요체 UI · 영어 전환 · Pretendard · 다크 트레이**: 앱 전체와 다크 시스템 트레이, Windows 작업 표시줄 버튼까지 자연스러운 한국어 해요체로 구성했고, **설정 › 화면 및 모양**에서 한국어/영어를 바로 전환할 수 있어요. Pretendard 폰트를 내장해 한글 가독성을 높였어요.
-- **AI 가사 번역 · 발음 · 후리가나 · 곡 해석**:
+- **AI 가사 번역 · 발음 · 후리가나 · 곡 해설**:
   - **Claude / Google 번역**: Electron Main 보안 프록시로 Anthropic API 키를 OS 보안 저장소에 격리해 보관하며(DOM·렌더러에 절대 노출 안 함), Haiku/Sonnet 번역과 월간 USD 예산 한도 도달·오류 시 Google 번역 자동 폴백을 지원해요.
   - **발음 표기 & 일본어 후리가나**: 오프라인 무료 한글 발음, 로마자, Claude 따라 부르기 발음과 일본어 한자 위 `<ruby>` 후리가나(히라가나/한글)를 가사 화면에 바로 겹쳐 보여 줘요.
-  - **곡 해석 & 웹 배경 조사**: 곡의 전체 의미, 주요 구절 해설, 위키 기반 웹 배경 정보와 신뢰도 배지를 모달로 확인할 수 있어요.
+  - **곡 해설 & 웹 배경 조사**: 곡의 전체 의미, 주요 구절 해설, 위키 기반 웹 배경 정보와 신뢰도 배지를 모달로 확인할 수 있어요.
 - **함께 듣기 (Listen Together)**: 기본 서버와 초대 링크가 `https://griffin-music.party`로 설정되어 휴대폰 Griffin과 실시간으로 같이 들을 수 있어요.
 - **휴대폰 연결 (Connect)**: 같은 Wi-Fi·핫스팟·USB 테더링의 Android Griffin 앱과 페어링해 재생 제어와 기기 연동을 지원해요.
 - **v2.2.0 MSI 자동 교체 & 자동 업데이트**: Windows x64 설치 파일(`Griffin-<버전>-windows-x64-setup.exe`) 실행 시 기존 Compose v2.x MSI(`{ad1992be-6e7e-40a5-9896-61f3ebc62b19}`)를 자동 제거하고 v3로 전환해요. `Daechil/Griffin-Desktop` 릴리스를 SemVer 2.0.0(정식/베타 채널)과 크기·SHA-256 검증으로 안전하게 업데이트해요. *(macOS·Linux 빌드 설정은 저장소에 보존되어 있으며 추후 활성화 예정이에요.)*
