@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  VerificationCancelledError,
   createLoopbackServer,
   isAllowedVerifyUrl,
   runLoopbackVerification,
@@ -199,6 +200,193 @@ describe('loopbackVerifier', () => {
     ).rejects.toThrow('Blocked verification URL');
     expect(openBrowser).not.toHaveBeenCalled();
     expect(openInAppWindow).not.toHaveBeenCalled();
+  });
+
+  it('cancelling during bootstrap propagates abort signal and emits zero unhandled rejections (P1-6)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const controller = new AbortController();
+      const bootstrapStarted = deferred<void>();
+      let observedSignal: AbortSignal | undefined;
+
+      const run = runLoopbackVerification({
+        label: 'Tidal',
+        preferredPort: 0,
+        signal: controller.signal,
+        fetchChallenge: async (_cb, sig) => {
+          observedSignal = sig;
+          bootstrapStarted.resolve();
+          return new Promise<string>(() => {
+            // Never resolves unless cancelled
+          });
+        },
+        completeGrant: async () => {},
+        openBrowser: async () => {},
+      });
+
+      await bootstrapStarted.promise;
+      controller.abort();
+
+      await expect(run).rejects.toBeInstanceOf(VerificationCancelledError);
+      expect(observedSignal?.aborted).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('transitions cleanly to error and closes resources when isolated in-app window load fails (P1-6)', async () => {
+    let closedCount = 0;
+    const run = runLoopbackVerification({
+      label: 'Tidal',
+      preferredPort: 0,
+      authMode: 'in-app',
+      fetchChallenge: async () => 'https://api.zarz.moe/v2/challenge?id=fail-load',
+      completeGrant: async () => {},
+      openBrowser: async () => {},
+      openInAppWindow: (opts) => {
+        expect(opts.attemptNonce).toMatch(/^[a-f0-9]{32}$/);
+        queueMicrotask(() => opts.onError?.(new Error('VERIFY_WINDOW_LOAD_FAILED')));
+        return {
+          close: () => {
+            closedCount++;
+          },
+        };
+      },
+    });
+
+    await expect(run).rejects.toThrow('VERIFY_WINDOW_LOAD_FAILED');
+    expect(closedCount).toBe(1);
+  });
+
+  it('hardens loopback callback against bad Host, unknown path, wrong method, cross-origin, oversized body, and binds postMessage sender (P2-2)', async () => {
+    const relayReady = deferred<string>();
+    const callbackReady = deferred<string>();
+    let completedGrant = '';
+
+    const run = runLoopbackVerification({
+      label: 'Tidal',
+      preferredPort: 0,
+      fetchChallenge: async (cb) => {
+        callbackReady.resolve(cb);
+        return 'https://api.zarz.moe/v2/challenge?id=harden';
+      },
+      completeGrant: async (g) => {
+        completedGrant = g;
+      },
+      openBrowser: async () => {},
+      onRelayReady: (url) => relayReady.resolve(url),
+    });
+
+    const relayUrl = await relayReady.promise;
+    const cbUrl = await callbackReady.promise;
+    const parsedRelay = new URL(relayUrl);
+    const origin = parsedRelay.origin;
+    const port = Number(parsedRelay.port);
+    const token = parsedRelay.searchParams.get('t')!;
+
+    // 1. Unknown path even with valid token must return 404 (no catch-all serving relay HTML)
+    expect((await getStatus(`${origin}/unexpected?t=${token}`)).status).toBe(404);
+
+    // 2. Disallowed HTTP method on /ping or /session-grant must return 405
+    const badMethod = await fetch(`${origin}/ping?t=${token}`, { method: 'DELETE' });
+    expect(badMethod.status).toBe(405);
+
+    // 3. Cross-origin Origin header on /grant must return 403
+    const crossOriginGrant = await fetch(`${origin}/grant?t=${token}&grant=gr_evil`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(crossOriginGrant.status).toBe(403);
+
+    // 4. Oversized body (>4096 bytes) on POST /status must return 413
+    const bigBody = await fetch(`${origin}/status?t=${token}&event=popup_opened`, {
+      method: 'POST',
+      body: 'x'.repeat(5_000),
+    });
+    expect(bigBody.status).toBe(413);
+
+    // 5. Mismatched Host header (DNS rebinding) must return 403
+    const badHostStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `/?t=${token}`,
+          method: 'GET',
+          headers: { Host: 'evil.rebind.example:47291' },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(badHostStatus).toBe(403);
+
+    // 6. Verify relay HTML binds e.source !== w and gr_ prefix in postMessage listener
+    const relayHtml = await getStatus(`${origin}/?t=${token}`);
+    expect(relayHtml.status).toBe(200);
+    expect(relayHtml.body).toContain('e.source!==w');
+    expect(relayHtml.body).toContain("e.data.grant.indexOf('gr_')!==0");
+
+    // 7. Cross-site non-navigation subresource request to /session-grant/{token} is rejected with 403
+    const crossSiteSubresource = await new Promise<number>((resolve, reject) => {
+      const parsedCb = new URL(`${cbUrl}?grant=gr_blocked_cors`);
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `${parsedCb.pathname}${parsedCb.search}`,
+          method: 'GET',
+          headers: {
+            Host: `127.0.0.1:${port}`,
+            'Sec-Fetch-Site': 'cross-site',
+            'Sec-Fetch-Mode': 'cors',
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(crossSiteSubresource).toBe(403);
+
+    // 8. Legitimate top-level navigation to /session-grant/{token} still succeeds
+    const validCallbackStatus = await new Promise<number>((resolve, reject) => {
+      const parsedCb = new URL(`${cbUrl}?grant=gr_valid_nav`);
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `${parsedCb.pathname}${parsedCb.search}`,
+          method: 'GET',
+          headers: {
+            Host: `127.0.0.1:${port}`,
+            'Sec-Fetch-Site': 'cross-site',
+            'Sec-Fetch-Mode': 'navigate',
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(validCallbackStatus).toBe(200);
+
+    await run;
+    expect(completedGrant).toBe('gr_valid_nav');
   });
 });
 
@@ -418,6 +606,94 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
         await waitUntil(() => notices.some((n) => n.kind === 'expiring'), 2_000);
         expect(refreshAttempted).toBe(true);
         expect(notices.some((n) => n.kind === 'expiring' && n.providerId === 'tidal')).toBe(true);
+      } finally {
+        manager.dispose();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('excludes disabled providers from the 5-minute watcher and sanitizes search/stream IPC errors (P1-4, P1-5)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-watcher-'));
+    try {
+      const crypto: SafeStorageLike = {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8'),
+      };
+      const store = new LosslessConfigStore({ filePath: join(dir, 'griffin-lossless.json'), crypto });
+      const nowMs = Date.parse('2026-12-17T11:30:00.000Z');
+      const soonExpiry = new Date(nowMs + 20 * 60_000).toISOString();
+
+      // Seed both Tidal (disabled) and Qobuz (enabled) within 1h refresh window
+      store.write(
+        'zarz_session_tidal-web',
+        JSON.stringify({ install_id: 'i1', session_id: 's1', session_secret: 'k1', expires_at: soonExpiry }),
+      );
+      store.write(
+        'zarz_session_qobuz-web',
+        JSON.stringify({ install_id: 'i2', session_id: 's2', session_secret: 'k2', expires_at: soonExpiry }),
+      );
+      store.setProviderEnabled('tidal', false);
+      store.setProviderEnabled('qobuz', true);
+
+      const tidalRefreshCalls: string[] = [];
+      const qobuzRefreshCalls: string[] = [];
+
+      const tidalSession = new ZarzSession({
+        appVersion: 'tidal-web@1.2.5',
+        storage: store,
+        now: () => nowMs,
+        fetchImpl: async (url) => {
+          tidalRefreshCalls.push(url);
+          return new Response(JSON.stringify({ expires_at: '2099-01-01T00:00:00.000Z' }), { status: 200 });
+        },
+      });
+      const qobuzSession = new ZarzSession({
+        appVersion: 'qobuz-web@1.2.21',
+        storage: store,
+        now: () => nowMs,
+        fetchImpl: async (url) => {
+          if (url.endsWith('/session/refresh')) {
+            qobuzRefreshCalls.push(url);
+            return new Response(JSON.stringify({ expires_at: '2099-01-01T00:00:00.000Z' }), { status: 200 });
+          }
+          return new Response(
+            JSON.stringify({ error: 'RAW_SENSITIVE_UPSTREAM_TEXT_SECRET' }),
+            { status: 500 },
+          );
+        },
+      });
+
+      const manager = new LosslessManager({
+        store,
+        tidal: new TidalProvider({ session: tidalSession }),
+        qobuz: new QobuzProvider({ session: qobuzSession }),
+        verifyRunner: async () => ({ silent: true }),
+        openExternal: async () => {},
+        copyText: () => true,
+        now: () => nowMs,
+        checkIntervalMs: 30,
+      });
+      manager.start();
+
+      try {
+        await waitUntil(() => qobuzRefreshCalls.length > 0, 1_000);
+        // Disabled Tidal must NEVER be refreshed by the background watcher
+        expect(tidalRefreshCalls).toHaveLength(0);
+        expect(qobuzRefreshCalls.length).toBeGreaterThanOrEqual(1);
+
+        // Stream failure must throw sanitized code only, never raw upstream text
+        let err: unknown;
+        try {
+          await manager.stream('qobuz', '999');
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toBe('HTTP_500');
+        expect((err as Error).message).not.toContain('RAW_SENSITIVE_UPSTREAM_TEXT_SECRET');
       } finally {
         manager.dispose();
       }

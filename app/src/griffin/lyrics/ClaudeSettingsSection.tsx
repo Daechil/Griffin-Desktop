@@ -95,12 +95,14 @@ export function ClaudeSettingsSection() {
   }, [showDiagnostics, refreshDiagnostics]);
 
   const saveApiKey = async () => {
-    if (!api || !keyInput.trim()) return;
+    const raw = keyInput.trim();
+    if (!api || !raw) return;
     setKeyBusy(true);
+    // Clear raw key from React state immediately so failed saves never leave secret text in memory/DOM state.
+    setKeyInput('');
     try {
-      const res = await api.setApiKey(keyInput.trim());
+      const res = await api.setApiKey(raw);
       setStatus(res.status);
-      if (res.ok) setKeyInput('');
     } finally {
       setKeyBusy(false);
     }
@@ -109,10 +111,10 @@ export function ClaudeSettingsSection() {
   const clearApiKey = async () => {
     if (!api) return;
     setKeyBusy(true);
+    setKeyInput('');
     try {
       const next = await api.clearApiKey();
       setStatus(next);
-      setKeyInput('');
     } finally {
       setKeyBusy(false);
     }
@@ -217,15 +219,29 @@ export function ClaudeSettingsSection() {
               </div>
             )}
             {status?.persistError && (
-              <p className="type-callout text-red">
-                {status.persistError.includes('OS secure storage unavailable')
-                  ? t('aiLyrics.persistUnavailable')
-                  : status.persistError.includes('Failed to encrypt')
-                    ? t('aiLyrics.persistEncryptFailed')
-                    : status.persistError.includes('Failed to write')
-                      ? t('aiLyrics.persistWriteFailed')
-                      : status.persistError}
-              </p>
+              <div className="flex items-center justify-between gap-2 type-callout text-red">
+                <p>
+                  {status.persistError.includes('OS secure storage unavailable')
+                    ? t('aiLyrics.persistUnavailable')
+                    : status.persistError.includes('Failed to encrypt')
+                      ? t('aiLyrics.persistEncryptFailed')
+                      : status.persistError.includes('Failed to delete')
+                        ? t('aiLyrics.persistDeleteFailed')
+                        : status.persistError.includes('Failed to write')
+                          ? t('aiLyrics.persistWriteFailed')
+                          : status.persistError}
+                </p>
+                {status.persistError.includes('Failed to delete') && status.hasKey && (
+                  <button
+                    type="button"
+                    className="flex-none font-semibold underline"
+                    disabled={keyBusy}
+                    onClick={() => void clearApiKey()}
+                  >
+                    {t('common.retry')}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}

@@ -10,9 +10,11 @@ import type { GriffinLineOverlay } from './types';
 // Mock @uimaxbai/am-lyrics side-effect import so happy-dom doesn't load Lit web component bundle
 vi.mock('@uimaxbai/am-lyrics/am-lyrics.js', () => ({}));
 
-const { mockTranslate, mockGetStatus } = vi.hoisted(() => ({
+const { mockTranslate, mockGetStatus, mockFurigana, mockExplainSong } = vi.hoisted(() => ({
   mockTranslate: vi.fn(),
   mockGetStatus: vi.fn(),
+  mockFurigana: vi.fn(),
+  mockExplainSong: vi.fn(),
 }));
 
 vi.mock('@/desktop', () => ({
@@ -20,10 +22,11 @@ vi.mock('@/desktop', () => ({
     platform: 'win32',
     griffinClaude: {
       getStatus: (...args: unknown[]) => mockGetStatus(...args),
+      setEnabled: vi.fn().mockResolvedValue(true),
       translate: (...args: unknown[]) => mockTranslate(...args),
       reading: vi.fn().mockResolvedValue({ ok: false }),
-      furigana: vi.fn().mockResolvedValue({ ok: false }),
-      explainSong: vi.fn().mockResolvedValue({ kind: 'no_key' }),
+      furigana: (...args: unknown[]) => mockFurigana(...args),
+      explainSong: (...args: unknown[]) => mockExplainSong(...args),
       getUsage: vi.fn().mockResolvedValue(null),
       getCacheStats: vi.fn().mockResolvedValue(null),
       getDiagnostics: vi.fn().mockResolvedValue([]),
@@ -59,6 +62,8 @@ beforeEach(() => {
   useGriffinTranslationSettings.getState().reset();
   mockGetStatus.mockReset();
   mockTranslate.mockReset();
+  mockFurigana.mockReset().mockResolvedValue({ ok: false });
+  mockExplainSong.mockReset().mockResolvedValue({ kind: 'no_key' });
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -207,5 +212,210 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     });
     expect(host.querySelector('am-lyrics')).not.toBeNull();
     expect(host.querySelector('[data-griffin-lyrics-view]')).toBeNull();
+  });
+
+  it('passes cacheOnly + claudeEnabled=false for furigana when Claude is disabled (P1-1)', async () => {
+    useGriffinTranslationSettings.getState().setClaudeEnabled(false);
+
+    act(() => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          trackId="ja-furi-disabled"
+          paused={true}
+        />,
+      );
+    });
+
+    const furiBtn = host.querySelector('button[aria-label="후리가나"]') as HTMLButtonElement;
+    expect(furiBtn).not.toBeNull();
+    await act(async () => {
+      furiBtn.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(mockFurigana).toHaveBeenCalledTimes(1);
+    });
+    expect(mockFurigana.mock.calls[0]?.[0]).toMatchObject({
+      claudeEnabled: false,
+      cacheOnly: true,
+    });
+  });
+
+  it('suppresses AI requests while transitioning and memoizes lines for SongMeaningModal across re-renders (P1-2)', async () => {
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAutoTranslate(true);
+    mockGetStatus.mockResolvedValue({ hasKey: true, keyRejected: false, modelGone: false, persistError: null });
+    mockTranslate.mockResolvedValue({
+      ok: true,
+      texts: ['번역1', '번역배경', '번역2'],
+      sourceLanguage: 'ja',
+      fromCache: false,
+    });
+    mockExplainSong.mockResolvedValue({
+      kind: 'ready',
+      meaning: { summary: '요약', meaning: '해설', highlights: [], background: '', backgroundSources: [] },
+      background: null,
+    });
+
+    // While transitioning=true, auto-translate must NOT send AI requests
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          trackId="ja-transition"
+          paused={true}
+          transitioning={true}
+        />,
+      );
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockTranslate).not.toHaveBeenCalled();
+
+    // Once transition ends, open SongMeaningModal and re-render parent without changing lines
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          trackId="ja-transition"
+          paused={true}
+          transitioning={false}
+        />,
+      );
+    });
+    const meaningBtn = host.querySelector('button[aria-label="곡 해설"]') as HTMLButtonElement;
+    await act(async () => {
+      meaningBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(mockExplainSong).toHaveBeenCalledTimes(1);
+    });
+
+    // Re-render LyricsView with toggled `noBlur` -> SongMeaningModal must NOT re-fetch
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          trackId="ja-transition"
+          paused={true}
+          noBlur={true}
+          transitioning={false}
+        />,
+      );
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockExplainSong).toHaveBeenCalledTimes(1);
+  });
+
+  it('keys overlays by full lyrics hash, updates auto-translate bidirectionally, and consumes fresh flag once (P2-6)', async () => {
+    useGriffinTranslationSettings.getState().setTranslationLanguage('ko');
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAutoTranslate(true);
+    mockGetStatus.mockResolvedValue({ hasKey: true, keyRejected: false, modelGone: false, persistError: null });
+    mockTranslate.mockImplementation(async (req: { slots: Array<{ text: string }> }) => ({
+      ok: true,
+      texts: req.slots.map((s) => `TR:${s.text}`),
+      sourceLanguage: 'ja',
+      fromCache: false,
+    }));
+
+    const editionA: LyricLine[] = [line(1000, '抜錨を見て'), line(2000, '風に乗ろう')];
+    const editionB: LyricLine[] = [line(1000, '抜錨を見て'), line(2000, '海へ出よう')]; // same 1st line & count, different 2nd line
+    const koreanTrack: LyricLine[] = [
+      line(1000, '이 밤 그날의 반딧불을 당신의 창 가까이 보낼게요'),
+      line(2000, '음 사랑한다는 말이에요'),
+    ];
+
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={editionA}
+          title="抜錨"
+          artist="Eve"
+          full={false}
+          trackId="p2-6-track"
+          paused={true}
+        />,
+      );
+    });
+
+    await vi.waitFor(() => {
+      const trs = Array.from(host.querySelectorAll('[data-griffin-translation]')).map((el) => el.textContent);
+      expect(trs).toEqual(['TR:抜錨を見て', 'TR:風に乗ろう']);
+    });
+
+    // Trigger one-shot fresh retranslate via context menu
+    const firstLine = host.querySelector('[data-line-index="0"]') as HTMLElement;
+    await act(async () => {
+      firstLine.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(mockTranslate).toHaveBeenCalledTimes(2);
+    });
+    expect(mockTranslate.mock.calls[1]?.[0]).toMatchObject({ fresh: true });
+
+    // Changing speech setting afterwards must NOT stay stuck on fresh=true
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setTranslationSpeech('polite');
+    });
+    await vi.waitFor(() => {
+      expect(mockTranslate).toHaveBeenCalledTimes(3);
+    });
+    expect(mockTranslate.mock.calls[2]?.[0]).toMatchObject({ fresh: false });
+
+    // Switching to editionB (same trackId, same first line, same line count, changed 2nd line) must reset & re-translate
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={editionB}
+          title="抜錨"
+          artist="Eve"
+          full={false}
+          trackId="p2-6-track"
+          paused={true}
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      const trs = Array.from(host.querySelectorAll('[data-griffin-translation]')).map((el) => el.textContent);
+      expect(trs).toEqual(['TR:抜錨を見て', 'TR:海へ出よう']);
+    });
+
+    // Switching to a same-language Korean track with autoTranslate ON must turn translation OFF cleanly
+    await act(async () => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={koreanTrack}
+          title="밤편지"
+          artist="아이유"
+          full={false}
+          trackId="ko-track"
+          paused={true}
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector('am-lyrics')).not.toBeNull();
+      expect(host.querySelector('[data-griffin-lyrics-view]')).toBeNull();
+    });
   });
 });

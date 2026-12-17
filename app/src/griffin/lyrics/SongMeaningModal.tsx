@@ -1,5 +1,5 @@
 import { RefreshCw, Sparkles, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PillLoader } from '@/components/PillLoader';
 import { desktop } from '@/desktop';
@@ -36,12 +36,32 @@ export function SongMeaningModal({
   const [loading, setLoading] = useState(true);
   const [meaning, setMeaning] = useState<SongMeaning | null>(null);
   const [background, setBackground] = useState<SongBackground | null>(null);
-  const [errorKind, setErrorKind] = useState<'none' | 'no_key' | 'unavailable'>('none');
+  const [errorKind, setErrorKind] = useState<'none' | 'no_key' | 'disabled' | 'unavailable'>('none');
+
+  // Stabilize lyric lines by content so parent re-renders with a fresh array instance never re-trigger fetches.
+  const linesSignature = useMemo(() => lines.join('\u0000'), [lines]);
+  const stableLines = useMemo(() => lines.slice(), [linesSignature]);
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current++;
+    };
+  }, []);
 
   const load = useCallback(
     async (fresh: boolean) => {
+      const seq = ++requestSeqRef.current;
+      const isCurrent = () => mountedRef.current && seq === requestSeqRef.current;
+
       const api = desktop?.griffinClaude;
       if (!api) {
+        if (!isCurrent()) return;
+        setMeaning(null);
+        setBackground(null);
         setErrorKind('no_key');
         setLoading(false);
         return;
@@ -49,34 +69,48 @@ export function SongMeaningModal({
       setLoading(true);
       setErrorKind('none');
       try {
+        const allowPaid = settings.claudeEnabled;
         const res = await api.explainSong({
           trackId,
           title,
           artist,
           album,
-          lines,
+          lines: stableLines,
           targetLanguage,
           model: settings.claudeModel,
           songBackground: settings.songBackground,
           widenWhenMissing: settings.widenWhenMissing,
           listenerInstructions: settings.listenerInstructions,
-          fresh,
+          fresh: allowPaid ? fresh : false,
+          cacheOnly: !allowPaid,
+          claudeEnabled: allowPaid,
         });
+        if (!isCurrent()) return;
         if (res.kind === 'ready') {
           setMeaning(res.meaning);
           setBackground(res.background ?? null);
         } else if (res.kind === 'no_key') {
           setMeaning(null);
+          setBackground(null);
           setErrorKind('no_key');
+        } else if (res.kind === 'disabled') {
+          setMeaning(null);
+          setBackground(null);
+          setErrorKind('disabled');
         } else {
           setMeaning(null);
+          setBackground(null);
           setErrorKind('unavailable');
         }
       } catch {
+        if (!isCurrent()) return;
         setMeaning(null);
+        setBackground(null);
         setErrorKind('unavailable');
       } finally {
-        setLoading(false);
+        if (isCurrent()) {
+          setLoading(false);
+        }
       }
     },
     [
@@ -84,8 +118,9 @@ export function SongMeaningModal({
       title,
       artist,
       album,
-      lines,
+      stableLines,
       targetLanguage,
+      settings.claudeEnabled,
       settings.claudeModel,
       settings.songBackground,
       settings.widenWhenMissing,
@@ -142,7 +177,7 @@ export function SongMeaningModal({
               className="grid size-[30px] place-items-center rounded-full bg-quaternary text-secondary transition-colors hover:bg-tertiary/30 hover:text-primary disabled:opacity-40"
               aria-label={t('meaning.refreshAria')}
               title={t('aiLyrics.refresh')}
-              disabled={loading}
+              disabled={loading || !settings.claudeEnabled}
               onClick={() => void load(true)}
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
@@ -168,6 +203,11 @@ export function SongMeaningModal({
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
               <p className="type-body-emphasized text-primary">{t('meaning.noKeyTitle')}</p>
               <p className="mt-1 type-callout text-secondary">{t('meaning.noKeyDetail')}</p>
+            </div>
+          ) : errorKind === 'disabled' ? (
+            <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
+              <p className="type-body-emphasized text-primary">{t('meaning.disabledTitle')}</p>
+              <p className="mt-1 type-callout text-secondary">{t('meaning.disabledDetail')}</p>
             </div>
           ) : errorKind === 'unavailable' || !meaning ? (
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">

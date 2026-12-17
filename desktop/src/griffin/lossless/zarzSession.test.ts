@@ -268,4 +268,83 @@ describe('ZarzSession', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('never leaks raw upstream error body text into ZarzError messages (P1-4)', async () => {
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z'),
+    });
+    const fetchMock = vi.fn<ZarzFetch>(async () =>
+      jsonResponse(
+        {
+          code: 'BAD_GATEWAY',
+          error: 'SECRET_UPSTREAM_BODY X-Zarz-Signature=leaked_sig_12345',
+        },
+        502,
+      ),
+    );
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => Date.parse('2026-12-17T10:00:00.000Z'),
+    });
+
+    let caught: unknown;
+    try {
+      await session.post('/dl/tid', { id: '42' });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(ZarzError);
+    expect((caught as Error).message).toContain('HTTP 502');
+    expect((caught as Error).message).not.toContain('SECRET_UPSTREAM_BODY');
+    expect((caught as Error).message).not.toContain('leaked_sig_12345');
+  });
+
+  it('prevents an in-flight completeGrant or refresh from re-saving session after forget() (P1-5)', async () => {
+    const nowMs = Date.parse('2026-12-17T11:30:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2026-12-17T12:00:00.000Z'),
+    });
+    let releaseExchange!: () => void;
+    const exchangeGate = new Promise<void>((r) => {
+      releaseExchange = r;
+    });
+    let capturedSignal: AbortSignal | undefined;
+
+    const fetchMock = vi.fn<ZarzFetch>(async (_url, init) => {
+      capturedSignal = init.signal as AbortSignal | undefined;
+      await exchangeGate;
+      // Even if a stubborn transport ignores abort and resolves with a fresh session,
+      // ZarzSession MUST refuse to save because generation was incremented by forget().
+      return jsonResponse({
+        session_id: 'sess_resurrected',
+        session_secret: 'sec_resurrected',
+        expires_at: '2099-01-01T00:00:00.000Z',
+      });
+    });
+
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+    });
+
+    const inFlight = session.completeGrant('gr_test_123');
+    // Wait a tick for fetchMock to start
+    await new Promise((r) => setTimeout(r, 10));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // User disables provider -> forget() aborts request and increments generation
+    session.forget();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    releaseExchange();
+    await expect(inFlight).rejects.toThrow();
+    expect(session.verified).toBe(false);
+    const persisted = JSON.parse(storage.data['zarz_session_tidal-web']!) as Record<string, string>;
+    expect(persisted.session_id).toBe('');
+    expect(persisted.session_secret).toBe('');
+  });
 });

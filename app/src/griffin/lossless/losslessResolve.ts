@@ -36,6 +36,23 @@ const PROVIDER_LABELS: Record<LosslessProviderId, string> = {
   qobuz: 'Qobuz',
 };
 
+const SAFE_ERROR_CODE_RE = /^(?:VERIFICATION_REQUIRED|HTTP_\d{3}|TIMEOUT|NETWORK_ERROR|UPSTREAM_ERROR|ABORTED)$/;
+
+/** Extracts only a safe categorized error code for playback logs — never raw upstream bodies or exception text. */
+function safeLosslessErrorCode(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return 'ABORTED';
+    if (error.name === 'TimeoutError') return 'TIMEOUT';
+    // Electron ipcRenderer.invoke wraps thrown Error messages as "Error invoking remote method '...': Error: CODE".
+    const match = /\b(VERIFICATION_REQUIRED|HTTP_\d{3}|TIMEOUT|NETWORK_ERROR|UPSTREAM_ERROR|ABORTED)\b/.exec(
+      error.message,
+    );
+    if (match) return match[1]!;
+    if (SAFE_ERROR_CODE_RE.test(error.message.trim())) return error.message.trim();
+  }
+  return 'UPSTREAM_ERROR';
+}
+
 export interface LosslessResolveTransport {
   isVerified(providerId: LosslessProviderId): boolean;
   search(providerId: LosslessProviderId, query: string, limit: number): Promise<LosslessTrack[]>;
@@ -229,7 +246,7 @@ export async function matchAndStreamLossless(
         found = await cachedSearch(providerId, query, MATCH_CANDIDATES, transport);
       } catch (error) {
         failed = true;
-        trackLog.w(`${label}: search failed: ${error instanceof Error ? error.message : String(error)}`);
+        trackLog.w(`${label}: search failed (${safeLosslessErrorCode(error)})`);
         return [];
       }
       const usable = found.filter((r) => r.id && r.title).slice(0, MATCH_CANDIDATES);
@@ -290,7 +307,7 @@ export async function matchAndStreamLossless(
     try {
       payload = await transport.stream(providerId, row.id);
     } catch (error) {
-      trackLog.w(`${label}: stream failed for ${row.id}: ${error instanceof Error ? error.message : String(error)}`);
+      trackLog.w(`${label}: stream failed for ${row.id} (${safeLosslessErrorCode(error)})`);
       continue;
     }
     if (!payload) continue;
@@ -330,11 +347,7 @@ export async function streamLosslessForKey(
   try {
     payload = await transport.stream(parsed.providerId, parsed.trackId);
   } catch (error) {
-    trackLog.w(
-      `${PROVIDER_LABELS[parsed.providerId]}: stream failed for ${parsed.trackId}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
+    trackLog.w(`${PROVIDER_LABELS[parsed.providerId]}: stream failed for ${parsed.trackId} (${safeLosslessErrorCode(error)})`);
     return null;
   }
   if (!payload) return null;
@@ -397,7 +410,7 @@ export async function searchBuiltInLossless(
             };
           });
       } catch (error) {
-        trackLog.w(`${provider.label}: search failed: ${error instanceof Error ? error.message : String(error)}`);
+        trackLog.w(`${provider.label}: search failed (${safeLosslessErrorCode(error)})`);
         return [];
       }
     }),

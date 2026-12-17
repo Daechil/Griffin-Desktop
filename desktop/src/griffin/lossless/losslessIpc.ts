@@ -31,16 +31,23 @@ function isAuthMode(value: unknown): value is LosslessAuthMode {
   return value === 'external' || value === 'in-app';
 }
 
-function extractGrantFromNavigation(url: string, callbackUrl: string): string | null {
-  const fromCustom = grantFrom(url);
+/**
+ * Extracts a `gr_*` grant strictly from either:
+ * 1. Exact callback URL origin + pathname match (`http://127.0.0.1:<port>/session-grant/<token>`), or
+ * 2. Exact `mornye://session-grant` custom callback whose `state` matches [attemptNonce].
+ */
+export function extractGrantFromNavigation(url: string, callbackUrl: string, attemptNonce: string): string | null {
+  const fromCustom = grantFrom(url, attemptNonce);
   if (fromCustom && fromCustom.startsWith('gr_')) return fromCustom;
-  if (url.startsWith(callbackUrl)) {
-    try {
-      const grant = new URL(url).searchParams.get('grant');
-      if (grant && grant.startsWith('gr_')) return grant;
-    } catch {
-      return null;
+  try {
+    const parsed = new URL(url);
+    const expected = new URL(callbackUrl);
+    if (parsed.origin === expected.origin && parsed.pathname === expected.pathname) {
+      const grant = parsed.searchParams.get('grant')?.trim() ?? '';
+      if (grant.startsWith('gr_')) return grant;
     }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -50,7 +57,7 @@ function extractGrantFromNavigation(url: string, callbackUrl: string): string | 
  * selects in-app verification or the OS default browser fails to launch.
  * Never injects scripts, auto-clicks, or modifies headers/cookies.
  */
-function openIsolatedVerifyWindow(
+export function openIsolatedVerifyWindow(
   opts: InAppWindowOptions,
   parent: BrowserWindow | null,
 ): InAppWindowHandle {
@@ -79,8 +86,15 @@ function openIsolatedVerifyWindow(
     if (!win.isDestroyed()) win.close();
   };
 
+  const failLoad = () => {
+    if (settled) return;
+    settled = true;
+    opts.onError?.(new Error('VERIFY_WINDOW_LOAD_FAILED'));
+    if (!win.isDestroyed()) win.close();
+  };
+
   const checkNavigation = (event: Electron.Event, url: string) => {
-    const grant = extractGrantFromNavigation(url, opts.callbackUrl);
+    const grant = extractGrantFromNavigation(url, opts.callbackUrl, opts.attemptNonce);
     if (grant) {
       event.preventDefault();
       deliverGrant(grant);
@@ -92,7 +106,7 @@ function openIsolatedVerifyWindow(
   };
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const grant = extractGrantFromNavigation(url, opts.callbackUrl);
+    const grant = extractGrantFromNavigation(url, opts.callbackUrl, opts.attemptNonce);
     if (grant) deliverGrant(grant);
     return { action: 'deny' };
   });
@@ -103,9 +117,11 @@ function openIsolatedVerifyWindow(
   });
 
   if (isAllowedVerifyUrl(opts.challengeUrl)) {
-    void win.loadURL(opts.challengeUrl);
+    void win.loadURL(opts.challengeUrl).catch(() => {
+      failLoad();
+    });
   } else {
-    win.close();
+    failLoad();
   }
 
   return {
@@ -132,12 +148,14 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
     storage: store,
     userAgent,
     fetchImpl: electronFetch,
+    canPersist: () => store.providerConfig('tidal').enabled,
   });
   const qobuzSession = new ZarzSession({
     appVersion: QOBUZ_APP_VERSION,
     storage: store,
     userAgent,
     fetchImpl: electronFetch,
+    canPersist: () => store.providerConfig('qobuz').enabled,
   });
 
   const tidal = new TidalProvider({ session: tidalSession, userAgent, fetchImpl: electronFetch });
@@ -153,8 +171,8 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
         authMode,
         locale: settingsNow().language,
         signal,
-        fetchChallenge: (cb) => provider.session.verificationUrl(cb),
-        completeGrant: (grant) => provider.session.completeGrant(grant),
+        fetchChallenge: (cb, sig) => provider.session.verificationUrl(cb, sig),
+        completeGrant: (grant, sig) => provider.session.completeGrant(grant, sig),
         openBrowser: (url) => shell.openExternal(url),
         openInAppWindow: (opts) => openIsolatedVerifyWindow(opts, getWindow()),
         onRelayReady,

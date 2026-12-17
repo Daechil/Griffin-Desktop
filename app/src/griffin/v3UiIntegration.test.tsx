@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => {
 
   const griffinClaude = {
     getStatus: vi.fn<() => Promise<ClaudeStatus>>(),
+    setEnabled: vi.fn<(enabled: boolean) => Promise<boolean>>().mockResolvedValue(true),
     setApiKey: vi.fn<(key: string) => Promise<{ ok: boolean; status: ClaudeStatus }>>(),
     clearApiKey: vi.fn<() => Promise<ClaudeStatus>>(),
     clearKeyRejection: vi.fn<() => Promise<ClaudeStatus>>(),
@@ -560,5 +561,168 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       expect(enDialog.textContent).toContain('namu.wiki');
       expect(enDialog.textContent).toContain('uta-net.com');
     }
+  });
+
+  it('keeps delete failure retry visible and clears raw key input on failed save in ClaudeSettingsSection (P2-7)', async () => {
+    mocks.griffinClaude.getStatus.mockResolvedValue({
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
+    mocks.griffinClaude.getUsage.mockResolvedValue({
+      month: '2026-12',
+      inputByModel: {},
+      outputByModel: {},
+      previousMonthUsd: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedUsd: 0,
+      monthlyLimitUsd: 5,
+      overBudget: false,
+    });
+    mocks.griffinClaude.getCacheStats.mockResolvedValue({
+      cacheFiles: 0,
+      cacheBytes: 0,
+      keptFiles: 0,
+      keptBytes: 0,
+      meaningFiles: 0,
+      meaningBytes: 0,
+      backgroundFiles: 0,
+      backgroundBytes: 0,
+    });
+    mocks.griffinClaude.setApiKey.mockResolvedValue({
+      ok: false,
+      status: {
+        hasKey: true,
+        keyRejected: false,
+        modelGone: false,
+        persistError: 'Failed to write Claude API key store to disk; existing key preserved',
+      },
+    });
+    mocks.griffinClaude.clearApiKey.mockResolvedValue({
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: 'Failed to delete Claude API key from disk; existing key still stored',
+    });
+
+    await act(async () => {
+      root.render(<ClaudeSettingsSection />);
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('암호화되어 저장됨');
+    });
+
+    // Failed save must still clear raw typed key from input state
+    const keyInput = host.querySelector('input[aria-label="Anthropic API 키"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(keyInput, 'sk-ant-failed-save-secret');
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(keyInput.value).toBe('');
+
+    // Failed delete must preserve Clear button + display localized delete error & Retry action
+    await act(async () => {
+      findButton(host, '지우기').click();
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('디스크에서 Claude API 키를 삭제하지 못했어요. 다시 시도해 주세요.');
+    });
+    expect(findButton(host, '지우기')).toBeTruthy();
+    expect(findButton(host, '다시 시도')).toBeTruthy();
+  });
+
+  it('guards SongMeaningModal against stale track A responses and disabled Claude state (P1-1, P1-2)', async () => {
+    // 1. Disabled Claude sends cacheOnly=true, claudeEnabled=false and shows localized disabled state
+    useGriffinTranslationSettings.getState().setClaudeEnabled(false);
+    mocks.griffinClaude.explainSong.mockResolvedValueOnce({ kind: 'disabled' });
+
+    await act(async () => {
+      root.render(
+        <SongMeaningModal
+          trackId="disabled-track"
+          title="Song Off"
+          artist="Artist"
+          lines={['Line 1']}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Claude 가사 기능이 꺼져 있어요');
+    });
+    expect(mocks.griffinClaude.explainSong).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        claudeEnabled: false,
+        cacheOnly: true,
+        fresh: false,
+      }),
+    );
+
+    // 2. Race: Track A resolves AFTER Track B starts -> Track A must NOT overwrite state or clear loading
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    let resolveA!: (v: SongMeaningResult) => void;
+    let resolveB!: (v: SongMeaningResult) => void;
+    const promiseA = new Promise<SongMeaningResult>((r) => {
+      resolveA = r;
+    });
+    const promiseB = new Promise<SongMeaningResult>((r) => {
+      resolveB = r;
+    });
+    mocks.griffinClaude.explainSong.mockReset();
+    mocks.griffinClaude.explainSong.mockReturnValueOnce(promiseA).mockReturnValueOnce(promiseB);
+
+    await act(async () => {
+      root.render(
+        <SongMeaningModal
+          trackId="track-A"
+          title="Song A"
+          artist="Artist A"
+          lines={['Line A']}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => {
+      root.render(
+        <SongMeaningModal
+          trackId="track-B"
+          title="Song B"
+          artist="Artist B"
+          lines={['Line B']}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    // Resolve stale Track A first -> modal MUST stay in loading state and NOT show Track A summary
+    await act(async () => {
+      resolveA({
+        kind: 'ready',
+        meaning: { summary: 'STALE_A_SUMMARY', meaning: 'Stale A', highlights: [], background: '', backgroundSources: [] },
+        background: null,
+      });
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).not.toContain('STALE_A_SUMMARY');
+    expect(document.body.textContent).toContain('Claude로 가사를 분석하는 중…');
+
+    // Now resolve Track B -> displays Track B summary cleanly
+    await act(async () => {
+      resolveB({
+        kind: 'ready',
+        meaning: { summary: 'FRESH_B_SUMMARY', meaning: 'Fresh B', highlights: [], background: '', backgroundSources: [] },
+        background: null,
+      });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('FRESH_B_SUMMARY');
+    });
+    expect(document.body.textContent).not.toContain('STALE_A_SUMMARY');
   });
 });

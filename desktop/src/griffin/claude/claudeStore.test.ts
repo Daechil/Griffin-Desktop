@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -120,8 +120,34 @@ describe('ClaudeKeyStore', () => {
     expect(store.getStatus().keyRejected).toBe(false);
 
     // Clearing key resets state.
-    store.clearApiKey();
+    expect(store.clearApiKey()).toBe(true);
     expect(store.getStatus().hasKey).toBe(false);
     expect(store.isKeyUsable()).toBe(false);
+  });
+
+  it('retains hasKey and surfaces persistError when deleting API key from disk fails (P2-7)', () => {
+    const filePath = tempFile();
+    const crypto = fakeSafeStorage();
+    const store = new ClaudeKeyStore({ filePath, crypto });
+    const secret = 'sk-ant-delete-fail-test-key';
+    expect(store.setApiKey(secret)).toBe(true);
+
+    // Block atomic temp write by creating a directory at `${filePath}.tmp`
+    mkdirSync(`${filePath}.tmp`);
+    expect(store.clearApiKey()).toBe(false);
+    const status = store.getStatus();
+    expect(status.hasKey).toBe(true);
+    expect(status.persistError).toContain('Failed to delete');
+    expect(store.readApiKey()).toBe(secret);
+
+    // Once the obstacle is cleared, retry succeeds cleanly
+    rmSync(`${filePath}.tmp`, { recursive: true, force: true });
+    expect(store.clearApiKey()).toBe(true);
+    expect(store.getStatus()).toEqual({
+      hasKey: false,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
   });
 });

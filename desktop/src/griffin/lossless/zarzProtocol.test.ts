@@ -80,8 +80,13 @@ describe('zarzProtocol (ZARZ-HMAC-V1)', () => {
     expect(withQuery['X-Zarz-Signature']).toBe(withoutQuery['X-Zarz-Signature']);
   });
 
-  it('extracts grant only from mornye://session-grant callbacks', () => {
+  it('extracts grant only from exact mornye://session-grant callbacks and validates expected state nonce (P2-2)', () => {
     expect(grantFrom('mornye://session-grant?cb_version=v2grant&state=n&grant=gr_4%2F56')).toBe('gr_4/56');
+    expect(grantFrom('mornye://session-grant?cb_version=v2grant&state=nonce_ok&grant=gr_4%2F56', 'nonce_ok')).toBe('gr_4/56');
+    expect(grantFrom('mornye://session-grant?cb_version=v2grant&state=wrong&grant=gr_4%2F56', 'nonce_ok')).toBeNull();
+    expect(grantFrom('mornye://session-grant?grant=gr_no_state', 'nonce_ok')).toBeNull();
+    expect(grantFrom('mornye://session-grant-evil?grant=gr_spoof')).toBeNull();
+    expect(grantFrom('mornye://session-grant/extra?grant=gr_spoof')).toBeNull();
     expect(grantFrom('mornye://session-grant?state=n')).toBeNull();
     expect(grantFrom('https://evil.example/?grant=x')).toBeNull();
     expect(grantFrom('mornye://session-grant?grant=')).toBeNull();

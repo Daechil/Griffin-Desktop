@@ -27,6 +27,31 @@ export interface UseGriffinLyricsInput {
   artist: string;
   album?: string | null;
   lines: LyricLine[];
+  /** Suppresses new AI/network requests while holding previous lyrics during a track transition. */
+  suppressRequests?: boolean;
+}
+
+/** Deterministic full-content fingerprint so edited/switched lyric editions never reuse stale overlays. */
+function hashLyricsContent(trackId: string, lines: readonly LyricLine[], slots: readonly LyricSlotInput[]): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const feed = (s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+  };
+  feed(trackId);
+  feed('\u0000');
+  feed(String(lines.length));
+  for (const slot of slots) {
+    feed('\u0001');
+    feed(String(slot.lineIndex));
+    feed(slot.background ? 'b' : slot.sectionHeader ? 's' : 'l');
+    feed(slot.text);
+  }
+  return `${trackId}:${lines.length}:${slots.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
 }
 
 function failureLabel(failure: ClaudeFailure | null): string {
@@ -91,6 +116,7 @@ export function useGriffinLyrics({
   artist,
   album,
   lines,
+  suppressRequests = false,
 }: UseGriffinLyricsInput): GriffinLyricsState {
   const translate = useT();
   const appLocale = useLocale((s) => s.locale);
@@ -103,6 +129,9 @@ export function useGriffinLyrics({
   const [furiganaOn, setFuriganaOn] = useState(false);
   const [forceClaudeReading, setForceClaudeReading] = useState(false);
   const [freshNonce, setFreshNonce] = useState(0);
+  const [readingFreshNonce, setReadingFreshNonce] = useState(0);
+  const consumedFreshRef = useRef(0);
+  const consumedReadingFreshRef = useRef(0);
 
   const [translating, setTranslating] = useState(false);
   const [readingLoading, setReadingLoading] = useState(false);
@@ -116,9 +145,21 @@ export function useGriffinLyrics({
   const [claudeFailure, setClaudeFailure] = useState<ClaudeFailure | null>(null);
   const [sonnetStandIn, setSonnetStandIn] = useState(false);
 
-  const [translationMap, setTranslationMap] = useState<{ slots: LyricSlotInput[]; texts: string[] } | null>(null);
-  const [readingMap, setReadingMap] = useState<{ slots: LyricSlotInput[]; texts: string[] } | null>(null);
-  const [furiganaMap, setFuriganaMap] = useState<{ slots: LyricSlotInput[]; texts: Array<string | null> } | null>(null);
+  const [translationMap, setTranslationMap] = useState<{
+    lyricsKey: string;
+    slots: LyricSlotInput[];
+    texts: string[];
+  } | null>(null);
+  const [readingMap, setReadingMap] = useState<{
+    lyricsKey: string;
+    slots: LyricSlotInput[];
+    texts: string[];
+  } | null>(null);
+  const [furiganaMap, setFuriganaMap] = useState<{
+    lyricsKey: string;
+    slots: LyricSlotInput[];
+    texts: Array<string | null>;
+  } | null>(null);
 
   const slots = useMemo(() => flattenLyrics(lines), [lines]);
   const lineTexts = useMemo(() => lines.map((l) => l.text), [lines]);
@@ -127,13 +168,13 @@ export function useGriffinLyrics({
     [lineTexts],
   );
 
-  // Track-change reset & optional auto-translate
-  const prevTrackKeyRef = useRef<string>('');
-  const trackKey = `${trackId}\u0000${lines.length}\u0000${lines[0]?.text ?? ''}`;
+  // Track/lyrics-content change reset & bidirectional auto-translate
+  const prevLyricsKeyRef = useRef<string>('');
+  const lyricsKey = useMemo(() => hashLyricsContent(trackId, lines, slots), [trackId, lines, slots]);
 
   useEffect(() => {
-    if (prevTrackKeyRef.current === trackKey) return;
-    prevTrackKeyRef.current = trackKey;
+    if (prevLyricsKeyRef.current === lyricsKey) return;
+    prevLyricsKeyRef.current = lyricsKey;
     setTranslationMap(null);
     setReadingMap(null);
     setFuriganaMap(null);
@@ -146,26 +187,26 @@ export function useGriffinLyrics({
     setSonnetStandIn(false);
     setForceClaudeReading(false);
     setFreshNonce(0);
+    setReadingFreshNonce(0);
+    consumedFreshRef.current = 0;
+    consumedReadingFreshRef.current = 0;
 
-    if (settings.autoTranslate && lines.length > 0 && !looksAlreadyIn(lineTexts, targetLanguage)) {
-      setTranslationOn(true);
-    } else if (!settings.autoTranslate) {
-      setTranslationOn(false);
-    }
+    setTranslationOn(settings.autoTranslate && lines.length > 0 && !looksAlreadyIn(lineTexts, targetLanguage));
     setReadingOn(false);
     setFuriganaOn(false);
-  }, [trackKey, settings.autoTranslate, lines.length, lineTexts, targetLanguage]);
+  }, [lyricsKey, settings.autoTranslate, lines.length, lineTexts, targetLanguage]);
 
   // Translation effect (Claude IPC -> automatic Google Translate fallback)
   useEffect(() => {
-    if (!translationOn || !trackId || slots.length === 0) {
+    if (suppressRequests || !translationOn || !trackId || slots.length === 0) {
       setTranslating(false);
       return;
     }
 
     const controller = new AbortController();
     let cancelled = false;
-    const isFresh = freshNonce > 0;
+    const isFresh = freshNonce > 0 && freshNonce !== consumedFreshRef.current;
+    const activeLyricsKey = lyricsKey;
 
     setTranslating(true);
     setIsSameLanguage(false);
@@ -196,8 +237,10 @@ export function useGriffinLyrics({
               songBackground: settings.songBackground,
               widenWhenMissing: settings.widenWhenMissing,
               fresh: isFresh,
+              claudeEnabled: settings.claudeEnabled,
             });
             if (cancelled) return;
+            if (isFresh) consumedFreshRef.current = freshNonce;
             if (res.ok && res.texts && res.texts.length === slots.length) {
               const src = res.sourceLanguage ?? 'und';
               setSourceLanguage(src);
@@ -206,7 +249,7 @@ export function useGriffinLyrics({
                 setTranslationMap(null);
               } else {
                 const keptOwn = keepOwnLines(slots, res.texts, targetLanguage);
-                setTranslationMap({ slots, texts: keptOwn });
+                setTranslationMap({ lyricsKey: activeLyricsKey, slots, texts: keptOwn });
                 setTranslationEngine('claude');
                 setSonnetStandIn(Boolean(res.sonnetStandIn));
               }
@@ -229,6 +272,7 @@ export function useGriffinLyrics({
         signal: controller.signal,
       });
       if (cancelled) return;
+      if (isFresh) consumedFreshRef.current = freshNonce;
       setClaudeFellBack(fellBack);
       setClaudeFailure(failure);
 
@@ -238,7 +282,7 @@ export function useGriffinLyrics({
         setTranslationMap(null);
       } else if (gRes.kind === 'translated') {
         setSourceLanguage(gRes.sourceLanguage);
-        setTranslationMap({ slots: gRes.slots, texts: gRes.texts });
+        setTranslationMap({ lyricsKey: activeLyricsKey, slots: gRes.slots, texts: gRes.texts });
         setTranslationEngine('google');
       } else {
         setTranslationMap(null);
@@ -252,7 +296,9 @@ export function useGriffinLyrics({
       controller.abort();
     };
   }, [
+    suppressRequests,
     translationOn,
+    lyricsKey,
     trackId,
     title,
     artist,
@@ -273,13 +319,15 @@ export function useGriffinLyrics({
 
   // Pronunciation / Reading effect (free HangulReading, Claude reading, or Romaji)
   useEffect(() => {
-    if (!readingOn || !trackId || slots.length === 0) {
+    if (suppressRequests || !readingOn || !trackId || slots.length === 0) {
       setReadingLoading(false);
       return;
     }
 
     const controller = new AbortController();
     let cancelled = false;
+    const isFreshReading = readingFreshNonce > 0 && readingFreshNonce !== consumedReadingFreshRef.current;
+    const activeLyricsKey = lyricsKey;
     setReadingLoading(true);
 
     void (async () => {
@@ -299,11 +347,13 @@ export function useGriffinLyrics({
               model: settings.claudeModel,
               sonnetStandIn: settings.sonnetStandIn,
               listenerInstructions: settings.listenerInstructions,
-              fresh: forceClaudeReading,
+              fresh: isFreshReading,
+              claudeEnabled: settings.claudeEnabled,
             });
             if (cancelled) return;
+            if (isFreshReading) consumedReadingFreshRef.current = readingFreshNonce;
             if (res.ok && res.texts && res.texts.length === slots.length) {
-              setReadingMap({ slots, texts: res.texts });
+              setReadingMap({ lyricsKey: activeLyricsKey, slots, texts: res.texts });
               setReadingEngine('claude');
               setReadingLoading(false);
               return;
@@ -320,8 +370,9 @@ export function useGriffinLyrics({
         signal: controller.signal,
       });
       if (cancelled) return;
+      if (isFreshReading) consumedReadingFreshRef.current = readingFreshNonce;
       if (gRes.kind === 'romanized') {
-        setReadingMap({ slots: gRes.slots, texts: gRes.texts });
+        setReadingMap({ lyricsKey: activeLyricsKey, slots: gRes.slots, texts: gRes.texts });
         setReadingEngine(gRes.usedHangul ? 'hangul' : 'romaji');
       } else {
         setReadingMap(null);
@@ -335,8 +386,11 @@ export function useGriffinLyrics({
       controller.abort();
     };
   }, [
+    suppressRequests,
     readingOn,
     forceClaudeReading,
+    readingFreshNonce,
+    lyricsKey,
     trackId,
     title,
     artist,
@@ -351,9 +405,9 @@ export function useGriffinLyrics({
     settings.listenerInstructions,
   ]);
 
-  // Furigana effect (Japanese kanji lines only, via Claude IPC)
+  // Furigana effect (Japanese kanji lines only, via Claude IPC; cache-only when Claude is disabled)
   useEffect(() => {
-    if (!furiganaOn || !trackId || slots.length === 0 || !furiganaAvailable) {
+    if (suppressRequests || !furiganaOn || !trackId || slots.length === 0 || !furiganaAvailable) {
       setFuriganaLoading(false);
       return;
     }
@@ -365,6 +419,7 @@ export function useGriffinLyrics({
     }
 
     let cancelled = false;
+    const activeLyricsKey = lyricsKey;
     setFuriganaLoading(true);
 
     void (async () => {
@@ -376,13 +431,15 @@ export function useGriffinLyrics({
           script: furiganaScript,
           model: settings.claudeModel,
           sonnetStandIn: settings.sonnetStandIn,
+          claudeEnabled: settings.claudeEnabled,
+          cacheOnly: !settings.claudeEnabled,
         });
         if (cancelled) return;
         if (res.ok && res.texts && res.texts.length === slots.length) {
           const verified = res.texts.map((text, idx) =>
             checkedFurigana(slots[idx]!.text, text, furiganaScript),
           );
-          setFuriganaMap({ slots, texts: verified });
+          setFuriganaMap({ lyricsKey: activeLyricsKey, slots, texts: verified });
         } else {
           setFuriganaMap(null);
         }
@@ -397,14 +454,17 @@ export function useGriffinLyrics({
       cancelled = true;
     };
   }, [
+    suppressRequests,
     furiganaOn,
     furiganaAvailable,
+    lyricsKey,
     trackId,
     title,
     artist,
     album,
     slots,
     furiganaScript,
+    settings.claudeEnabled,
     settings.claudeModel,
     settings.sonnetStandIn,
   ]);
@@ -412,13 +472,13 @@ export function useGriffinLyrics({
   // Build unified per-line overlay array aligned 1:1 with `lines`
   const overlays = useMemo<GriffinLineOverlay[]>(() => {
     let acc: GriffinLineOverlay[] = Array.from({ length: lines.length }, () => ({}));
-    if (translationOn && translationMap) {
+    if (translationOn && translationMap && translationMap.lyricsKey === lyricsKey) {
       acc = applySlotTexts(lines.length, translationMap.slots, translationMap.texts, 'translation', acc);
     }
-    if (readingOn && readingMap) {
+    if (readingOn && readingMap && readingMap.lyricsKey === lyricsKey) {
       acc = applySlotTexts(lines.length, readingMap.slots, readingMap.texts, 'reading', acc);
     }
-    if (furiganaOn && furiganaMap) {
+    if (furiganaOn && furiganaMap && furiganaMap.lyricsKey === lyricsKey) {
       const strs = furiganaMap.texts.map((v) => v ?? '');
       acc = applySlotTexts(lines.length, furiganaMap.slots, strs, 'furigana', acc).map((ov) => ({
         ...ov,
@@ -427,7 +487,7 @@ export function useGriffinLyrics({
       }));
     }
     return acc;
-  }, [lines.length, translationOn, translationMap, readingOn, readingMap, furiganaOn, furiganaMap]);
+  }, [lines.length, lyricsKey, translationOn, translationMap, readingOn, readingMap, furiganaOn, furiganaMap]);
 
   const statusMessage = useMemo(() => {
     if (translationOn && isSameLanguage) return translate('aiLyrics.alreadyTargetLang');
@@ -453,6 +513,7 @@ export function useGriffinLyrics({
   const requestClaudeReadingOnce = useCallback(() => {
     setForceClaudeReading(true);
     setReadingOn(true);
+    setReadingFreshNonce((n) => n + 1);
   }, []);
 
   const toggleFurigana = useCallback(() => {

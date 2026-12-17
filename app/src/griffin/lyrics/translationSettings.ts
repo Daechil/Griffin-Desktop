@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { desktop } from '@/desktop';
 import { getLocale } from '@/i18n';
 import {
   CLAUDE_HAIKU,
@@ -123,9 +124,19 @@ export const useGriffinTranslationSettings = create<GriffinTranslationSettingsSt
     persistSettings(next);
   };
 
+  const syncClaudeEnabled = (enabled: boolean) => {
+    void desktop?.griffinClaude?.setEnabled?.(enabled).catch(() => {});
+  };
+
+  const initial = loadSettings();
+  syncClaudeEnabled(initial.claudeEnabled);
+
   return {
-    ...loadSettings(),
-    setClaudeEnabled: (claudeEnabled) => update({ claudeEnabled }),
+    ...initial,
+    setClaudeEnabled: (claudeEnabled) => {
+      update({ claudeEnabled });
+      syncClaudeEnabled(claudeEnabled);
+    },
     setClaudeModel: (claudeModel) => update({ claudeModel }),
     setTranslationLanguage: (translationLanguage) => update({ translationLanguage }),
     setTranslationSpeech: (translationSpeech) => update({ translationSpeech }),
@@ -141,6 +152,7 @@ export const useGriffinTranslationSettings = create<GriffinTranslationSettingsSt
     reset: () => {
       set(DEFAULT_GRIFFIN_LYRICS_SETTINGS);
       persistSettings(DEFAULT_GRIFFIN_LYRICS_SETTINGS);
+      syncClaudeEnabled(DEFAULT_GRIFFIN_LYRICS_SETTINGS.claudeEnabled);
     },
   };
 });

@@ -194,6 +194,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
   // GRIFFIN: Main-process Claude AI lyrics security proxy bridge (raw API keys never leave Main).
   griffinClaude: {
     getStatus: () => ipcRenderer.invoke('griffin-claude:get-status'),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('griffin-claude:set-enabled', enabled),
     setApiKey: (apiKey: string) => ipcRenderer.invoke('griffin-claude:set-api-key', apiKey),
     clearApiKey: () => ipcRenderer.invoke('griffin-claude:clear-api-key'),
     clearKeyRejection: () => ipcRenderer.invoke('griffin-claude:clear-key-rejection'),
@@ -208,8 +209,8 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     reading: (req: unknown) => ipcRenderer.invoke('griffin-claude:reading', req),
     furigana: (req: unknown) => ipcRenderer.invoke('griffin-claude:furigana', req),
     ensureBackground: (req: unknown) => ipcRenderer.invoke('griffin-claude:ensure-background', req),
-    getStoredBackground: (title: string, artist: string) =>
-      ipcRenderer.invoke('griffin-claude:get-stored-background', title, artist),
+    getStoredBackground: (title: string, artist: string, targetLanguage?: string, model?: string) =>
+      ipcRenderer.invoke('griffin-claude:get-stored-background', title, artist, targetLanguage, model),
     explainSong: (req: unknown) => ipcRenderer.invoke('griffin-claude:explain-song', req),
     nativeName: (req: unknown) => ipcRenderer.invoke('griffin-claude:native-name', req),
   },

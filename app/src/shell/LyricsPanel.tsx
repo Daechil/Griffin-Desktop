@@ -473,6 +473,7 @@ export function LyricsView({
   full,
   trackId,
   paused = false,
+  transitioning = false,
   noBlur = false,
   hasCanvas = false,
   darkSurface = false,
@@ -485,6 +486,8 @@ export function LyricsView({
   full: boolean;
   trackId?: string;
   paused?: boolean;
+  // GRIFFIN: true while holding previous track's lyrics during a track switch.
+  transitioning?: boolean;
   noBlur?: boolean;
   hasCanvas?: boolean;
   darkSurface?: boolean;
@@ -497,13 +500,16 @@ export function LyricsView({
   const subLineSize = useGriffinTranslationSettings((s) => s.subLineSize);
   const [meaningOpen, setMeaningOpen] = useState(false);
 
+  // GRIFFIN: suppress new AI requests while switching tracks and memoize lines for SongMeaningModal.
   const griffin = useGriffinLyrics({
     trackId: videoId,
     title,
     artist,
     album,
     lines,
+    suppressRequests: transitioning,
   });
+  const modalLines = useMemo(() => lines.map((l) => l.text), [lines]);
 
   const useGriffinView = griffin.translationOn || griffin.readingOn || griffin.furiganaOn;
 
@@ -629,24 +635,29 @@ export function LyricsView({
             ふ
           </button>
         )}
+        {/* GRIFFIN: suppress opening SongMeaningModal during track transitions. */}
         <button
           type="button"
-          className="grid size-9 place-items-center rounded-pill text-secondary transition-[background-color,color,scale] hover:bg-quinary hover:text-primary active:scale-95"
+          className="grid size-9 place-items-center rounded-pill text-secondary transition-[background-color,color,scale] hover:bg-quinary hover:text-primary active:scale-95 disabled:opacity-40"
           title={t('lyrics.songMeaning')}
           aria-label={t('lyrics.songMeaning')}
-          onClick={() => setMeaningOpen(true)}
+          disabled={transitioning}
+          onClick={() => {
+            if (!transitioning) setMeaningOpen(true);
+          }}
         >
           <Sparkles size={16} />
         </button>
       </div>
 
+      {/* GRIFFIN: pass memoized modalLines so parent re-renders never re-trigger explainSong. */}
       {meaningOpen && (
         <SongMeaningModal
           trackId={videoId}
           title={title}
           artist={artist}
           album={album}
-          lines={lines.map((l) => l.text)}
+          lines={modalLines}
           onClose={() => setMeaningOpen(false)}
         />
       )}
@@ -822,8 +833,12 @@ const panel = 'group/panel relative isolate flex min-h-0 flex-1 flex-col overflo
 const fullSizes =
   '[--bitchord-lyric-size:26px] min-[980px]:[--bitchord-lyric-size:30px] min-[1320px]:[--bitchord-lyric-size:36px] min-[1680px]:[--bitchord-lyric-size:42px]';
 
+// GRIFFIN: pin display metadata alongside committed lyrics so track transitions never mix previous lyrics with next track metadata.
 type CommittedLyrics = {
   videoId: string;
+  title: string;
+  artist: string;
+  album: string | null;
   result: LyricsResult | null | undefined;
   picked: LyricsSourceId | undefined;
 };
@@ -867,8 +882,11 @@ export function LyricsPanel({
     const t = setTimeout(() => setMountReady(true), deferMs);
     return () => clearTimeout(t);
   }, [mountReady, deferMs]);
+  // GRIFFIN: capture title/artist/album with committed lyrics.
   const [committed, setCommitted] = useState<CommittedLyrics | null>(() =>
-    hasTrack && videoId && status !== 'loading' ? { videoId, result: lyrics.data, picked } : null,
+    hasTrack && videoId && status !== 'loading'
+      ? { videoId, title: nowTitle, artist: nowArtist, album: nowAlbum, result: lyrics.data, picked }
+      : null,
   );
   useEffect(() => {
     if (!hasTrack || !videoId) {
@@ -879,11 +897,17 @@ export function LyricsPanel({
     // switch happens together when playback starts.
     if (status === 'loading') return;
     setCommitted((prev) =>
-      prev && prev.videoId === videoId && prev.result === lyrics.data && prev.picked === picked
+      prev &&
+      prev.videoId === videoId &&
+      prev.title === nowTitle &&
+      prev.artist === nowArtist &&
+      prev.album === nowAlbum &&
+      prev.result === lyrics.data &&
+      prev.picked === picked
         ? prev
-        : { videoId, result: lyrics.data, picked },
+        : { videoId, title: nowTitle, artist: nowArtist, album: nowAlbum, result: lyrics.data, picked },
     );
-  }, [hasTrack, videoId, status, lyrics.data, picked]);
+  }, [hasTrack, videoId, nowTitle, nowArtist, nowAlbum, status, lyrics.data, picked]);
 
   const holdingPrevious =
     status === 'loading' &&
@@ -891,6 +915,10 @@ export function LyricsPanel({
     committed.videoId !== videoId &&
     Boolean(committed.result);
   const displayVideoId = holdingPrevious ? committed.videoId : videoId;
+  // GRIFFIN: keep pinned metadata paired with displayVideoId and displayResult while holding previous track.
+  const displayTitle = holdingPrevious ? committed.title : nowTitle;
+  const displayArtist = holdingPrevious ? committed.artist : nowArtist;
+  const displayAlbum = holdingPrevious ? committed.album : nowAlbum;
   const displayResult = holdingPrevious ? committed.result : lyrics.data;
   const displayPicked = holdingPrevious ? committed.picked : picked;
   const waitingForTrackOrLyrics =
@@ -954,12 +982,14 @@ export function LyricsPanel({
           <LyricsView
             ttml={displayResult.ttml}
             lines={displayResult.lines}
-            title={nowTitle}
-            artist={nowArtist}
-            album={nowAlbum}
+            // GRIFFIN: pass pinned metadata & transition flag instead of live next-track metadata.
+            title={displayTitle}
+            artist={displayArtist}
+            album={displayAlbum}
             full={full}
             trackId={displayVideoId}
             paused={paused || holdingPrevious}
+            transitioning={holdingPrevious}
             noBlur={noBlur}
             hasCanvas={Boolean(canvas)}
             darkSurface={darkSurface}

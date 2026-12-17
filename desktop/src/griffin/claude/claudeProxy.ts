@@ -67,6 +67,7 @@ export interface ClaudeTranslateRequest {
   widenWhenMissing?: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeTranslateResponse {
@@ -89,6 +90,7 @@ export interface ClaudeReadingRequest {
   listenerInstructions?: string;
   fresh?: boolean;
   cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeReadingResponse {
@@ -108,6 +110,7 @@ export interface ClaudeFuriganaRequest {
   sonnetStandIn: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeFuriganaResponse {
@@ -127,6 +130,8 @@ export interface ClaudeBackgroundRequest {
   model?: ClaudeModelId;
   widenWhenMissing?: boolean;
   fresh?: boolean;
+  cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeExplainSongRequest {
@@ -141,11 +146,14 @@ export interface ClaudeExplainSongRequest {
   widenWhenMissing?: boolean;
   listenerInstructions?: string;
   fresh?: boolean;
+  cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export type SongMeaningResult =
   | { kind: 'ready'; meaning: StoredSongMeaning; background?: StoredSongBackground | null }
   | { kind: 'no_key' }
+  | { kind: 'disabled' }
   | { kind: 'unavailable'; failure?: ClaudeFailure | null };
 
 export interface ClaudeNativeNameRequest {
@@ -184,6 +192,7 @@ export interface ClaudeProxyOptions {
   now?: () => number;
   timeoutMs?: number;
   cooldownMs?: number;
+  initialEnabled?: boolean;
 }
 
 export const CLAUDE_ENDPOINT = 'https://api.anthropic.com/v1/messages';
@@ -191,6 +200,19 @@ export const CLAUDE_API_VERSION = '2026-10-21';
 export const CLAUDE_TIMEOUT_MS = 90_000;
 export const CLAUDE_COOLDOWN_MS = 60_000;
 export const WIKI_DOMAINS = ['namu.wiki', 'wikipedia.org', 'vocadb.net'] as const;
+
+export const ALLOWED_CLAUDE_MODELS = new Set<ClaudeModelId>([CLAUDE_HAIKU, CLAUDE_SONNET]);
+export const MAX_TRACK_ID_CHARS = 256;
+export const MAX_META_TEXT_CHARS = 300;
+export const MAX_TARGET_LANG_CHARS = 32;
+export const MAX_INSTRUCTIONS_CHARS = 1_000;
+export const MAX_LYRIC_LINES = 500;
+export const MAX_LYRIC_LINE_CHARS = 1_000;
+export const MAX_TOTAL_LYRIC_CHARS = 40_000;
+export const MAX_API_KEY_CHARS = 512;
+
+const TARGET_LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/;
+const SAFE_CODE_TOKEN_RE = /^[a-z0-9_.-]{1,64}$/i;
 
 const MAX_MEANING_LYRIC_CHARS = 6_000;
 const RETRY_SOON_FAILURES = new Set<ClaudeFailure>([
@@ -204,6 +226,302 @@ const RETRY_SOON_FAILURES = new Set<ClaudeFailure>([
   'TIMEOUT',
   'NETWORK',
 ]);
+
+// ---- Strict IPC / Proxy input validators -----------------------------------
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+export function isAllowedClaudeModel(value: unknown): value is ClaudeModelId {
+  return typeof value === 'string' && ALLOWED_CLAUDE_MODELS.has(value as ClaudeModelId);
+}
+
+function isOptionalBoolean(v: unknown): v is boolean | undefined {
+  return v === undefined || typeof v === 'boolean';
+}
+
+function isBoundedString(v: unknown, maxLen: number, requireNonEmpty = false): v is string {
+  if (typeof v !== 'string' || v.length > maxLen) return false;
+  if (requireNonEmpty && !v.trim()) return false;
+  return true;
+}
+
+function isValidTargetLanguage(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  const trimmed = v.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_TARGET_LANG_CHARS && TARGET_LANG_RE.test(trimmed);
+}
+
+function validateSongMeta(raw: unknown): SongMetaInput | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) return null;
+  if (
+    !isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS) ||
+    !isBoundedString(raw.title, MAX_META_TEXT_CHARS) ||
+    !isBoundedString(raw.artist, MAX_META_TEXT_CHARS)
+  ) {
+    return null;
+  }
+  if (raw.album !== undefined && raw.album !== null && !isBoundedString(raw.album, MAX_META_TEXT_CHARS)) {
+    return null;
+  }
+  return {
+    trackId: raw.trackId,
+    title: raw.title,
+    artist: raw.artist,
+    album: raw.album ?? null,
+  };
+}
+
+function validateSlots(raw: unknown): LyricSlotInput[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_LYRIC_LINES) return null;
+  let totalChars = 0;
+  const out: LyricSlotInput[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) return null;
+    if (
+      typeof item.lineIndex !== 'number' ||
+      !Number.isInteger(item.lineIndex) ||
+      item.lineIndex < 0 ||
+      item.lineIndex > MAX_LYRIC_LINES * 4 ||
+      typeof item.background !== 'boolean' ||
+      typeof item.sectionHeader !== 'boolean' ||
+      !isBoundedString(item.text, MAX_LYRIC_LINE_CHARS)
+    ) {
+      return null;
+    }
+    totalChars += item.text.length;
+    if (totalChars > MAX_TOTAL_LYRIC_CHARS) return null;
+    out.push({
+      lineIndex: item.lineIndex,
+      background: item.background,
+      text: item.text,
+      sectionHeader: item.sectionHeader,
+    });
+  }
+  return out;
+}
+
+function validateLinesArray(raw: unknown, allowEmpty: boolean): string[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_LYRIC_LINES) return null;
+  if (!allowEmpty && raw.length === 0) return null;
+  let totalChars = 0;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (!isBoundedString(item, MAX_LYRIC_LINE_CHARS)) return null;
+    totalChars += item.length;
+    if (totalChars > MAX_TOTAL_LYRIC_CHARS) return null;
+    out.push(item);
+  }
+  return out;
+}
+
+export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest | null {
+  if (!isPlainObject(raw)) return null;
+  if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
+  const song = validateSongMeta(raw.song);
+  if (song === null) return null;
+  const slots = validateSlots(raw.slots);
+  if (!slots) return null;
+  if (!isValidTargetLanguage(raw.targetLanguage)) return null;
+  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (raw.speech !== 'auto' && raw.speech !== 'casual' && raw.speech !== 'polite') return null;
+  if (raw.mode !== 'natural' && raw.mode !== 'literal') return null;
+  if (typeof raw.sonnetStandIn !== 'boolean') return null;
+  if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
+    return null;
+  }
+  if (
+    !isOptionalBoolean(raw.songBackground) ||
+    !isOptionalBoolean(raw.widenWhenMissing) ||
+    !isOptionalBoolean(raw.fresh) ||
+    !isOptionalBoolean(raw.cacheOnly) ||
+    !isOptionalBoolean(raw.claudeEnabled)
+  ) {
+    return null;
+  }
+  return {
+    trackId: raw.trackId,
+    song,
+    slots,
+    targetLanguage: raw.targetLanguage.trim(),
+    model: raw.model,
+    speech: raw.speech,
+    mode: raw.mode,
+    sonnetStandIn: raw.sonnetStandIn,
+    listenerInstructions: raw.listenerInstructions,
+    songBackground: raw.songBackground,
+    widenWhenMissing: raw.widenWhenMissing,
+    fresh: raw.fresh,
+    cacheOnly: raw.cacheOnly,
+    claudeEnabled: raw.claudeEnabled,
+  };
+}
+
+export function validateReadingRequest(raw: unknown): ClaudeReadingRequest | null {
+  if (!isPlainObject(raw)) return null;
+  if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
+  const song = validateSongMeta(raw.song);
+  if (song === null) return null;
+  const slots = validateSlots(raw.slots);
+  if (!slots) return null;
+  if (!isValidTargetLanguage(raw.targetLanguage)) return null;
+  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (typeof raw.sonnetStandIn !== 'boolean') return null;
+  if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
+    return null;
+  }
+  if (
+    !isOptionalBoolean(raw.fresh) ||
+    !isOptionalBoolean(raw.cacheOnly) ||
+    !isOptionalBoolean(raw.claudeEnabled)
+  ) {
+    return null;
+  }
+  return {
+    trackId: raw.trackId,
+    song,
+    slots,
+    targetLanguage: raw.targetLanguage.trim(),
+    model: raw.model,
+    sonnetStandIn: raw.sonnetStandIn,
+    listenerInstructions: raw.listenerInstructions,
+    fresh: raw.fresh,
+    cacheOnly: raw.cacheOnly,
+    claudeEnabled: raw.claudeEnabled,
+  };
+}
+
+export function validateFuriganaRequest(raw: unknown): ClaudeFuriganaRequest | null {
+  if (!isPlainObject(raw)) return null;
+  if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
+  const song = validateSongMeta(raw.song);
+  if (song === null) return null;
+  const slots = validateSlots(raw.slots);
+  if (!slots) return null;
+  if (raw.script !== 'hiragana' && raw.script !== 'hangul') return null;
+  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (typeof raw.sonnetStandIn !== 'boolean') return null;
+  if (
+    !isOptionalBoolean(raw.fresh) ||
+    !isOptionalBoolean(raw.cacheOnly) ||
+    !isOptionalBoolean(raw.claudeEnabled)
+  ) {
+    return null;
+  }
+  return {
+    trackId: raw.trackId,
+    song,
+    slots,
+    script: raw.script,
+    model: raw.model,
+    sonnetStandIn: raw.sonnetStandIn,
+    fresh: raw.fresh,
+    cacheOnly: raw.cacheOnly,
+    claudeEnabled: raw.claudeEnabled,
+  };
+}
+
+export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    !isBoundedString(raw.title, MAX_META_TEXT_CHARS, true) ||
+    !isBoundedString(raw.artist, MAX_META_TEXT_CHARS)
+  ) {
+    return null;
+  }
+  if (raw.album !== undefined && raw.album !== null && !isBoundedString(raw.album, MAX_META_TEXT_CHARS)) {
+    return null;
+  }
+  if (!isValidTargetLanguage(raw.targetLanguage)) return null;
+  const lyrics = validateLinesArray(raw.lyrics, true);
+  if (!lyrics) return null;
+  if (raw.model !== undefined && !isAllowedClaudeModel(raw.model)) return null;
+  if (
+    !isOptionalBoolean(raw.widenWhenMissing) ||
+    !isOptionalBoolean(raw.fresh) ||
+    !isOptionalBoolean(raw.cacheOnly) ||
+    !isOptionalBoolean(raw.claudeEnabled)
+  ) {
+    return null;
+  }
+  return {
+    title: raw.title,
+    artist: raw.artist,
+    album: raw.album ?? null,
+    targetLanguage: raw.targetLanguage.trim(),
+    lyrics,
+    model: raw.model,
+    widenWhenMissing: raw.widenWhenMissing,
+    fresh: raw.fresh,
+    cacheOnly: raw.cacheOnly,
+    claudeEnabled: raw.claudeEnabled,
+  };
+}
+
+export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongRequest | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    !isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true) ||
+    !isBoundedString(raw.title, MAX_META_TEXT_CHARS, true) ||
+    !isBoundedString(raw.artist, MAX_META_TEXT_CHARS)
+  ) {
+    return null;
+  }
+  if (raw.album !== undefined && raw.album !== null && !isBoundedString(raw.album, MAX_META_TEXT_CHARS)) {
+    return null;
+  }
+  const lines = validateLinesArray(raw.lines, false);
+  if (!lines) return null;
+  if (!isValidTargetLanguage(raw.targetLanguage)) return null;
+  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
+    return null;
+  }
+  if (
+    !isOptionalBoolean(raw.songBackground) ||
+    !isOptionalBoolean(raw.widenWhenMissing) ||
+    !isOptionalBoolean(raw.fresh) ||
+    !isOptionalBoolean(raw.cacheOnly) ||
+    !isOptionalBoolean(raw.claudeEnabled)
+  ) {
+    return null;
+  }
+  return {
+    trackId: raw.trackId,
+    title: raw.title,
+    artist: raw.artist,
+    album: raw.album ?? null,
+    lines,
+    targetLanguage: raw.targetLanguage.trim(),
+    model: raw.model,
+    songBackground: raw.songBackground,
+    widenWhenMissing: raw.widenWhenMissing,
+    listenerInstructions: raw.listenerInstructions,
+    fresh: raw.fresh,
+    cacheOnly: raw.cacheOnly,
+    claudeEnabled: raw.claudeEnabled,
+  };
+}
+
+export function validateNativeNameRequest(raw: unknown): ClaudeNativeNameRequest | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    !isBoundedString(raw.title, MAX_META_TEXT_CHARS, true) ||
+    !isBoundedString(raw.artist, MAX_META_TEXT_CHARS)
+  ) {
+    return null;
+  }
+  if (raw.model !== undefined && !isAllowedClaudeModel(raw.model)) return null;
+  if (!isOptionalBoolean(raw.claudeEnabled)) return null;
+  return {
+    title: raw.title,
+    artist: raw.artist,
+    model: raw.model,
+    claudeEnabled: raw.claudeEnabled,
+  };
+}
 
 // ---- Pure helpers exported for direct unit testing -------------------------
 
@@ -486,7 +804,7 @@ export function parseTranslation(
   const source = strOf(answer.source_language) ?? '';
   const declined = strOf(answer.declined_reason);
   if (declined && declined.length > 0) {
-    return { value: null, failure: 'REFUSAL', detail: `declined: ${declined.slice(0, 160)}` };
+    return { value: null, failure: 'REFUSAL', detail: 'declined_by_model' };
   }
 
   const field = answer.translations;
@@ -756,9 +1074,25 @@ function nameForBackgroundMain(
   return { title: name, artist: after, album: albumName, sungBy: artist };
 }
 
-function backgroundKeyMain(title: string, artist: string): string {
+function normalizeTargetTag(target: string): string {
+  return target.trim().replace(/_/g, '-').toLowerCase() || 'en';
+}
+
+function instructionsFingerprint(extra?: string): string {
+  const trimmed = extra?.trim() ?? '';
+  return trimmed ? sha256Hex(trimmed).slice(0, 16) : '';
+}
+
+function backgroundKeyMain(
+  title: string,
+  artist: string,
+  targetLanguage = 'en',
+  model: ClaudeModelId = CLAUDE_HAIKU,
+): string {
   const clean = (v: string) => v.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-  return sha256Hex(`${clean(forLyricsSearchMain(title))}\u0000${clean(artistForLyricsSearchMain(artist))}`).slice(0, 32);
+  return sha256Hex(
+    `${clean(forLyricsSearchMain(title))}\u0000${clean(artistForLyricsSearchMain(artist))}\u0000${normalizeTargetTag(targetLanguage)}\u0000${model}`,
+  ).slice(0, 32);
 }
 
 function squashText(text: string): string {
@@ -879,14 +1213,12 @@ function extractResponseMeta(bodyText: string): ResponseMeta {
       : null) as Record<string, unknown> | null;
 
     const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-    const refusalParts = [
-      typeof stopDetails?.category === 'string' ? stopDetails.category : null,
-      typeof stopDetails?.explanation === 'string' ? stopDetails.explanation : null,
-    ].filter((s): s is string => Boolean(s));
+    const rawCategory = typeof stopDetails?.category === 'string' ? stopDetails.category.trim() : '';
+    const refusalCategory = SAFE_CODE_TOKEN_RE.test(rawCategory) ? rawCategory : null;
 
     return {
       stopReason: typeof root.stop_reason === 'string' ? root.stop_reason : null,
-      refusalCategory: refusalParts.length > 0 ? refusalParts.join(': ') : null,
+      refusalCategory,
       inputTokens: num(usage?.input_tokens),
       outputTokens: num(usage?.output_tokens),
       searches: num(serverTool?.web_search_requests),
@@ -931,19 +1263,16 @@ function extractClaudeText(bodyText: string): string | null {
   }
 }
 
-function extractApiErrorMessage(bodyText: string): string {
+function extractSafeApiErrorCode(bodyText: string, httpCode: number): string {
   try {
     const root = JSON.parse(bodyText) as Record<string, unknown>;
     const err = (root.error && typeof root.error === 'object' ? root.error : null) as Record<string, unknown> | null;
-    const parts = [
-      typeof err?.type === 'string' ? err.type : null,
-      typeof err?.message === 'string' ? err.message : null,
-    ].filter((s): s is string => Boolean(s));
-    if (parts.length > 0) return parts.join(': ');
+    const errType = typeof err?.type === 'string' ? err.type.trim() : '';
+    if (SAFE_CODE_TOKEN_RE.test(errType)) return errType;
   } catch {
-    // Fall back to raw prefix.
+    // Ignore non-JSON error payloads; never persist raw upstream error bodies.
   }
-  return bodyText.slice(0, 200);
+  return `http_${httpCode}`;
 }
 
 // ---- Prompts ---------------------------------------------------------------
@@ -1125,7 +1454,9 @@ export class ClaudeProxy {
   private readonly timeoutMs: number;
   private readonly cooldownMs: number;
   private cooldownUntil = 0;
-  private readonly bgInFlight = new Map<string, Promise<StoredSongBackground | null>>();
+  private claudeEnabled: boolean;
+  private outboundTail: Promise<void> = Promise.resolve();
+  private readonly inFlight = new Map<string, Promise<unknown>>();
 
   constructor(options: ClaudeProxyOptions) {
     this.store = options.store;
@@ -1136,6 +1467,40 @@ export class ClaudeProxy {
     this.now = options.now ?? (() => Date.now());
     this.timeoutMs = options.timeoutMs ?? CLAUDE_TIMEOUT_MS;
     this.cooldownMs = options.cooldownMs ?? CLAUDE_COOLDOWN_MS;
+    this.claudeEnabled = options.initialEnabled ?? true;
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.claudeEnabled = Boolean(enabled);
+  }
+
+  isEnabled(): boolean {
+    return this.claudeEnabled;
+  }
+
+  private isRequestEnabled(reqFlag?: boolean): boolean {
+    return this.claudeEnabled && reqFlag !== false;
+  }
+
+  private enqueueOutbound<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.outboundTail.then(fn, fn);
+    this.outboundTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private dedupe<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const existing = this.inFlight.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+    const run = fn().finally(() => {
+      if (this.inFlight.get(key) === run) {
+        this.inFlight.delete(key);
+      }
+    });
+    this.inFlight.set(key, run);
+    return run;
   }
 
   get cooldownUntilMs(): number {
@@ -1212,168 +1577,188 @@ export class ClaudeProxy {
     linesAsked?: number | null;
     tools?: unknown[];
     cache?: boolean;
+    claudeEnabled?: boolean;
     parse: (text: string, meta: ResponseMeta) => ParsedOutcome<T>;
   }): Promise<{ value: T | null; failure: ClaudeFailure | null; meta: ResponseMeta | null }> {
-    const key = this.store.readApiKey();
-    const startedAt = this.now();
-    let answeredMeta: ResponseMeta | null = null;
+    return this.enqueueOutbound(async () => {
+      if (!this.isRequestEnabled(opts.claudeEnabled)) {
+        return { value: null, failure: null, meta: null };
+      }
+      if (!isAllowedClaudeModel(opts.model)) {
+        return { value: null, failure: 'BAD_REQUEST', meta: null };
+      }
 
-    const finish = (
-      failure: ClaudeFailure | null,
-      value: T | null = null,
-      extra: {
-        httpCode?: number | null;
-        stopReason?: string | null;
-        linesGot?: number | null;
-        detail?: string | null;
-        sent?: boolean;
-      } = {},
-    ) => {
-      const sent = extra.sent ?? true;
-      this.diagnostics.record({
-        at: this.now(),
-        purpose: opts.purpose,
-        model: opts.model,
-        failure,
-        httpCode: extra.httpCode ?? null,
-        stopReason: extra.stopReason ?? answeredMeta?.stopReason ?? null,
-        elapsedMs: sent ? Math.max(0, this.now() - startedAt) : 0,
-        linesAsked: opts.linesAsked ?? null,
-        linesGot: extra.linesGot ?? null,
-        inputTokens: answeredMeta?.inputTokens ?? null,
-        outputTokens: answeredMeta?.outputTokens ?? null,
-        searches: answeredMeta?.searches ?? null,
-        cacheRead: answeredMeta?.cacheRead ?? null,
-        cacheWrite: answeredMeta?.cacheWrite ?? null,
-        detail: extra.detail ?? null,
-      });
-      return { value, failure, meta: answeredMeta };
-    };
+      const key = this.store.readApiKey();
+      const startedAt = this.now();
+      let answeredMeta: ResponseMeta | null = null;
 
-    if (!key) {
-      return { value: null, failure: 'KEY_REJECTED', meta: null };
-    }
-    if (this.store.isKeyRejected()) {
-      return finish('KEY_REJECTED', null, { detail: 'not sent: this key was refused earlier', sent: false });
-    }
-    if (this.usage.isOverBudget()) {
-      return finish('BUDGET', null, { detail: "not sent: this month's limit is reached", sent: false });
-    }
-    const nowMs = this.now();
-    if (nowMs < this.cooldownUntil) {
-      const secs = Math.ceil((this.cooldownUntil - nowMs) / 1000);
-      return finish('COOLDOWN', null, {
-        detail: `not sent: resting ${secs}s after a rate limit or overload`,
-        sent: false,
-      });
-    }
+      const finish = (
+        failure: ClaudeFailure | null,
+        value: T | null = null,
+        extra: {
+          httpCode?: number | null;
+          stopReason?: string | null;
+          linesGot?: number | null;
+          detail?: string | null;
+          sent?: boolean;
+        } = {},
+      ) => {
+        const sent = extra.sent ?? true;
+        this.diagnostics.record({
+          at: this.now(),
+          purpose: opts.purpose,
+          model: opts.model,
+          failure,
+          httpCode: extra.httpCode ?? null,
+          stopReason: extra.stopReason ?? answeredMeta?.stopReason ?? null,
+          elapsedMs: sent ? Math.max(0, this.now() - startedAt) : 0,
+          linesAsked: opts.linesAsked ?? null,
+          linesGot: extra.linesGot ?? null,
+          inputTokens: answeredMeta?.inputTokens ?? null,
+          outputTokens: answeredMeta?.outputTokens ?? null,
+          searches: answeredMeta?.searches ?? null,
+          cacheRead: answeredMeta?.cacheRead ?? null,
+          cacheWrite: answeredMeta?.cacheWrite ?? null,
+          detail: extra.detail ?? null,
+        });
+        return { value, failure, meta: answeredMeta };
+      };
 
-    const body = JSON.stringify(
-      this.buildBody({
-        model: opts.model,
-        system: opts.system,
-        input: opts.input,
-        schema: opts.schema,
-        effort: opts.effort,
-        maxTokens: opts.maxTokens ?? 16_000,
-        tools: opts.tools,
-        cache: opts.cache,
-      }),
-    );
-
-    let response: Response;
-    let bodyText: string;
-    try {
-      response = await this.fetchImpl(CLAUDE_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'x-api-key': key,
-          'anthropic-version': CLAUDE_API_VERSION,
-          Accept: 'application/json',
-          'Content-Type': 'application/json; charset=utf-8',
-        },
-        body,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      bodyText = await response.text();
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      const isTimeout = name === 'TimeoutError' || name === 'AbortError';
-      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-      return finish(isTimeout ? 'TIMEOUT' : 'NETWORK', null, { detail: msg });
-    }
-
-    const code = response.status;
-    if (code >= 200 && code < 300) {
-      const meta = extractResponseMeta(bodyText);
-      answeredMeta = meta;
-      this.recordUsageFromMeta(opts.model, meta);
-
-      if (meta.stopReason === 'refusal') {
-        return finish('REFUSAL', null, {
-          httpCode: code,
-          stopReason: meta.stopReason,
-          detail: meta.refusalCategory,
+      if (!key) {
+        return { value: null, failure: 'KEY_REJECTED', meta: null };
+      }
+      if (this.store.isKeyRejected()) {
+        return finish('KEY_REJECTED', null, { detail: 'not sent: key_rejected', sent: false });
+      }
+      const nowMs = this.now();
+      if (nowMs < this.cooldownUntil) {
+        const secs = Math.ceil((this.cooldownUntil - nowMs) / 1000);
+        return finish('COOLDOWN', null, {
+          detail: `not sent: cooldown_${secs}s`,
+          sent: false,
         });
       }
-      if (meta.stopReason === 'max_tokens') {
-        return finish('CUT_OFF', null, { httpCode: code, stopReason: meta.stopReason });
+      const releaseReservation = this.usage.tryReserveBudget(0.0001);
+      if (!releaseReservation) {
+        return finish('BUDGET', null, { detail: 'not sent: monthly_budget_reached', sent: false });
       }
-      const answerText = extractClaudeText(bodyText);
-      if (!answerText) {
-        return finish('BAD_ANSWER', null, {
-          httpCode: code,
-          stopReason: meta.stopReason,
-          detail: 'no text block in the answer',
-        });
-      }
-      let parsed: ParsedOutcome<T>;
+
+      const body = JSON.stringify(
+        this.buildBody({
+          model: opts.model,
+          system: opts.system,
+          input: opts.input,
+          schema: opts.schema,
+          effort: opts.effort,
+          maxTokens: opts.maxTokens ?? 16_000,
+          tools: opts.tools,
+          cache: opts.cache,
+        }),
+      );
+
+      let response: Response;
+      let bodyText: string;
       try {
-        parsed = opts.parse(answerText, meta);
+        response = await this.fetchImpl(CLAUDE_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'x-api-key': key,
+            'anthropic-version': CLAUDE_API_VERSION,
+            Accept: 'application/json',
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+          body,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        bodyText = await response.text();
       } catch (err) {
-        parsed = { value: null, failure: 'BAD_ANSWER', detail: String(err) };
+        releaseReservation();
+        const name = err instanceof Error ? err.name : '';
+        const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+        const safeCode = isTimeout ? 'timeout' : err instanceof TypeError ? 'network_type_error' : 'network_error';
+        return finish(isTimeout ? 'TIMEOUT' : 'NETWORK', null, { detail: safeCode });
       }
-      const failure = parsed.failure ?? (parsed.value === null ? 'BAD_ANSWER' : null);
-      return finish(failure, failure === null ? parsed.value : null, {
-        httpCode: code,
-        stopReason: meta.stopReason,
-        linesGot: parsed.linesGot ?? null,
-        detail: parsed.detail ?? null,
-      });
-    }
 
-    let failure: ClaudeFailure;
-    if (code === 401 || code === 403) {
-      this.store.rejectKey(key);
-      failure = 'KEY_REJECTED';
-    } else if (code === 400 && bodyText.toLowerCase().includes('credit balance')) {
-      this.store.rejectKey(key);
-      failure = 'NO_CREDIT';
-    } else if (code === 429) {
-      this.cooldownUntil = this.now() + this.cooldownMs;
-      failure = 'RATE_LIMIT';
-    } else if (code === 529) {
-      this.cooldownUntil = this.now() + this.cooldownMs;
-      failure = 'OVERLOADED';
-    } else if (code >= 500) {
-      failure = 'SERVER_ERROR';
-    } else if (isModelGoneResponse(code, bodyText)) {
-      this.store.setModelGone(true);
-      failure = 'MODEL_GONE';
-    } else if (code >= 400 && code < 500) {
-      failure = 'BAD_REQUEST';
-    } else {
-      failure = 'ERROR';
-    }
+      try {
+        const code = response.status;
+        if (code >= 200 && code < 300) {
+          const meta = extractResponseMeta(bodyText);
+          answeredMeta = meta;
+          this.recordUsageFromMeta(opts.model, meta);
 
-    return finish(failure, null, { httpCode: code, detail: extractApiErrorMessage(bodyText) });
+          if (meta.stopReason === 'refusal') {
+            return finish('REFUSAL', null, {
+              httpCode: code,
+              stopReason: meta.stopReason,
+              detail: meta.refusalCategory,
+            });
+          }
+          if (meta.stopReason === 'max_tokens') {
+            return finish('CUT_OFF', null, { httpCode: code, stopReason: meta.stopReason });
+          }
+          const answerText = extractClaudeText(bodyText);
+          if (!answerText) {
+            return finish('BAD_ANSWER', null, {
+              httpCode: code,
+              stopReason: meta.stopReason,
+              detail: 'no_text_block',
+            });
+          }
+          let parsed: ParsedOutcome<T>;
+          try {
+            parsed = opts.parse(answerText, meta);
+          } catch {
+            parsed = { value: null, failure: 'BAD_ANSWER', detail: 'parse_exception' };
+          }
+          const failure = parsed.failure ?? (parsed.value === null ? 'BAD_ANSWER' : null);
+          return finish(failure, failure === null ? parsed.value : null, {
+            httpCode: code,
+            stopReason: meta.stopReason,
+            linesGot: parsed.linesGot ?? null,
+            detail: parsed.detail ?? null,
+          });
+        }
+
+        let failure: ClaudeFailure;
+        if (code === 401 || code === 403) {
+          this.store.rejectKey(key);
+          failure = 'KEY_REJECTED';
+        } else if (code === 400 && bodyText.toLowerCase().includes('credit balance')) {
+          this.store.rejectKey(key);
+          failure = 'NO_CREDIT';
+        } else if (code === 429) {
+          this.cooldownUntil = this.now() + this.cooldownMs;
+          failure = 'RATE_LIMIT';
+        } else if (code === 529) {
+          this.cooldownUntil = this.now() + this.cooldownMs;
+          failure = 'OVERLOADED';
+        } else if (code >= 500) {
+          failure = 'SERVER_ERROR';
+        } else if (isModelGoneResponse(code, bodyText)) {
+          this.store.setModelGone(true);
+          failure = 'MODEL_GONE';
+        } else if (code >= 400 && code < 500) {
+          failure = 'BAD_REQUEST';
+        } else {
+          failure = 'ERROR';
+        }
+
+        return finish(failure, null, { httpCode: code, detail: extractSafeApiErrorCode(bodyText, code) });
+      } finally {
+        releaseReservation();
+      }
+    });
   }
 
-  private songContextJson(song?: SongMetaInput): Record<string, unknown> | undefined {
+  private songContextJson(
+    song: SongMetaInput | undefined,
+    targetLanguage: string,
+    model: ClaudeModelId,
+  ): Record<string, unknown> | undefined {
     if (!song || !song.title.trim()) return undefined;
     const named = nameForBackgroundMain(song.title, song.artist, song.album);
-    const key = backgroundKeyMain(named.title, named.artist);
+    const key = backgroundKeyMain(named.title, named.artist, targetLanguage, model);
     const bg = this.cache.readBackground(key, this.now());
     const out: Record<string, unknown> = {
       title: named.title,
@@ -1389,8 +1774,13 @@ export class ClaudeProxy {
     return out;
   }
 
-  private buildSlotsInput(slots: readonly LyricSlotInput[], target: string, song?: SongMetaInput): string {
-    const songCtx = this.songContextJson(song);
+  private buildSlotsInput(
+    slots: readonly LyricSlotInput[],
+    target: string,
+    song: SongMetaInput | undefined,
+    model: ClaudeModelId,
+  ): string {
+    const songCtx = this.songContextJson(song, target, model);
     return JSON.stringify({
       target_language: target,
       line_count: slots.length,
@@ -1403,14 +1793,22 @@ export class ClaudeProxy {
     });
   }
 
-  async translate(req: ClaudeTranslateRequest): Promise<ClaudeTranslateResponse> {
-    const target = req.targetLanguage.trim();
-    if (!target || req.slots.length === 0) return { ok: false, failure: 'BAD_REQUEST' };
+  async translate(rawReq: ClaudeTranslateRequest): Promise<ClaudeTranslateResponse> {
+    const req = validateTranslateRequest(rawReq);
+    if (!req) return { ok: false, failure: 'BAD_REQUEST' };
 
+    const target = req.targetLanguage;
     const texts = req.slots.map((s) => s.text);
-    const cacheKey = translationCacheKey(`claude\u0000${req.speech}\u0000${req.mode}\u0000${req.trackId}`, target, texts);
+    const instrHash = instructionsFingerprint(req.listenerInstructions);
+    const cacheKey = translationCacheKey(
+      `claude\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${req.trackId}`,
+      normalizeTargetTag(target),
+      texts,
+    );
+    const enabled = this.isRequestEnabled(req.claudeEnabled);
+    const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
-    if (!req.fresh) {
+    if (!allowFresh) {
       const hit = this.cache.readTranslation(cacheKey);
       if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
         return {
@@ -1423,72 +1821,100 @@ export class ClaudeProxy {
         };
       }
     }
-    if (req.cacheOnly) return { ok: false, failure: null };
+    if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    if (req.songBackground && req.song?.title) {
-      await this.ensureBackground({
-        title: req.song.title,
-        artist: req.song.artist,
-        album: req.song.album,
+    const dedupeKey = `translate:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${req.songBackground ? 1 : 0}:${req.widenWhenMissing ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    return this.dedupe(dedupeKey, async () => {
+      if (!allowFresh) {
+        const hit = this.cache.readTranslation(cacheKey);
+        if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+          return {
+            ok: true,
+            texts: hit.entry.texts,
+            sourceLanguage: hit.entry.sourceLanguage,
+            fromCache: true,
+            kept: hit.kept,
+            sonnetStandIn: Boolean(hit.entry.sonnetStandIn),
+          };
+        }
+      }
+
+      if (req.songBackground && req.song?.title) {
+        await this.ensureBackground({
+          title: req.song.title,
+          artist: req.song.artist,
+          album: req.song.album,
+          targetLanguage: target,
+          lyrics: texts,
+          model: req.model,
+          widenWhenMissing: req.widenWhenMissing,
+          claudeEnabled: enabled,
+        }).catch(() => null);
+      }
+
+      const input = this.buildSlotsInput(req.slots, target, req.song, req.model);
+      const ask = (model: ClaudeModelId) =>
+        this.askClaude<BatchAnswer>({
+          purpose: PURPOSE_TRANSLATE,
+          model,
+          system: translationInstruction(target, req.slots.length, 'INDEXED', req.speech, req.mode, req.listenerInstructions),
+          input,
+          schema: INDEXED_TRANSLATION_SCHEMA,
+          effort: 'medium',
+          linesAsked: req.slots.length,
+          cache: true,
+          claudeEnabled: enabled,
+          parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+        });
+
+      let reply = await ask(req.model);
+      const standIn = reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn;
+      if (standIn) {
+        reply = await ask(CLAUDE_SONNET);
+      }
+      if (!reply.value) {
+        return { ok: false, failure: reply.failure ?? 'ERROR' };
+      }
+
+      const filled = reply.value.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
+      const entry: CachedTranslationEntry = {
+        version: CACHE_VERSION,
+        sourceLanguage: reply.value.sourceLanguage,
         targetLanguage: target,
-        lyrics: texts,
-        widenWhenMissing: req.widenWhenMissing,
-      }).catch(() => null);
-    }
+        texts: filled,
+        engine: 'claude',
+        sonnetStandIn: standIn,
+      };
+      this.cache.writeTranslation(cacheKey, entry, true);
 
-    const input = this.buildSlotsInput(req.slots, target, req.song);
-    const ask = (model: ClaudeModelId) =>
-      this.askClaude<BatchAnswer>({
-        purpose: PURPOSE_TRANSLATE,
-        model,
-        system: translationInstruction(target, req.slots.length, 'INDEXED', req.speech, req.mode, req.listenerInstructions),
-        input,
-        schema: INDEXED_TRANSLATION_SCHEMA,
-        effort: 'medium',
-        linesAsked: req.slots.length,
-        cache: true,
-        parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
-      });
-
-    let reply = await ask(req.model);
-    const standIn = reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn;
-    if (standIn) {
-      reply = await ask(CLAUDE_SONNET);
-    }
-    if (!reply.value) {
-      return { ok: false, failure: reply.failure ?? 'ERROR' };
-    }
-
-    const filled = reply.value.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
-    const entry: CachedTranslationEntry = {
-      version: CACHE_VERSION,
-      sourceLanguage: reply.value.sourceLanguage,
-      targetLanguage: target,
-      texts: filled,
-      engine: 'claude',
-      sonnetStandIn: standIn,
-    };
-    this.cache.writeTranslation(cacheKey, entry, true);
-
-    return {
-      ok: true,
-      texts: filled,
-      sourceLanguage: entry.sourceLanguage,
-      fromCache: false,
-      kept: true,
-      sonnetStandIn: standIn,
-    };
+      return {
+        ok: true,
+        texts: filled,
+        sourceLanguage: entry.sourceLanguage,
+        fromCache: false,
+        kept: true,
+        sonnetStandIn: standIn,
+      };
+    });
   }
 
-  async reading(req: ClaudeReadingRequest): Promise<ClaudeReadingResponse> {
-    const target = req.targetLanguage.trim();
-    if (!target || req.slots.length === 0) return { ok: false, failure: 'BAD_REQUEST' };
+  async reading(rawReq: ClaudeReadingRequest): Promise<ClaudeReadingResponse> {
+    const req = validateReadingRequest(rawReq);
+    if (!req) return { ok: false, failure: 'BAD_REQUEST' };
+    const target = req.targetLanguage;
     if (alreadyInScriptOf(target, req.slots)) return { ok: false, failure: null };
 
     const texts = req.slots.map((s) => s.text);
-    const cacheKey = translationCacheKey(`reading\u0000${req.trackId}`, target, texts);
+    const instrHash = instructionsFingerprint(req.listenerInstructions);
+    const cacheKey = translationCacheKey(
+      `reading\u0000${req.model}\u0000${instrHash}\u0000${req.trackId}`,
+      normalizeTargetTag(target),
+      texts,
+    );
+    const enabled = this.isRequestEnabled(req.claudeEnabled);
+    const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
-    if (!req.fresh) {
+    if (!allowFresh) {
       const hit = this.cache.readTranslation(cacheKey);
       if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
         return {
@@ -1499,55 +1925,74 @@ export class ClaudeProxy {
         };
       }
     }
-    if (req.cacheOnly) return { ok: false, failure: null };
+    if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    const input = this.buildSlotsInput(req.slots, target, req.song);
-    const ask = (model: ClaudeModelId) =>
-      this.askClaude<BatchAnswer>({
-        purpose: PURPOSE_READING,
-        model,
-        system: readingInstruction(target, req.slots.length, 'INDEXED', req.listenerInstructions),
-        input,
-        schema: INDEXED_TRANSLATION_SCHEMA,
-        effort: 'medium',
-        linesAsked: req.slots.length,
-        cache: true,
-        parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
-      });
+    const dedupeKey = `reading:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    return this.dedupe(dedupeKey, async () => {
+      if (!allowFresh) {
+        const hit = this.cache.readTranslation(cacheKey);
+        if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+          return {
+            ok: true,
+            texts: hit.entry.texts,
+            sourceLanguage: hit.entry.sourceLanguage,
+            fromCache: true,
+          };
+        }
+      }
 
-    let reply = await ask(req.model);
-    if (reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn) {
-      reply = await ask(CLAUDE_SONNET);
-    }
-    if (!reply.value) return { ok: false, failure: reply.failure ?? 'ERROR' };
+      const input = this.buildSlotsInput(req.slots, target, req.song, req.model);
+      const ask = (model: ClaudeModelId) =>
+        this.askClaude<BatchAnswer>({
+          purpose: PURPOSE_READING,
+          model,
+          system: readingInstruction(target, req.slots.length, 'INDEXED', req.listenerInstructions),
+          input,
+          schema: INDEXED_TRANSLATION_SCHEMA,
+          effort: 'medium',
+          linesAsked: req.slots.length,
+          cache: true,
+          claudeEnabled: enabled,
+          parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+        });
 
-    const filled = reply.value.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
-    const entry: CachedTranslationEntry = {
-      version: CACHE_VERSION,
-      sourceLanguage: reply.value.sourceLanguage,
-      targetLanguage: target,
-      texts: filled,
-      engine: 'claude',
-    };
-    this.cache.writeTranslation(cacheKey, entry, true);
+      let reply = await ask(req.model);
+      if (reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn) {
+        reply = await ask(CLAUDE_SONNET);
+      }
+      if (!reply.value) return { ok: false, failure: reply.failure ?? 'ERROR' };
 
-    return {
-      ok: true,
-      texts: filled,
-      sourceLanguage: entry.sourceLanguage,
-      fromCache: false,
-    };
+      const filled = reply.value.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
+      const entry: CachedTranslationEntry = {
+        version: CACHE_VERSION,
+        sourceLanguage: reply.value.sourceLanguage,
+        targetLanguage: target,
+        texts: filled,
+        engine: 'claude',
+      };
+      this.cache.writeTranslation(cacheKey, entry, true);
+
+      return {
+        ok: true,
+        texts: filled,
+        sourceLanguage: entry.sourceLanguage,
+        fromCache: false,
+      };
+    });
   }
 
-  async furigana(req: ClaudeFuriganaRequest): Promise<ClaudeFuriganaResponse> {
-    if (req.slots.length === 0) return { ok: false, failure: 'BAD_REQUEST' };
+  async furigana(rawReq: ClaudeFuriganaRequest): Promise<ClaudeFuriganaResponse> {
+    const req = validateFuriganaRequest(rawReq);
+    if (!req) return { ok: false, failure: 'BAD_REQUEST' };
     const texts = req.slots.map((s) => s.text);
     if (!furiganaWanted(texts)) return { ok: false, failure: null };
 
     const tag = req.script === 'hiragana' ? 'furigana-hira' : 'furigana-hang';
-    const cacheKey = translationCacheKey(`furigana\u0000${req.trackId}`, tag, texts);
+    const cacheKey = translationCacheKey(`furigana\u0000${req.model}\u0000${req.trackId}`, tag, texts);
+    const enabled = this.isRequestEnabled(req.claudeEnabled);
+    const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
-    if (!req.fresh) {
+    if (!allowFresh) {
       const hit = this.cache.readTranslation(cacheKey);
       if (hit && hit.entry.texts.length === req.slots.length) {
         const rechecked = hit.entry.texts.map((t, idx) => checkedFuriganaMain(texts[idx]!, t, req.script) ?? texts[idx]!);
@@ -1559,73 +2004,107 @@ export class ClaudeProxy {
         };
       }
     }
-    if (req.cacheOnly) return { ok: false, failure: null };
+    if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    const input = this.buildSlotsInput(req.slots, tag, req.song);
-    const ask = (model: ClaudeModelId) =>
-      this.askClaude<BatchAnswer>({
-        purpose: PURPOSE_FURIGANA,
-        model,
-        system: furiganaInstruction(req.script, 'INDEXED'),
-        input,
-        schema: INDEXED_TRANSLATION_SCHEMA,
-        effort: 'medium',
-        linesAsked: req.slots.length,
-        cache: true,
-        parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+    const dedupeKey = `furigana:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    return this.dedupe(dedupeKey, async () => {
+      if (!allowFresh) {
+        const hit = this.cache.readTranslation(cacheKey);
+        if (hit && hit.entry.texts.length === req.slots.length) {
+          const rechecked = hit.entry.texts.map((t, idx) => checkedFuriganaMain(texts[idx]!, t, req.script) ?? texts[idx]!);
+          return {
+            ok: true,
+            texts: rechecked,
+            sourceLanguage: hit.entry.sourceLanguage,
+            fromCache: true,
+          };
+        }
+      }
+
+      const input = this.buildSlotsInput(req.slots, tag, req.song, req.model);
+      const ask = (model: ClaudeModelId) =>
+        this.askClaude<BatchAnswer>({
+          purpose: PURPOSE_FURIGANA,
+          model,
+          system: furiganaInstruction(req.script, 'INDEXED'),
+          input,
+          schema: INDEXED_TRANSLATION_SCHEMA,
+          effort: 'medium',
+          linesAsked: req.slots.length,
+          cache: true,
+          claudeEnabled: enabled,
+          parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+        });
+
+      let reply = await ask(req.model);
+      if (reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn) {
+        reply = await ask(CLAUDE_SONNET);
+      }
+      if (!reply.value) return { ok: false, failure: reply.failure ?? 'ERROR' };
+
+      const checked = texts.map((orig, idx) => {
+        const ans = reply.value!.translations[idx];
+        return (ans ? checkedFuriganaMain(orig, ans, req.script) : null) ?? orig;
       });
 
-    let reply = await ask(req.model);
-    if (reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn) {
-      reply = await ask(CLAUDE_SONNET);
-    }
-    if (!reply.value) return { ok: false, failure: reply.failure ?? 'ERROR' };
+      const entry: CachedTranslationEntry = {
+        version: CACHE_VERSION,
+        sourceLanguage: reply.value.sourceLanguage,
+        targetLanguage: tag,
+        texts: checked,
+        engine: 'claude',
+      };
+      this.cache.writeTranslation(cacheKey, entry, true);
 
-    const checked = texts.map((orig, idx) => {
-      const ans = reply.value!.translations[idx];
-      return (ans ? checkedFuriganaMain(orig, ans, req.script) : null) ?? orig;
+      return {
+        ok: true,
+        texts: checked,
+        sourceLanguage: entry.sourceLanguage,
+        fromCache: false,
+      };
     });
-
-    const entry: CachedTranslationEntry = {
-      version: CACHE_VERSION,
-      sourceLanguage: reply.value.sourceLanguage,
-      targetLanguage: tag,
-      texts: checked,
-      engine: 'claude',
-    };
-    this.cache.writeTranslation(cacheKey, entry, true);
-
-    return {
-      ok: true,
-      texts: checked,
-      sourceLanguage: entry.sourceLanguage,
-      fromCache: false,
-    };
   }
 
-  getStoredBackground(title: string, artist: string): StoredSongBackground | null {
+  getStoredBackground(
+    title: string,
+    artist: string,
+    targetLanguage = 'en',
+    model: ClaudeModelId = CLAUDE_HAIKU,
+  ): StoredSongBackground | null {
+    if (!isBoundedString(title, MAX_META_TEXT_CHARS, true) || !isBoundedString(artist, MAX_META_TEXT_CHARS)) {
+      return null;
+    }
     const named = nameForBackgroundMain(title, artist);
-    const key = backgroundKeyMain(named.title, named.artist);
+    const key = backgroundKeyMain(named.title, named.artist, targetLanguage, model);
     const stored = this.cache.readBackground(key, this.now());
     return stored && stored.found ? stored : null;
   }
 
-  async ensureBackground(req: ClaudeBackgroundRequest): Promise<StoredSongBackground | null> {
-    if (!req.title.trim()) return null;
+  async ensureBackground(rawReq: ClaudeBackgroundRequest): Promise<StoredSongBackground | null> {
+    const req = validateBackgroundRequest(rawReq);
+    if (!req) return null;
+
+    const target = req.targetLanguage;
+    const model = req.model ?? CLAUDE_HAIKU;
     const named = nameForBackgroundMain(req.title, req.artist, req.album);
-    const key = backgroundKeyMain(named.title, named.artist);
-    if (!req.fresh) {
+    const key = backgroundKeyMain(named.title, named.artist, target, model);
+    const enabled = this.isRequestEnabled(req.claudeEnabled);
+    const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
+
+    if (!allowFresh) {
       const stored = this.cache.readBackground(key, this.now());
       if (stored) return stored.found ? stored : null;
     }
-    if (!this.store.isKeyUsable()) return null;
+    if (req.cacheOnly || !enabled || !this.store.isKeyUsable()) return null;
 
-    const existing = this.bgInFlight.get(key);
-    if (existing) return existing;
+    const lyricsHash = sha256Hex(req.lyrics.join('\u0000')).slice(0, 16);
+    const dedupeKey = `bg:${key}:${req.widenWhenMissing ?? true ? 1 : 0}:${lyricsHash}:${allowFresh ? 1 : 0}`;
+    return this.dedupe(dedupeKey, async () => {
+      if (!allowFresh) {
+        const stored = this.cache.readBackground(key, this.now());
+        if (stored) return stored.found ? stored : null;
+      }
 
-    const run = (async (): Promise<StoredSongBackground | null> => {
-      const target = req.targetLanguage.trim() || 'en';
-      const model = req.model ?? CLAUDE_HAIKU;
       const input = JSON.stringify({
         title: named.title,
         artist: named.artist,
@@ -1643,11 +2122,12 @@ export class ClaudeProxy {
           effort: 'medium',
           maxTokens: 4_000,
           tools: this.buildSearchTools(domains),
+          claudeEnabled: enabled,
           parse: (text, meta) => {
             const parsed = parseAndCleanBackground(text, target, req.lyrics, this.now(), meta.searches ?? 0);
             return parsed
               ? { value: parsed, failure: null }
-              : { value: null, failure: 'BAD_ANSWER', detail: 'background not readable' };
+              : { value: null, failure: 'BAD_ANSWER', detail: 'background_unreadable' };
           },
         });
         return result.value;
@@ -1664,26 +2144,36 @@ export class ClaudeProxy {
         this.cache.writeBackground(key, found);
       }
       return found && found.found ? found : null;
-    })().finally(() => {
-      this.bgInFlight.delete(key);
     });
-
-    this.bgInFlight.set(key, run);
-    return run;
   }
 
-  async explainSong(req: ClaudeExplainSongRequest): Promise<SongMeaningResult> {
-    const target = req.targetLanguage.trim() || 'en';
-    const key = translationCacheKey(`meaning\u0000${req.trackId}`, target, []);
+  async explainSong(rawReq: ClaudeExplainSongRequest): Promise<SongMeaningResult> {
+    const req = validateExplainSongRequest(rawReq);
+    if (!req) return { kind: 'unavailable', failure: 'BAD_REQUEST' };
+
+    const target = req.targetLanguage;
+    const normalizedLines = req.lines.map((l) => l.trim()).filter(Boolean);
+    const lyricText = normalizedLines.join('\n').slice(0, MAX_MEANING_LYRIC_CHARS);
+    if (!lyricText) return { kind: 'unavailable', failure: 'BAD_REQUEST' };
+
+    const instrHash = instructionsFingerprint(req.listenerInstructions);
+    const key = translationCacheKey(
+      `meaning\u0000${req.model}\u0000${instrHash}\u0000${req.trackId}`,
+      normalizeTargetTag(target),
+      normalizedLines,
+    );
+    const enabled = this.isRequestEnabled(req.claudeEnabled);
+    const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
+
     const attachBackground = (m: StoredSongMeaning): { meaning: StoredSongMeaning; bg: StoredSongBackground | null } => {
-      const bg = this.getStoredBackground(req.title, req.artist);
+      const bg = this.getStoredBackground(req.title, req.artist, target, req.model);
       if (!m.background && bg && bg.found) {
         return { meaning: { ...m, background: bg.background, backgroundSources: bg.sources }, bg };
       }
       return { meaning: m, bg };
     };
 
-    if (!req.fresh) {
+    if (!allowFresh) {
       const cached = this.cache.readMeaning(key);
       if (cached) {
         const { meaning, bg } = attachBackground(cached);
@@ -1691,127 +2181,143 @@ export class ClaudeProxy {
       }
     }
 
+    if (!enabled || req.cacheOnly) return { kind: 'disabled' };
     if (!this.store.isKeyUsable()) return { kind: 'no_key' };
 
-    const lyricText = req.lines
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .join('\n')
-      .slice(0, MAX_MEANING_LYRIC_CHARS);
-    if (!lyricText) return { kind: 'unavailable', failure: 'BAD_REQUEST' };
+    const dedupeKey = `meaning:${key}:${req.songBackground ? 1 : 0}:${req.widenWhenMissing ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    return this.dedupe(dedupeKey, async () => {
+      if (!allowFresh) {
+        const cached = this.cache.readMeaning(key);
+        if (cached) {
+          const { meaning, bg } = attachBackground(cached);
+          return { kind: 'ready', meaning, background: bg };
+        }
+      }
 
-    let bg: StoredSongBackground | null = this.getStoredBackground(req.title, req.artist);
-    if (req.songBackground && (!bg || req.fresh)) {
-      bg = await this.ensureBackground({
+      let bg: StoredSongBackground | null = this.getStoredBackground(req.title, req.artist, target, req.model);
+      if (req.songBackground && (!bg || allowFresh)) {
+        bg = await this.ensureBackground({
+          title: req.title,
+          artist: req.artist,
+          album: req.album,
+          targetLanguage: target,
+          lyrics: normalizedLines,
+          model: req.model,
+          widenWhenMissing: req.widenWhenMissing,
+          fresh: allowFresh,
+          claudeEnabled: enabled,
+        }).catch(() => bg);
+      }
+
+      const input = JSON.stringify({
         title: req.title,
         artist: req.artist,
-        album: req.album,
-        targetLanguage: target,
-        lyrics: req.lines,
-        widenWhenMissing: req.widenWhenMissing,
-        fresh: req.fresh,
-      }).catch(() => bg);
-    }
+        lyrics: lyricText,
+        ...(bg && bg.found
+          ? {
+              background: bg.background,
+              ...(bg.notes.length > 0
+                ? { phrase_notes: bg.notes.map((n) => ({ phrase: n.phrase, meaning: n.meaning })) }
+                : {}),
+            }
+          : {}),
+      });
 
-    const input = JSON.stringify({
-      title: req.title,
-      artist: req.artist,
-      lyrics: lyricText,
-      ...(bg && bg.found
-        ? {
-            background: bg.background,
-            ...(bg.notes.length > 0
-              ? { phrase_notes: bg.notes.map((n) => ({ phrase: n.phrase, meaning: n.meaning })) }
-              : {}),
+      const reply = await this.askClaude<StoredSongMeaning>({
+        purpose: PURPOSE_MEANING,
+        model: req.model,
+        system: meaningInstruction(target, req.listenerInstructions),
+        input,
+        schema: MEANING_SCHEMA,
+        effort: 'medium',
+        claudeEnabled: enabled,
+        parse: (text) => {
+          try {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+            const meaning = typeof parsed.meaning === 'string' ? parsed.meaning.trim() : '';
+            const rawHighlights = Array.isArray(parsed.highlights) ? parsed.highlights : [];
+            const highlights = rawHighlights
+              .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
+              .map((h) => ({
+                line: typeof h.line === 'string' ? h.line.trim() : '',
+                note: typeof h.note === 'string' ? h.note.trim() : '',
+              }))
+              .filter((h) => h.line.length > 0 && h.note.length > 0)
+              .slice(0, 4);
+            if (!summary || !meaning) {
+              return { value: null, failure: 'BAD_ANSWER', detail: 'meaning_fields_missing' };
+            }
+            return {
+              value: { summary, meaning, highlights, background: '', backgroundSources: [] },
+              failure: null,
+            };
+          } catch {
+            return { value: null, failure: 'BAD_ANSWER', detail: 'meaning_json_invalid' };
           }
-        : {}),
+        },
+      });
+
+      if (!reply.value) {
+        if (!this.store.isKeyUsable()) return { kind: 'no_key' };
+        return { kind: 'unavailable', failure: reply.failure };
+      }
+
+      this.cache.writeMeaning(key, reply.value);
+      const attached = attachBackground(reply.value);
+      return { kind: 'ready', meaning: attached.meaning, background: attached.bg };
     });
-
-    const reply = await this.askClaude<StoredSongMeaning>({
-      purpose: PURPOSE_MEANING,
-      model: req.model,
-      system: meaningInstruction(target, req.listenerInstructions),
-      input,
-      schema: MEANING_SCHEMA,
-      effort: 'medium',
-      parse: (text) => {
-        try {
-          const parsed = JSON.parse(text) as Record<string, unknown>;
-          const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-          const meaning = typeof parsed.meaning === 'string' ? parsed.meaning.trim() : '';
-          const rawHighlights = Array.isArray(parsed.highlights) ? parsed.highlights : [];
-          const highlights = rawHighlights
-            .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
-            .map((h) => ({
-              line: typeof h.line === 'string' ? h.line.trim() : '',
-              note: typeof h.note === 'string' ? h.note.trim() : '',
-            }))
-            .filter((h) => h.line.length > 0 && h.note.length > 0)
-            .slice(0, 4);
-          if (!summary || !meaning) {
-            return { value: null, failure: 'BAD_ANSWER', detail: 'summary or meaning missing' };
-          }
-          return {
-            value: { summary, meaning, highlights, background: '', backgroundSources: [] },
-            failure: null,
-          };
-        } catch {
-          return { value: null, failure: 'BAD_ANSWER', detail: 'meaning JSON invalid' };
-        }
-      },
-    });
-
-    if (!reply.value) {
-      if (!this.store.isKeyUsable()) return { kind: 'no_key' };
-      return { kind: 'unavailable', failure: reply.failure };
-    }
-
-    this.cache.writeMeaning(key, reply.value);
-    const attached = attachBackground(reply.value);
-    return { kind: 'ready', meaning: attached.meaning, background: attached.bg };
   }
 
-  async nativeName(req: ClaudeNativeNameRequest): Promise<NativeNameIpcResult> {
-    if (req.claudeEnabled === false || !this.store.isKeyUsable()) {
+  async nativeName(rawReq: ClaudeNativeNameRequest): Promise<NativeNameIpcResult> {
+    const req = validateNativeNameRequest(rawReq);
+    if (!req) return { kind: 'unavailable', retryLater: false };
+    const enabled = this.isRequestEnabled(req.claudeEnabled);
+    if (!enabled || !this.store.isKeyUsable()) {
       return { kind: 'unavailable', retryLater: true };
     }
-    const input = JSON.stringify({ title: req.title, artist: req.artist });
-    const reply = await this.askClaude<{ found: boolean; title: string; artist: string }>({
-      purpose: PURPOSE_ORIGINAL_NAME,
-      model: req.model ?? CLAUDE_HAIKU,
-      system: NATIVE_NAME_INSTRUCTION,
-      input,
-      schema: NATIVE_NAME_SCHEMA,
-      effort: 'low',
-      maxTokens: 8_000,
-      parse: (text) => {
-        try {
-          const parsed = JSON.parse(text) as Record<string, unknown>;
-          return {
-            value: {
-              found: parsed.found === true,
-              title: typeof parsed.title === 'string' ? parsed.title : '',
-              artist: typeof parsed.artist === 'string' ? parsed.artist : '',
-            },
-            failure: null,
-          };
-        } catch {
-          return { value: null, failure: 'BAD_ANSWER', detail: `not the expected JSON: ${text.slice(0, 80)}` };
-        }
-      },
+    const model = req.model ?? CLAUDE_HAIKU;
+    const dedupeKey = `native:${model}:${sha256Hex(`${req.title}\u0000${req.artist}`).slice(0, 32)}`;
+    return this.dedupe(dedupeKey, async () => {
+      const input = JSON.stringify({ title: req.title, artist: req.artist });
+      const reply = await this.askClaude<{ found: boolean; title: string; artist: string }>({
+        purpose: PURPOSE_ORIGINAL_NAME,
+        model,
+        system: NATIVE_NAME_INSTRUCTION,
+        input,
+        schema: NATIVE_NAME_SCHEMA,
+        effort: 'low',
+        maxTokens: 8_000,
+        claudeEnabled: enabled,
+        parse: (text) => {
+          try {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            return {
+              value: {
+                found: parsed.found === true,
+                title: typeof parsed.title === 'string' ? parsed.title : '',
+                artist: typeof parsed.artist === 'string' ? parsed.artist : '',
+              },
+              failure: null,
+            };
+          } catch {
+            return { value: null, failure: 'BAD_ANSWER', detail: 'invalid_json' };
+          }
+        },
+      });
+
+      if (!reply.value) {
+        const retryLater = reply.failure === null || RETRY_SOON_FAILURES.has(reply.failure);
+        return { kind: 'unavailable', retryLater };
+      }
+
+      const foundTitle = reply.value.title.trim();
+      const foundArtist = reply.value.artist.trim();
+      if (!reply.value.found || !foundTitle) return { kind: 'not_foreign' };
+      if (foundTitle === req.title.trim() && (!foundArtist || foundArtist === req.artist.trim())) {
+        return { kind: 'not_foreign' };
+      }
+      return { kind: 'found', title: foundTitle, artist: foundArtist || req.artist };
     });
-
-    if (!reply.value) {
-      const retryLater = reply.failure === null || RETRY_SOON_FAILURES.has(reply.failure);
-      return { kind: 'unavailable', retryLater };
-    }
-
-    const foundTitle = reply.value.title.trim();
-    const foundArtist = reply.value.artist.trim();
-    if (!reply.value.found || !foundTitle) return { kind: 'not_foreign' };
-    if (foundTitle === req.title.trim() && (!foundArtist || foundArtist === req.artist.trim())) {
-      return { kind: 'not_foreign' };
-    }
-    return { kind: 'found', title: foundTitle, artist: foundArtist || req.artist };
   }
 }

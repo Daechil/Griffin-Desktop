@@ -4,12 +4,15 @@ import { ClaudeLyricsCache } from './claudeCache';
 import { ClaudeDiagnosticsLog } from './claudeDiagnostics';
 import {
   ClaudeProxy,
-  type ClaudeBackgroundRequest,
-  type ClaudeExplainSongRequest,
-  type ClaudeFuriganaRequest,
-  type ClaudeNativeNameRequest,
-  type ClaudeReadingRequest,
-  type ClaudeTranslateRequest,
+  MAX_API_KEY_CHARS,
+  MAX_META_TEXT_CHARS,
+  isAllowedClaudeModel,
+  validateBackgroundRequest,
+  validateExplainSongRequest,
+  validateFuriganaRequest,
+  validateNativeNameRequest,
+  validateReadingRequest,
+  validateTranslateRequest,
 } from './claudeProxy';
 import { ClaudeKeyStore } from './claudeStore';
 import { ClaudeUsageTracker } from './claudeUsage';
@@ -25,6 +28,7 @@ let registered = false;
 
 const CHANNELS = [
   'griffin-claude:get-status',
+  'griffin-claude:set-enabled',
   'griffin-claude:set-api-key',
   'griffin-claude:clear-api-key',
   'griffin-claude:clear-key-rejection',
@@ -75,8 +79,14 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
 
   ipcMain.handle('griffin-claude:get-status', (event) => (fromPage(event) && store ? store.getStatus() : null));
 
+  ipcMain.handle('griffin-claude:set-enabled', (event, enabled: unknown) => {
+    if (!fromPage(event) || !proxy || typeof enabled !== 'boolean') return false;
+    proxy.setEnabled(enabled);
+    return proxy.isEnabled();
+  });
+
   ipcMain.handle('griffin-claude:set-api-key', (event, rawKey: unknown) => {
-    if (!fromPage(event) || !store || typeof rawKey !== 'string') return null;
+    if (!fromPage(event) || !store || typeof rawKey !== 'string' || rawKey.length > MAX_API_KEY_CHARS) return null;
     const ok = store.setApiKey(rawKey);
     return { ok, status: store.getStatus() };
   });
@@ -96,7 +106,16 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
   ipcMain.handle('griffin-claude:get-usage', (event) => (fromPage(event) && usage ? usage.snapshot() : null));
 
   ipcMain.handle('griffin-claude:set-monthly-limit', (event, limitUsd: unknown) => {
-    if (!fromPage(event) || !usage || typeof limitUsd !== 'number') return null;
+    if (
+      !fromPage(event) ||
+      !usage ||
+      typeof limitUsd !== 'number' ||
+      !Number.isFinite(limitUsd) ||
+      limitUsd < 0 ||
+      limitUsd > 10_000
+    ) {
+      return null;
+    }
     usage.setMonthlyLimitUsd(limitUsd);
     return usage.snapshot();
   });
@@ -125,48 +144,77 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
   });
 
   ipcMain.handle('griffin-claude:translate', (event, req: unknown) => {
-    if (!fromPage(event) || !proxy || !req || typeof req !== 'object') {
+    if (!fromPage(event) || !proxy) {
       return { ok: false, failure: 'BAD_REQUEST' };
     }
-    return proxy.translate(req as ClaudeTranslateRequest);
+    const valid = validateTranslateRequest(req);
+    if (!valid) return { ok: false, failure: 'BAD_REQUEST' };
+    return proxy.translate(valid);
   });
 
   ipcMain.handle('griffin-claude:reading', (event, req: unknown) => {
-    if (!fromPage(event) || !proxy || !req || typeof req !== 'object') {
+    if (!fromPage(event) || !proxy) {
       return { ok: false, failure: 'BAD_REQUEST' };
     }
-    return proxy.reading(req as ClaudeReadingRequest);
+    const valid = validateReadingRequest(req);
+    if (!valid) return { ok: false, failure: 'BAD_REQUEST' };
+    return proxy.reading(valid);
   });
 
   ipcMain.handle('griffin-claude:furigana', (event, req: unknown) => {
-    if (!fromPage(event) || !proxy || !req || typeof req !== 'object') {
+    if (!fromPage(event) || !proxy) {
       return { ok: false, failure: 'BAD_REQUEST' };
     }
-    return proxy.furigana(req as ClaudeFuriganaRequest);
+    const valid = validateFuriganaRequest(req);
+    if (!valid) return { ok: false, failure: 'BAD_REQUEST' };
+    return proxy.furigana(valid);
   });
 
   ipcMain.handle('griffin-claude:ensure-background', (event, req: unknown) => {
-    if (!fromPage(event) || !proxy || !req || typeof req !== 'object') return null;
-    return proxy.ensureBackground(req as ClaudeBackgroundRequest);
+    if (!fromPage(event) || !proxy) return null;
+    const valid = validateBackgroundRequest(req);
+    if (!valid) return null;
+    return proxy.ensureBackground(valid);
   });
 
-  ipcMain.handle('griffin-claude:get-stored-background', (event, title: unknown, artist: unknown) => {
-    if (!fromPage(event) || !proxy || typeof title !== 'string' || typeof artist !== 'string') return null;
-    return proxy.getStoredBackground(title, artist);
-  });
+  ipcMain.handle(
+    'griffin-claude:get-stored-background',
+    (event, title: unknown, artist: unknown, targetLanguage?: unknown, model?: unknown) => {
+      if (
+        !fromPage(event) ||
+        !proxy ||
+        typeof title !== 'string' ||
+        title.length > MAX_META_TEXT_CHARS ||
+        typeof artist !== 'string' ||
+        artist.length > MAX_META_TEXT_CHARS
+      ) {
+        return null;
+      }
+      const safeTarget =
+        typeof targetLanguage === 'string' && targetLanguage.trim().length > 0 && targetLanguage.trim().length <= 32
+          ? targetLanguage.trim()
+          : 'en';
+      const safeModel = isAllowedClaudeModel(model) ? model : undefined;
+      return proxy.getStoredBackground(title, artist, safeTarget, safeModel);
+    },
+  );
 
   ipcMain.handle('griffin-claude:explain-song', (event, req: unknown) => {
-    if (!fromPage(event) || !proxy || !req || typeof req !== 'object') {
+    if (!fromPage(event) || !proxy) {
       return { kind: 'unavailable', failure: 'BAD_REQUEST' };
     }
-    return proxy.explainSong(req as ClaudeExplainSongRequest);
+    const valid = validateExplainSongRequest(req);
+    if (!valid) return { kind: 'unavailable', failure: 'BAD_REQUEST' };
+    return proxy.explainSong(valid);
   });
 
   ipcMain.handle('griffin-claude:native-name', (event, req: unknown) => {
-    if (!fromPage(event) || !proxy || !req || typeof req !== 'object') {
+    if (!fromPage(event) || !proxy) {
       return { kind: 'unavailable', retryLater: true };
     }
-    return proxy.nativeName(req as ClaudeNativeNameRequest);
+    const valid = validateNativeNameRequest(req);
+    if (!valid) return { kind: 'unavailable', retryLater: false };
+    return proxy.nativeName(valid);
   });
 }
 

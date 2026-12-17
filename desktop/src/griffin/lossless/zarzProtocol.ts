@@ -26,9 +26,14 @@ export class VerificationRequiredError extends Error {
 
 /** Non-verification protocol or transport failure from `api.zarz.moe` or a lossless catalogue. */
 export class ZarzError extends Error {
-  constructor(message: string) {
+  readonly status?: number;
+  readonly code?: string;
+
+  constructor(message: string, meta?: { status?: number; code?: string }) {
     super(message);
     this.name = 'ZarzError';
+    this.status = meta?.status;
+    this.code = meta?.code;
   }
 }
 
@@ -106,23 +111,26 @@ export function signedHeaders(input: SignedHeadersInput): Record<string, string>
   };
 }
 
-/** Extracts the `grant` parameter from a `mornye://session-grant` callback URL, or null. */
-export function grantFrom(url: string): string | null {
-  if (!url.startsWith(ZARZ_CALLBACK)) return null;
-  const queryStart = url.indexOf('?');
-  if (queryStart < 0) return null;
-  const query = url.slice(queryStart + 1);
-  for (const part of query.split('&')) {
-    if (!part.startsWith('grant=')) continue;
-    const raw = part.slice('grant='.length);
-    try {
-      const decoded = decodeURIComponent(raw.replace(/\+/g, ' ')).trim();
-      return decoded.length > 0 ? decoded : null;
-    } catch {
-      return null;
-    }
+/**
+ * Extracts the `grant` parameter from an exact `mornye://session-grant` callback URL, or null.
+ * Rejects prefix-spoofed hosts (e.g. `mornye://session-grant-evil`) and, when [expectedState] is
+ * provided, requires a matching `state` query parameter bound to the active verification attempt.
+ */
+export function grantFrom(url: string, expectedState?: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
   }
-  return null;
+  if (parsed.protocol !== 'mornye:' || parsed.hostname.toLowerCase() !== 'session-grant') return null;
+  if (parsed.pathname !== '' && parsed.pathname !== '/') return null;
+  if (expectedState !== undefined) {
+    const actualState = parsed.searchParams.get('state');
+    if (!actualState || actualState !== expectedState) return null;
+  }
+  const grant = parsed.searchParams.get('grant')?.trim() ?? '';
+  return grant.length > 0 ? grant : null;
 }
 
 /**

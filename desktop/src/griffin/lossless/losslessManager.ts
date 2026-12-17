@@ -7,7 +7,7 @@ import {
 } from './loopbackVerifier';
 import type { LosslessProvider, LosslessStream, LosslessTrack } from './losslessProviders';
 import type { LosslessAuthMode, LosslessConfigStore, LosslessProviderId } from './losslessStore';
-import { ZarzError } from './zarzProtocol';
+import { VerificationRequiredError, ZarzError } from './zarzProtocol';
 
 export interface LosslessProviderSnapshot {
   id: LosslessProviderId;
@@ -99,6 +99,7 @@ export class LosslessManager {
   private attemptSeq = 0;
   private pending: LosslessPendingSnapshot | null = null;
   private activeAbort: AbortController | null = null;
+  private readonly providerGen: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
 
   private noticeSeq = 0;
   private disposed = false;
@@ -148,10 +149,11 @@ export class LosslessManager {
       this.scheduleRemindersFor(id);
     }
 
-    // 5-minute background renewOrCheck loop.
+    // 5-minute background renewOrCheck loop (enabled providers only).
     this.checkTimer = setInterval(() => {
       if (this.disposed) return;
       for (const id of ALL_IDS) {
+        if (!this.store.providerConfig(id).enabled) continue;
         void this.providers[id].session.renewOrCheck().catch(() => {});
       }
     }, this.checkIntervalMs);
@@ -167,6 +169,8 @@ export class LosslessManager {
       this.checkTimer = null;
     }
     for (const id of ALL_IDS) {
+      this.providerGen[id]++;
+      this.providers[id].session.abortInFlight();
       this.clearRemindersFor(id);
     }
     for (const unsub of this.unsubs.splice(0)) unsub();
@@ -236,6 +240,7 @@ export class LosslessManager {
 
   setEnabled(id: LosslessProviderId, enabled: boolean): LosslessSnapshot {
     if (!enabled) {
+      this.providerGen[id]++;
       this.store.setProviderEnabled(id, false);
       this.cancelProvider(id);
       this.providers[id].session.forget();
@@ -252,9 +257,10 @@ export class LosslessManager {
     return this.snapshot();
   }
 
-  /** Enqueues [id] unless already verified, active, or suppressed for auto-verify. */
+  /** Enqueues [id] unless disabled, already verified, active, or suppressed for auto-verify. */
   request(id: LosslessProviderId, userInitiated = true): void {
     if (this.disposed) return;
+    if (!this.store.providerConfig(id).enabled) return;
     if (this.providers[id].session.verified) return;
 
     if (userInitiated) {
@@ -344,6 +350,11 @@ export class LosslessManager {
       for (const id of affected) this.suppressedInSession.add(id);
     }
 
+    for (const id of affected) {
+      this.providerGen[id]++;
+      this.providers[id].session.abortInFlight();
+    }
+
     this.activeAbort?.abort();
     this.activeAbort = null;
     this.queue.length = 0;
@@ -365,6 +376,8 @@ export class LosslessManager {
 
   /** Cancels only [id], advancing to the next queued provider if any. */
   cancelProvider(id: LosslessProviderId): void {
+    this.providerGen[id]++;
+    this.providers[id].session.abortInFlight();
     const idx = this.queue.indexOf(id);
     if (idx >= 0) this.queue.splice(idx, 1);
 
@@ -411,8 +424,13 @@ export class LosslessManager {
 
   /** Immediately attempts a captcha-free session renewal and emits a notice. */
   async renewNow(id: LosslessProviderId): Promise<number | null> {
+    if (!this.store.providerConfig(id).enabled) return null;
+    const gen = this.providerGen[id];
     const provider = this.providers[id];
-    const untilMs = await provider.session.renewNow();
+    const untilMs = await provider.session.renewNow().catch(() => null);
+    if (this.disposed || this.providerGen[id] !== gen || !this.store.providerConfig(id).enabled) {
+      return null;
+    }
     if (untilMs !== null) {
       this.emitNotice('renewed', desktopT(this.getLocale(), 'lossless.noticeRenewed', { label: provider.label }), id);
     } else {
@@ -427,7 +445,11 @@ export class LosslessManager {
     if (!this.store.providerConfig(id).enabled || !provider.session.verified || !query.trim()) {
       return [];
     }
-    return provider.search(query, limit);
+    try {
+      return await provider.search(query, limit);
+    } catch (error) {
+      throw new Error(sanitizeIpcErrorCode(error));
+    }
   }
 
   async stream(id: LosslessProviderId, trackId: string): Promise<LosslessStream | null> {
@@ -435,12 +457,17 @@ export class LosslessManager {
     if (!this.store.providerConfig(id).enabled || !provider.session.verified || !trackId.trim()) {
       return null;
     }
-    return provider.stream(trackId);
+    try {
+      return await provider.stream(trackId);
+    } catch (error) {
+      throw new Error(sanitizeIpcErrorCode(error));
+    }
   }
 
   private startVerification(id: LosslessProviderId, queueIndex: number, queueTotal: number): void {
     const provider = this.providers[id];
     const attemptId = ++this.attemptSeq;
+    const gen = this.providerGen[id];
     const controller = new AbortController();
     this.activeAbort = controller;
 
@@ -458,7 +485,7 @@ export class LosslessManager {
     this.emitChange();
 
     const ownUpdate = (mutate: (p: LosslessPendingSnapshot) => LosslessPendingSnapshot) => {
-      if (this.pending?.attemptId !== attemptId) return;
+      if (this.pending?.attemptId !== attemptId || this.providerGen[id] !== gen) return;
       this.pending = mutate(this.pending);
       this.emitChange();
     };
@@ -476,8 +503,14 @@ export class LosslessManager {
       },
     }).then(
       ({ silent }) => {
-        // Superseded by dismiss/cancel/retry — ignore stale completion.
-        if (this.pending?.attemptId !== attemptId) return;
+        // Superseded by dismiss/cancel/disable/retry — ignore stale completion.
+        if (
+          this.pending?.attemptId !== attemptId ||
+          this.providerGen[id] !== gen ||
+          !this.store.providerConfig(id).enabled
+        ) {
+          return;
+        }
         if (this.activeAbort === controller) this.activeAbort = null;
         if (hadBrowser && !silent) {
           this.bringToFront?.();
@@ -486,9 +519,11 @@ export class LosslessManager {
         this.advanceQueueAfterSuccess(id);
       },
       (error: unknown) => {
-        if (this.pending?.attemptId !== attemptId) return;
+        if (this.pending?.attemptId !== attemptId || this.providerGen[id] !== gen) return;
         if (this.activeAbort === controller) this.activeAbort = null;
-        if (error instanceof VerificationCancelledError) return;
+        if (error instanceof VerificationCancelledError || (error instanceof Error && error.name === 'AbortError')) {
+          return;
+        }
         ownUpdate((p) => ({ ...p, error: failureMessage(error, this.getLocale()) }));
       },
     );
@@ -605,6 +640,23 @@ export class LosslessManager {
       }
     }
   }
+}
+
+function sanitizeIpcErrorCode(error: unknown): string {
+  if (error instanceof VerificationRequiredError) return 'VERIFICATION_REQUIRED';
+  if (error instanceof ZarzError) {
+    if (typeof error.status === 'number' && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) {
+      return `HTTP_${error.status}`;
+    }
+    const statusMatch = /\bHTTP\s+(\d{3})\b/.exec(error.message);
+    if (statusMatch) return `HTTP_${statusMatch[1]}`;
+    return 'UPSTREAM_ERROR';
+  }
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'TIMEOUT';
+    if (error instanceof TypeError) return 'NETWORK_ERROR';
+  }
+  return 'UPSTREAM_ERROR';
 }
 
 function failureMessage(error: unknown, locale: Locale): string {

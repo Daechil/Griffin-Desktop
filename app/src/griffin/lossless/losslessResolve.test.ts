@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectBestAvailable } from '@/addons/upgrade';
 import { configureOriginalNames, resetOriginalNamesForTest } from '@/griffin/originalNames';
 import { parseDashSegments } from '@/playback/manifestFile';
+import { trackLog } from '@/playback/trackLog';
 import {
   clearLosslessLookups,
   DASH_DATA_URI_PREFIX,
@@ -208,5 +209,34 @@ describe('losslessResolve', () => {
     expect(picked?.stream.configId).toBe('lossless:qobuz');
     expect(picked?.stream.format.bitDepth).toBe(24);
     expect(picked?.stream.format.sampleRateHz).toBe(96000);
+  });
+
+  it('logs only sanitized error codes and never raw exception messages into trackLog (P1-4)', async () => {
+    const warnSpy = vi.spyOn(trackLog, 'w');
+    try {
+      const failingTransport: LosslessResolveTransport = {
+        isVerified: () => true,
+        search: vi.fn().mockRejectedValue(new Error('HTTP 502 raw_secret_signature=abc123 echoed_lyrics')),
+        stream: vi.fn().mockRejectedValue(new Error("Error invoking remote method 'griffin-lossless:stream': Error: HTTP_503")),
+      };
+
+      const res = await matchAndStreamLossless(
+        'tidal',
+        { title: 'Dramaturgy', artist: 'Eve', durationSec: 238, album: null },
+        undefined,
+        { transport: failingTransport },
+      );
+      expect(res).toBeNull();
+      const sRes = await streamLosslessForKey('lossless:tidal:123', { transport: failingTransport });
+      expect(sRes).toBeNull();
+
+      const logged = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(logged).not.toContain('raw_secret_signature');
+      expect(logged).not.toContain('echoed_lyrics');
+      expect(logged).toContain('(UPSTREAM_ERROR)');
+      expect(logged).toContain('(HTTP_503)');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

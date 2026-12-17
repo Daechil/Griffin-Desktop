@@ -37,6 +37,9 @@ export const FIRST_LOAD_TIMEOUT_MS = 15_000;
 export const TAB_CLOSE_GRACE_MS = 3_000;
 export const HEARTBEAT_TIMEOUT_MS = 12_000;
 export const VERIFY_TIMEOUT_MS = 180_000;
+export const MAX_LOOPBACK_URL_CHARS = 4_096;
+export const MAX_LOOPBACK_BODY_BYTES = 4_096;
+export const LOOPBACK_BODY_TIMEOUT_MS = 3_000;
 
 export interface InAppWindowHandle {
   close(): void;
@@ -46,14 +49,16 @@ export interface InAppWindowOptions {
   label: string;
   challengeUrl: string;
   callbackUrl: string;
+  attemptNonce: string;
   onGrant: (grant: string) => void;
   onClosed: () => void;
+  onError?: (error: Error) => void;
 }
 
 export interface LoopbackVerificationOptions {
   label: string;
-  fetchChallenge: (callbackUrl: string) => Promise<string>;
-  completeGrant: (grant: string) => Promise<void>;
+  fetchChallenge: (callbackUrl: string, signal?: AbortSignal) => Promise<string>;
+  completeGrant: (grant: string, signal?: AbortSignal) => Promise<void>;
   openBrowser: (url: string) => Promise<void>;
   openInAppWindow?: (opts: InAppWindowOptions) => InAppWindowHandle;
   authMode?: LosslessAuthMode;
@@ -67,6 +72,7 @@ export interface LoopbackVerificationOptions {
   tabCloseGraceMs?: number;
   heartbeatTimeoutMs?: number;
   monitorPollMs?: number;
+  bodyTimeoutMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -156,10 +162,10 @@ window.addEventListener('pagehide',function(){
   if(!done&&navigator.sendBeacon){ navigator.sendBeacon('/status?t=${token}&event=tab_closed'); }
 });
 window.addEventListener('message',function(e){
-  if(done||e.origin!=='https://api.zarz.moe'||!e.data||e.data.type!=='zarz_grant')return;
+  if(done||!w||e.source!==w||e.origin!=='https://api.zarz.moe'||!e.data||e.data.type!=='zarz_grant'||typeof e.data.grant!=='string'||e.data.grant.indexOf('gr_')!==0)return;
   done=true; b.hidden=true;
   try{ if(w&&!w.closed) w.close(); }catch(_){}
-  fetch('/grant?t=${token}&grant='+encodeURIComponent(e.data.grant)).then(function(){
+  fetch('/grant?t=${token}&grant='+encodeURIComponent(e.data.grant),{method:'POST'}).then(function(){
     setStatus(${js(doneText)},false);
     setTimeout(function(){ try{ window.close(); }catch(_){} },400);
   });
@@ -185,6 +191,12 @@ function listenOnPort(server: Server, port: number): Promise<number> {
   });
 }
 
+function configureServerTimeouts(server: Server): void {
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
+}
+
 /**
  * Creates a `127.0.0.1` HTTP server bound to [preferredPort] (2 attempts, 100ms apart),
  * falling back to an ephemeral port (`0`) when busy.
@@ -197,6 +209,7 @@ export async function createLoopbackServer(
   if (preferredPort > 0) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const server = http.createServer(handler);
+      configureServerTimeouts(server);
       try {
         const port = await listenOnPort(server, preferredPort);
         return { server, port };
@@ -209,8 +222,88 @@ export async function createLoopbackServer(
     }
   }
   const fallback = http.createServer(handler);
+  configureServerTimeouts(fallback);
   const port = await listenOnPort(fallback, 0);
   return { server: fallback, port };
+}
+
+function drainBoundedBody(
+  req: IncomingMessage,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<{ ok: true } | { ok: false; status: 408 | 413 }> {
+  return new Promise((resolve) => {
+    const rawLen = req.headers['content-length'];
+    if (rawLen !== undefined) {
+      const parsedLen = Number(rawLen);
+      if (!Number.isFinite(parsedLen) || parsedLen < 0 || parsedLen > maxBytes) {
+        resolve({ ok: false, status: 413 });
+        return;
+      }
+      if (parsedLen === 0 && !req.headers['transfer-encoding']) {
+        resolve({ ok: true });
+        return;
+      }
+    } else if (!req.headers['transfer-encoding'] && (req.method === 'GET' || req.method === 'HEAD')) {
+      resolve({ ok: true });
+      return;
+    }
+
+    let total = 0;
+    let settled = false;
+    const finish = (result: { ok: true } | { ok: false; status: 408 | 413 }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onEnd);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      req.pause();
+      finish({ ok: false, status: 408 });
+    }, timeoutMs);
+    timer.unref?.();
+
+    const onData = (chunk: Buffer | string) => {
+      total += typeof chunk === 'string' ? Buffer.byteLength(chunk, 'utf8') : chunk.byteLength;
+      if (total > maxBytes) {
+        req.pause();
+        finish({ ok: false, status: 413 });
+      }
+    };
+    const onEnd = () => finish({ ok: true });
+
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('error', onEnd);
+  });
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new VerificationCancelledError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(new VerificationCancelledError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function closeServer(server: Server): Promise<void> {
@@ -247,6 +340,7 @@ export async function runLoopbackVerification(
     tabCloseGraceMs = TAB_CLOSE_GRACE_MS,
     heartbeatTimeoutMs = HEARTBEAT_TIMEOUT_MS,
     monitorPollMs = MONITOR_POLL_MS,
+    bodyTimeoutMs = LOOPBACK_BODY_TIMEOUT_MS,
     now = () => Date.now(),
     sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
   } = options;
@@ -284,108 +378,213 @@ export async function runLoopbackVerification(
       reject(err);
     };
   });
+  // Attach a noop rejection handler immediately so aborting during bootstrap never emits an unhandled rejection.
+  grantPromise.catch(() => {});
+
+  const serverRef: { current: Server | null } = { current: null };
+
+  const writeResponse = (
+    res: ServerResponse,
+    status: number,
+    contentType: string,
+    bodyText: string,
+    extraHeaders: Record<string, string> = {},
+    pendingGrant: string | null = null,
+  ) => {
+    const body = Buffer.from(bodyText, 'utf8');
+    res.statusCode = status;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(body.byteLength));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Connection', 'close');
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      res.setHeader(k, v);
+    }
+    if (pendingGrant) {
+      const grantToDeliver = pendingGrant;
+      let delivered = false;
+      const deliver = () => {
+        if (delivered) return;
+        delivered = true;
+        resolveGrant(grantToDeliver);
+      };
+      res.once('finish', deliver);
+      res.once('close', deliver);
+    }
+    res.end(body);
+  };
 
   const handler = (req: IncomingMessage, res: ServerResponse) => {
-    let pendingGrant: string | null = null;
-    try {
-      const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
-      const pathname = parsed.pathname;
-      const params = parsed.searchParams;
-
-      let status = 200;
-      let contentType = 'text/plain; charset=utf-8';
-      let bodyText = 'ok';
-
-      if (pathname === `/session-grant/${token}`) {
-        contentType = 'text/html; charset=utf-8';
-        const received = params.get('grant');
-        if (received && received.startsWith('gr_')) {
-          pendingGrant = received;
-          bodyText = completePageHtml(label, true, locale);
-        } else {
-          status = 400;
-          bodyText = completePageHtml(label, false, locale);
+    void (async () => {
+      let pendingGrant: string | null = null;
+      try {
+        const addr = serverRef.current?.address() as AddressInfo | null;
+        const actualPort = addr?.port ?? req.socket.localPort ?? 0;
+        const expectedHost = `127.0.0.1:${actualPort}`;
+        const expectedOrigin = `http://${expectedHost}`;
+        const reqHost = req.headers.host?.trim().toLowerCase() ?? '';
+        if (!actualPort || reqHost !== expectedHost) {
+          writeResponse(res, 403, 'text/plain; charset=utf-8', 'Forbidden');
+          return;
         }
-      } else if (params.get('t') !== token) {
-        status = 404;
-        bodyText = 'Not found';
-      } else if (pathname === '/grant') {
-        const received = params.get('grant');
-        if (received && received.startsWith('gr_')) {
-          pendingGrant = received;
-        }
-        bodyText = 'ok';
-      } else if (pathname === '/ping') {
-        pageLoaded = true;
-        lastHeartbeatMs = now();
-        tabClosedAtMs = 0;
-        if (
-          currentStage === 'BROWSER_UNREACHABLE' ||
-          currentStage === 'TAB_CLOSED' ||
-          currentStage === 'BROWSER_DISCONNECTED'
-        ) {
-          reportStage('WAITING_BROWSER');
-        }
-        bodyText = 'ok';
-      } else if (pathname === '/status') {
-        pageLoaded = true;
-        lastHeartbeatMs = now();
-        const event = params.get('event');
-        if (event === 'popup_opened') {
-          tabClosedAtMs = 0;
-          reportStage('WAITING_BROWSER');
-        } else if (event === 'popup_blocked') {
-          tabClosedAtMs = 0;
-          reportStage('POPUP_BLOCKED');
-        } else if (event === 'popup_closed') {
-          tabClosedAtMs = 0;
-          reportStage('POPUP_CLOSED');
-        } else if (event === 'tab_closed') {
-          tabClosedAtMs = now();
-        }
-        bodyText = 'ok';
-      } else {
-        contentType = 'text/html; charset=utf-8';
-        pageLoaded = true;
-        lastHeartbeatMs = now();
-        tabClosedAtMs = 0;
-        reportStage('WAITING_BROWSER');
-        bodyText = verifyPageHtml(label, challengeUrl, token, locale);
-      }
 
-      const body = Buffer.from(bodyText, 'utf8');
-      res.statusCode = status;
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Length', String(body.byteLength));
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Connection', 'close');
+        const rawUrl = req.url ?? '/';
+        if (rawUrl.length > MAX_LOOPBACK_URL_CHARS) {
+          writeResponse(res, 414, 'text/plain; charset=utf-8', 'URI Too Long');
+          return;
+        }
 
-      // Resolve grant ONLY after response bytes have flushed to the socket (or socket closed)
-      // so `server.close()` never truncates the completion HTML in the browser.
-      if (pendingGrant) {
-        const grantToDeliver = pendingGrant;
-        let delivered = false;
-        const deliver = () => {
-          if (delivered) return;
-          delivered = true;
-          resolveGrant(grantToDeliver);
+        const method = (req.method ?? 'GET').toUpperCase();
+        const parsed = new URL(rawUrl, expectedOrigin);
+        const pathname = parsed.pathname;
+        const params = parsed.searchParams;
+        const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : undefined;
+        const secFetchSite =
+          typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : undefined;
+        const secFetchMode =
+          typeof req.headers['sec-fetch-mode'] === 'string' ? req.headers['sec-fetch-mode'].trim().toLowerCase() : undefined;
+
+        const callbackPath = `/session-grant/${token}`;
+        const allowedMethods: Record<string, readonly string[]> = {
+          [callbackPath]: ['GET'],
+          '/': ['GET'],
+          '/grant': ['GET', 'POST'],
+          '/ping': ['GET'],
+          '/status': ['GET', 'POST'],
         };
-        res.once('finish', deliver);
-        res.once('close', deliver);
+
+        const pathMethods = allowedMethods[pathname];
+        if (!pathMethods) {
+          writeResponse(res, 404, 'text/plain; charset=utf-8', 'Not found');
+          return;
+        }
+        if (!pathMethods.includes(method)) {
+          writeResponse(res, 405, 'text/plain; charset=utf-8', 'Method Not Allowed', {
+            Allow: pathMethods.join(', '),
+          });
+          return;
+        }
+
+        // Path-specific Origin / Fetch-Metadata checks (still allow legitimate top-level navigation).
+        if (pathname === callbackPath) {
+          const originAllowed =
+            reqOrigin === undefined ||
+            reqOrigin === expectedOrigin ||
+            reqOrigin === 'https://api.zarz.moe' ||
+            reqOrigin === 'null';
+          const blockedCrossSiteSubresource = secFetchSite === 'cross-site' && secFetchMode !== undefined && secFetchMode !== 'navigate';
+          if (!originAllowed || blockedCrossSiteSubresource) {
+            writeResponse(res, 403, 'text/plain; charset=utf-8', 'Forbidden');
+            return;
+          }
+        } else if (pathname === '/') {
+          if (reqOrigin !== undefined && reqOrigin !== expectedOrigin) {
+            writeResponse(res, 403, 'text/plain; charset=utf-8', 'Forbidden');
+            return;
+          }
+        } else {
+          if (reqOrigin !== undefined && reqOrigin !== expectedOrigin) {
+            writeResponse(res, 403, 'text/plain; charset=utf-8', 'Forbidden');
+            return;
+          }
+          if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+            writeResponse(res, 403, 'text/plain; charset=utf-8', 'Forbidden');
+            return;
+          }
+        }
+
+        const drained = await drainBoundedBody(req, MAX_LOOPBACK_BODY_BYTES, bodyTimeoutMs);
+        if (!drained.ok) {
+          writeResponse(
+            res,
+            drained.status,
+            'text/plain; charset=utf-8',
+            drained.status === 413 ? 'Payload Too Large' : 'Request Timeout',
+          );
+          req.destroy();
+          return;
+        }
+
+        let status = 200;
+        let contentType = 'text/plain; charset=utf-8';
+        let bodyText = 'ok';
+
+        if (pathname === callbackPath) {
+          contentType = 'text/html; charset=utf-8';
+          const received = params.get('grant');
+          if (received && received.startsWith('gr_')) {
+            pendingGrant = received;
+            bodyText = completePageHtml(label, true, locale);
+          } else {
+            status = 400;
+            bodyText = completePageHtml(label, false, locale);
+          }
+        } else if (params.get('t') !== token) {
+          status = 404;
+          bodyText = 'Not found';
+        } else if (pathname === '/grant') {
+          const received = params.get('grant');
+          if (received && received.startsWith('gr_')) {
+            pendingGrant = received;
+          } else {
+            status = 400;
+            bodyText = 'Bad Request';
+          }
+        } else if (pathname === '/ping') {
+          pageLoaded = true;
+          lastHeartbeatMs = now();
+          tabClosedAtMs = 0;
+          if (
+            currentStage === 'BROWSER_UNREACHABLE' ||
+            currentStage === 'TAB_CLOSED' ||
+            currentStage === 'BROWSER_DISCONNECTED'
+          ) {
+            reportStage('WAITING_BROWSER');
+          }
+          bodyText = 'ok';
+        } else if (pathname === '/status') {
+          pageLoaded = true;
+          lastHeartbeatMs = now();
+          const event = params.get('event');
+          if (event === 'popup_opened') {
+            tabClosedAtMs = 0;
+            reportStage('WAITING_BROWSER');
+          } else if (event === 'popup_blocked') {
+            tabClosedAtMs = 0;
+            reportStage('POPUP_BLOCKED');
+          } else if (event === 'popup_closed') {
+            tabClosedAtMs = 0;
+            reportStage('POPUP_CLOSED');
+          } else if (event === 'tab_closed') {
+            tabClosedAtMs = now();
+          }
+          bodyText = 'ok';
+        } else if (pathname === '/') {
+          contentType = 'text/html; charset=utf-8';
+          pageLoaded = true;
+          lastHeartbeatMs = now();
+          tabClosedAtMs = 0;
+          reportStage('WAITING_BROWSER');
+          bodyText = verifyPageHtml(label, challengeUrl, token, locale);
+        } else {
+          status = 404;
+          bodyText = 'Not found';
+        }
+
+        writeResponse(res, status, contentType, bodyText, {}, pendingGrant);
+      } catch {
+        if (!res.headersSent) {
+          writeResponse(res, 400, 'text/plain; charset=utf-8', 'Bad Request');
+        } else {
+          res.end();
+        }
+        if (pendingGrant) resolveGrant(pendingGrant);
       }
-      res.end(body);
-    } catch {
-      if (!res.headersSent) {
-        res.statusCode = 400;
-        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.setHeader('Connection', 'close');
-      }
-      res.end('Bad Request');
-      if (pendingGrant) resolveGrant(pendingGrant);
-    }
+    })();
   };
 
   const { server, port } = await createLoopbackServer(handler, preferredPort, sleep);
+  serverRef.current = server;
   const origin = `http://127.0.0.1:${port}`;
   const relayUrl = `${origin}/?t=${token}`;
   const callbackUrl = `${origin}/session-grant/${token}`;
@@ -397,7 +596,7 @@ export async function runLoopbackVerification(
 
   try {
     if (signal?.aborted) throw new VerificationCancelledError();
-    challengeUrl = await fetchChallenge(callbackUrl);
+    challengeUrl = await raceWithAbort(fetchChallenge(callbackUrl, signal), signal);
     if (signal?.aborted) throw new VerificationCancelledError();
 
     // Broker granted a session outright — no browser needed!
@@ -420,10 +619,12 @@ export async function runLoopbackVerification(
           label,
           challengeUrl,
           callbackUrl,
+          attemptNonce: token,
           onGrant: (g) => resolveGrant(g),
           onClosed: () => {
             if (!grantSettled) reportStage('TAB_CLOSED');
           },
+          onError: (err) => rejectGrant(err),
         });
         return true;
       } catch {
@@ -439,14 +640,18 @@ export async function runLoopbackVerification(
       }
     } else {
       try {
-        await openBrowser(relayUrl);
-      } catch {
+        await raceWithAbort(openBrowser(relayUrl), signal);
+      } catch (err) {
+        if (err instanceof VerificationCancelledError || signal?.aborted) {
+          throw new VerificationCancelledError();
+        }
         // Fallback to isolated in-app window if available; otherwise mark browser unreachable.
         if (!launchInApp()) {
           reportStage('BROWSER_UNREACHABLE');
         }
       }
     }
+    if (signal?.aborted) throw new VerificationCancelledError();
 
     monitorTimer = setInterval(() => {
       if (grantSettled || usingInAppWindow) return;
@@ -472,7 +677,7 @@ export async function runLoopbackVerification(
     if (signal?.aborted) throw new VerificationCancelledError();
 
     reportStage('EXCHANGING');
-    await completeGrant(receivedGrant);
+    await raceWithAbort(completeGrant(receivedGrant, signal), signal);
     return { silent: false };
   } finally {
     signal?.removeEventListener('abort', onAbort);

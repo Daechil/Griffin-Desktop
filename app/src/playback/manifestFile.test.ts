@@ -1,5 +1,6 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { assembleFlacFromCmaf } from './manifestFile';
+import { assembleFlacFromCmaf, parseDashSegments } from './manifestFile';
 
 function u32be(n: number): Uint8Array {
   const b = new Uint8Array(4);
@@ -125,5 +126,102 @@ describe('assembleFlacFromCmaf', () => {
       expect(flac[audioStart + offset + 1]).toBe(frameIdx & 0xff);
       prevSample = sampleNum;
     }
+  });
+});
+
+// GRIFFIN: P1-11 regression tests for DASH negative `r` repeat resolution & segment count upper bounds.
+describe('parseDashSegments (P1-11 negative r & bounds)', () => {
+  it('computes negative r repeat count from next S@t and from Period/MPD duration', () => {
+    const mpdWithNextT = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT14S">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="44100" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="176400" r="-1"/>
+                  <S t="529200" d="88200"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const plan1 = parseDashSegments(mpdWithNextT, null);
+    expect('media' in plan1).toBe(true);
+    if ('media' in plan1) {
+      expect(plan1.media).toEqual([
+        'https://cdn.example/seg_1.m4s',
+        'https://cdn.example/seg_2.m4s',
+        'https://cdn.example/seg_3.m4s',
+        'https://cdn.example/seg_4.m4s',
+      ]);
+    }
+
+    const mpdWithPeriodDuration = `<?xml version="1.0"?>
+      <MPD>
+        <Period duration="PT12S">
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="44100" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="176400" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const plan2 = parseDashSegments(mpdWithPeriodDuration, null);
+    expect('media' in plan2).toBe(true);
+    if ('media' in plan2) {
+      expect(plan2.media).toHaveLength(3);
+    }
+  });
+
+  it('rejects uncomputable negative r and oversized repeat counts before assembling', () => {
+    const uncomputable = `<?xml version="1.0"?>
+      <MPD>
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="44100" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="176400" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    expect(() => parseDashSegments(uncomputable, null)).toThrow(/duration/i);
+
+    const oversized = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT3M">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="44100" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="176400" r="100000"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    expect(() => parseDashSegments(oversized, null)).toThrow(/safety limit/i);
+
+    const oversizedDurationTemplate = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT100H">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="1" duration="1" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1"/>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    expect(() => parseDashSegments(oversizedDurationTemplate, null)).toThrow(/safety limit/i);
   });
 });

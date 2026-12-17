@@ -77,12 +77,108 @@ function floatOrNull(v: unknown): number | null {
   return null;
 }
 
-/** Validates decoded DASH XML from Tidal: must be an `<MPD>` document with no `<ContentProtection>`. */
+export const MAX_DASH_SEGMENTS = 10_000;
+
+function parseIsoDurationSec(attr: string | null | undefined): number | null {
+  if (!attr) return null;
+  const m = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?$/i.exec(attr.trim());
+  if (!m || (!m[1] && !m[2] && !m[3] && !m[4])) return null;
+  const sec = Number(m[1] ?? 0) * 86_400 + Number(m[2] ?? 0) * 3_600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0);
+  return Number.isFinite(sec) && sec > 0 ? sec : null;
+}
+
+function readXmlAttr(tag: string, name: string): string | null {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = re.exec(tag);
+  return m ? (m[1] ?? m[2] ?? null) : null;
+}
+
+function hasValidDashSegmentBounds(xml: string): boolean {
+  const mpdTag = /<MPD\b[^>]*>/i.exec(xml)?.[0] ?? '';
+  const periodTag = /<Period\b[^>]*>/i.exec(xml)?.[0] ?? '';
+  const segTemplateTag = /<SegmentTemplate\b[^>]*>/i.exec(xml)?.[0] ?? '';
+  const periodDurSec =
+    parseIsoDurationSec(readXmlAttr(periodTag, 'duration')) ??
+    parseIsoDurationSec(readXmlAttr(mpdTag, 'mediaPresentationDuration'));
+
+  const timelineMatch = /<SegmentTimeline\b[^>]*>([\s\S]*?)<\/SegmentTimeline>/i.exec(xml);
+  if (timelineMatch) {
+    const timescaleRaw = readXmlAttr(segTemplateTag, 'timescale');
+    const timescale = timescaleRaw === null ? 1 : Number(timescaleRaw);
+    if (!Number.isFinite(timescale) || timescale <= 0) return false;
+    const periodTicks = periodDurSec !== null ? Math.round(periodDurSec * timescale) : null;
+
+    const sTags = timelineMatch[1]!.match(/<S\b[^>]*\/?>/gi) ?? [];
+    if (sTags.length === 0) return false;
+
+    const entries: Array<{ t: number | null; d: number; r: number }> = [];
+    for (const tag of sTags) {
+      const tRaw = readXmlAttr(tag, 't');
+      const dRaw = readXmlAttr(tag, 'd');
+      const rRaw = readXmlAttr(tag, 'r');
+      const t = tRaw === null ? null : Number(tRaw);
+      const d = Number(dRaw);
+      const r = rRaw === null ? 0 : Number(rRaw);
+      if (t !== null && (!Number.isFinite(t) || t < 0)) return false;
+      if (!Number.isFinite(d) || d <= 0) return false;
+      if (!Number.isFinite(r) || !Number.isInteger(r)) return false;
+      entries.push({ t, d, r });
+    }
+
+    let time = 0;
+    let startTick: number | null = null;
+    let totalSegments = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const cur = entries[i]!;
+      if (cur.t !== null) time = cur.t;
+      if (startTick === null) startTick = time;
+
+      let count: number;
+      if (cur.r >= 0) {
+        count = cur.r + 1;
+      } else {
+        const next = entries[i + 1];
+        if (next) {
+          if (next.t === null || next.t <= time) return false;
+          count = Math.ceil((next.t - time) / cur.d);
+        } else {
+          if (periodTicks === null || periodTicks <= 0) return false;
+          const endTick = startTick + periodTicks;
+          if (endTick <= time) return false;
+          count = Math.ceil((endTick - time) / cur.d);
+        }
+      }
+
+      if (!Number.isSafeInteger(count) || count <= 0 || totalSegments + count > MAX_DASH_SEGMENTS) {
+        return false;
+      }
+      totalSegments += count;
+      time += count * cur.d;
+    }
+    return totalSegments > 0;
+  }
+
+  if (segTemplateTag) {
+    const durationRaw = readXmlAttr(segTemplateTag, 'duration');
+    if (durationRaw !== null) {
+      const timescaleRaw = readXmlAttr(segTemplateTag, 'timescale');
+      const timescale = timescaleRaw === null ? 1 : Number(timescaleRaw);
+      const duration = Number(durationRaw);
+      if (!Number.isFinite(timescale) || timescale <= 0 || !Number.isFinite(duration) || duration <= 0) return false;
+      if (periodDurSec === null) return false;
+      const count = Math.ceil((periodDurSec * timescale) / duration);
+      if (!Number.isSafeInteger(count) || count <= 0 || count > MAX_DASH_SEGMENTS) return false;
+    }
+  }
+  return true;
+}
+
+/** Validates decoded DASH XML from Tidal: must be an `<MPD>` document with no `<ContentProtection>` and bounded timelines. */
 export function isValidUnencryptedDashXml(xml: string): boolean {
   const trimmed = xml.trim();
   if (!/<MPD[\s>]/i.test(trimmed)) return false;
   if (/<ContentProtection\b/i.test(trimmed)) return false;
-  return true;
+  return hasValidDashSegmentBounds(trimmed);
 }
 
 abstract class BaseLosslessProvider {

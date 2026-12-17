@@ -37,6 +37,8 @@ export interface ZarzSessionOptions {
   randomHexImpl?: (bytes: number) => string;
   callTimeoutMs?: number;
   providerRetryDelayMs?: number;
+  /** Optional guard checked immediately before persisting a new/refreshed session (e.g. provider still enabled). */
+  canPersist?: () => boolean;
 }
 
 const CALL_TIMEOUT_MS = 30_000;
@@ -110,8 +112,16 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
 }
+
+function makeAbortError(): Error {
+  const err = new Error('Operation aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+const SAFE_ERROR_CODE_RE = /^[A-Z0-9_]{1,40}$/;
 
 /**
  * Signed session with the `api.zarz.moe` broker, scoped per `appVersion`.
@@ -130,11 +140,14 @@ export class ZarzSession {
   private readonly randomHexImpl: (bytes: number) => string;
   private readonly callTimeoutMs: number;
   private readonly providerRetryDelayMs: number;
+  private readonly canPersist?: () => boolean;
 
   private record: ZarzSessionRecord;
   private _verified = false;
   private _expiresAtMs: number | null = null;
   private _expired = false;
+  private generation = 0;
+  private readonly activeAborts = new Set<AbortController>();
 
   private lockTail: Promise<void> = Promise.resolve();
   private readonly lostListeners = new Set<() => void>();
@@ -157,10 +170,15 @@ export class ZarzSession {
     this.randomHexImpl = options.randomHexImpl ?? randomHex;
     this.callTimeoutMs = options.callTimeoutMs ?? CALL_TIMEOUT_MS;
     this.providerRetryDelayMs = options.providerRetryDelayMs ?? PROVIDER_RETRY_DELAY_MS;
+    this.canPersist = options.canPersist;
 
     this.record = parseRecord(this.storage.read(this.storageKey), this.randomHexImpl) ?? defaultRecord(this.randomHexImpl);
     this._verified = isUsable(this.record, this.now());
     this._expiresAtMs = this._verified ? parseExpiryMs(this.record.expires_at) : null;
+  }
+
+  get currentGeneration(): number {
+    return this.generation;
   }
 
   get verified(): boolean {
@@ -197,14 +215,16 @@ export class ZarzSession {
   }
 
   /** Renews in the last hour without captcha, then checks expiry. */
-  async renewOrCheck(): Promise<void> {
-    await this.refresh(true);
+  async renewOrCheck(signal?: AbortSignal): Promise<void> {
+    if (this.canPersist && !this.canPersist()) return;
+    await this.refresh(true, signal);
     this.check();
   }
 
   /** Renews immediately regardless of time remaining; returns new expiry epoch ms or null. */
-  async renewNow(): Promise<number | null> {
-    const renewed = await this.refresh(false);
+  async renewNow(signal?: AbortSignal): Promise<number | null> {
+    if (this.canPersist && !this.canPersist()) return null;
+    const renewed = await this.refresh(false, signal);
     this.check();
     return renewed ? this._expiresAtMs : null;
   }
@@ -225,22 +245,39 @@ export class ZarzSession {
     }
   }
 
+  /** Aborts any in-flight network requests and invalidates pending session saves. */
+  abortInFlight(): void {
+    this.generation++;
+    for (const controller of [...this.activeAborts]) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors.
+      }
+    }
+    this.activeAborts.clear();
+  }
+
   /** Drops the session by hand (user turned provider off): no `lost` event and `expired = false`. */
   forget(): void {
+    this.abortInFlight();
     this._expired = false;
-    this.save(clearedRecord(this.record));
+    this.saveUnchecked(clearedRecord(this.record));
   }
 
   /**
    * Calls `/v2/bootstrap`. Returns `""` if the broker granted a session directly (silent grant),
    * or a challenge URL with `cb` replaced by [callback].
    */
-  async verificationUrl(callback: string = ZARZ_CALLBACK): Promise<string> {
+  async verificationUrl(callback: string = ZARZ_CALLBACK, signal?: AbortSignal): Promise<string> {
+    const opGen = this.generation;
     return this.withLock(async () => {
+      if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       const url = `${this.baseUrl}/bootstrap?app_version=${urlEncoded(this.appVersion)}&install_id=${urlEncoded(this.record.install_id)}`;
-      const response = await this.send('GET', url, null, {});
+      const response = await this.send('GET', url, null, {}, signal);
+      if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       if (response.status < 200 || response.status > 299) {
-        throw new ZarzError(`Verification service returned HTTP ${response.status}`);
+        throw new ZarzError(`Verification service returned HTTP ${response.status}`, { status: response.status });
       }
       const body = parseJsonObject(response.text);
       if (!body) throw new ZarzError('Verification service returned invalid JSON');
@@ -248,12 +285,17 @@ export class ZarzSession {
       const sessionId = strField(body, 'session_id');
       const sessionSecret = strField(body, 'session_secret');
       if (sessionId.trim() && sessionSecret.trim()) {
-        this.save({
-          ...this.record,
-          session_id: sessionId,
-          session_secret: sessionSecret,
-          expires_at: strField(body, 'expires_at'),
-        });
+        const saved = this.saveIfCurrent(
+          {
+            ...this.record,
+            session_id: sessionId,
+            session_secret: sessionSecret,
+            expires_at: strField(body, 'expires_at'),
+          },
+          opGen,
+          signal,
+        );
+        if (!saved) throw makeAbortError();
         return '';
       }
 
@@ -275,17 +317,20 @@ export class ZarzSession {
   }
 
   /** Exchanges a manual Turnstile `gr_*` grant for a signed session. */
-  async completeGrant(grant: string): Promise<void> {
+  async completeGrant(grant: string, signal?: AbortSignal): Promise<void> {
+    const opGen = this.generation;
     await this.withLock(async () => {
+      if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       const payload = JSON.stringify({
         grant,
         install_id: this.record.install_id,
         app_version: this.appVersion,
         platform: ZARZ_PLATFORM,
       });
-      const response = await this.send('POST', `${this.baseUrl}/session/exchange`, payload, {});
+      const response = await this.send('POST', `${this.baseUrl}/session/exchange`, payload, {}, signal);
+      if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       if (response.status < 200 || response.status > 299) {
-        throw new ZarzError(`Verification was not accepted (HTTP ${response.status})`);
+        throw new ZarzError(`Verification was not accepted (HTTP ${response.status})`, { status: response.status });
       }
       const fields = parseJsonObject(response.text);
       const sessionId = strField(fields, 'session_id');
@@ -293,12 +338,17 @@ export class ZarzSession {
       if (!sessionId.trim() || !sessionSecret.trim()) {
         throw new ZarzError('Verification response held no session');
       }
-      this.save({
-        ...this.record,
-        session_id: sessionId,
-        session_secret: sessionSecret,
-        expires_at: strField(fields, 'expires_at'),
-      });
+      const saved = this.saveIfCurrent(
+        {
+          ...this.record,
+          session_id: sessionId,
+          session_secret: sessionSecret,
+          expires_at: strField(fields, 'expires_at'),
+        },
+        opGen,
+        signal,
+      );
+      if (!saved) throw makeAbortError();
     });
   }
 
@@ -371,14 +421,21 @@ export class ZarzSession {
         await this.withLock(async () => this.lose(current));
         throw new VerificationRequiredError();
       }
-      const detail = strField(parsed, 'error').trim();
-      throw new ZarzError(`HTTP ${response.status} for ${path.split('?')[0]}${detail ? `: ${detail}` : ''}`);
+      // Never include raw upstream error body text in thrown exceptions.
+      const safeCode = SAFE_ERROR_CODE_RE.test(code) ? code : undefined;
+      throw new ZarzError(
+        `HTTP ${response.status} for ${path.split('?')[0]}${safeCode ? ` (${safeCode})` : ''}`,
+        { status: response.status, code: safeCode },
+      );
     }
   }
 
   /** Refreshes within the last hour (or immediately when `onlyIfDue = false`); failures keep the old session. */
-  private async refresh(onlyIfDue: boolean): Promise<boolean> {
+  private async refresh(onlyIfDue: boolean, signal?: AbortSignal): Promise<boolean> {
+    const opGen = this.generation;
     return this.withLock(async () => {
+      if (opGen !== this.generation || signal?.aborted) return false;
+      if (this.canPersist && !this.canPersist()) return false;
       const nowMs = this.now();
       const expiryMs = parseExpiryMs(this.record.expires_at);
       if (expiryMs === null) return false;
@@ -397,21 +454,28 @@ export class ZarzSession {
           nowMs,
           nonce: this.randomHexImpl(12),
         });
-        const response = await this.send('POST', `${this.baseUrl}/session/refresh`, text, signed);
+        const response = await this.send('POST', `${this.baseUrl}/session/refresh`, text, signed, signal);
+        if (opGen !== this.generation || signal?.aborted) return false;
         if (response.status < 200 || response.status > 299) {
           return false;
         }
         const fields = parseJsonObject(response.text);
         if (!fields) return false;
-        this.save({
-          ...this.record,
-          session_id: strField(fields, 'session_id').trim() || this.record.session_id,
-          session_secret: strField(fields, 'session_secret').trim() || this.record.session_secret,
-          expires_at: strField(fields, 'expires_at').trim() || this.record.expires_at,
-        });
-        return true;
+        return this.saveIfCurrent(
+          {
+            ...this.record,
+            session_id: strField(fields, 'session_id').trim() || this.record.session_id,
+            session_secret: strField(fields, 'session_secret').trim() || this.record.session_secret,
+            expires_at: strField(fields, 'expires_at').trim() || this.record.expires_at,
+          },
+          opGen,
+          signal,
+        );
       } catch (error) {
-        if (isAbortError(error)) throw error;
+        if (isAbortError(error)) {
+          if (opGen !== this.generation) return false;
+          throw error;
+        }
         return false;
       }
     });
@@ -422,8 +486,13 @@ export class ZarzSession {
     url: string,
     body: string | null,
     headers: Record<string, string>,
+    externalSignal?: AbortSignal,
   ): Promise<{ status: number; text: string }> {
+    if (externalSignal?.aborted) throw makeAbortError();
     const controller = new AbortController();
+    this.activeAborts.add(controller);
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), this.callTimeoutMs);
     try {
       const reqHeaders: Record<string, string> = {
@@ -445,10 +514,19 @@ export class ZarzSession {
       return { status: res.status, text };
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      this.activeAborts.delete(controller);
     }
   }
 
-  private save(next: ZarzSessionRecord): void {
+  private saveIfCurrent(next: ZarzSessionRecord, expectedGen: number, signal?: AbortSignal): boolean {
+    if (expectedGen !== this.generation || signal?.aborted) return false;
+    if (this.canPersist && !this.canPersist()) return false;
+    this.saveUnchecked(next);
+    return true;
+  }
+
+  private saveUnchecked(next: ZarzSessionRecord): void {
     this.record = next;
     this.storage.write(this.storageKey, JSON.stringify(next));
     const usable = isUsable(next, this.now());

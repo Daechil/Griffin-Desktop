@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QobuzProvider, TidalProvider } from './losslessProviders';
+import { QobuzProvider, TidalProvider, isValidUnencryptedDashXml } from './losslessProviders';
 import { VerificationRequiredError, sha256Hex } from './zarzProtocol';
 import { ZarzSession, type ZarzFetch, type ZarzSessionStorage } from './zarzSession';
 
@@ -183,6 +183,24 @@ describe('TidalProvider', () => {
 
     manifestMode = 'invalid';
     expect(await tidal.stream('12345')).toBeNull();
+  });
+
+  it('validates DASH negative r computability and rejects oversized repeat counts (P1-11)', () => {
+    const validNegR =
+      '<MPD mediaPresentationDuration="PT12S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="44100" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="176400" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(validNegR)).toBe(true);
+
+    const validNegRWithNextT =
+      '<MPD><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="44100" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="176400" r="-1"/><S t="529200" d="88200"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(validNegRWithNextT)).toBe(true);
+
+    const uncomputableNegR =
+      '<MPD><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="44100" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="176400" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(uncomputableNegR)).toBe(false);
+
+    const oversizedR =
+      '<MPD mediaPresentationDuration="PT3M"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="44100" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="176400" r="50000"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(oversizedR)).toBe(false);
   });
 });
 

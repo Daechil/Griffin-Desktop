@@ -319,6 +319,21 @@ function resolveRelativeUrl(ref: string, base: string | null): string {
   return new URL(ref, base).toString();
 }
 
+// GRIFFIN: upper cap on expanded DASH segments and ISO-8601 duration parser for negative `r` repeat calculation.
+export const MAX_DASH_SEGMENTS = 10_000;
+
+function parseIsoDurationSec(attr: string | null | undefined): number | null {
+  if (!attr) return null;
+  const isoMatch = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?$/i.exec(attr.trim());
+  if (!isoMatch || (!isoMatch[1] && !isoMatch[2] && !isoMatch[3] && !isoMatch[4])) return null;
+  const sec =
+    Number(isoMatch[1] ?? 0) * 86_400 +
+    Number(isoMatch[2] ?? 0) * 3_600 +
+    Number(isoMatch[3] ?? 0) * 60 +
+    Number(isoMatch[4] ?? 0);
+  return Number.isFinite(sec) && sec > 0 ? sec : null;
+}
+
 export type ParsedDashPlan =
   | { initialization: string; media: string[] }
   | { directUrl: string };
@@ -359,39 +374,97 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
     const repId = rep.getAttribute('id') ?? '';
     const bandwidth = rep.getAttribute('bandwidth') ?? '';
     const startNumber = Number(segTemplate.getAttribute('startNumber') ?? 1);
+    if (!Number.isSafeInteger(startNumber) || startNumber < 0) {
+      throw new Error('Invalid DASH startNumber');
+    }
     const initialization = resolveRelativeUrl(
       expandDashTemplate(initTmpl, { id: repId, bandwidth }),
       base,
     );
 
+    // GRIFFIN: resolve Period / MPD duration and timescale so negative `r` repeats and oversized timelines are handled safely.
+    const timescale = Number(segTemplate.getAttribute('timescale') ?? 1);
+    if (!Number.isFinite(timescale) || timescale <= 0) {
+      throw new Error('Invalid DASH timescale');
+    }
+    const periodDurationSec =
+      parseIsoDurationSec(period?.getAttribute('duration')) ??
+      parseIsoDurationSec(doc.documentElement.getAttribute('mediaPresentationDuration'));
+    const periodDurationTicks = periodDurationSec !== null ? Math.round(periodDurationSec * timescale) : null;
+
     const media: string[] = [];
     const timeline = segTemplate.querySelector('SegmentTimeline');
     if (timeline) {
-      let time = 0;
-      let num = startNumber;
-      for (const s of Array.from(timeline.querySelectorAll('S'))) {
+      const sNodes = Array.from(timeline.querySelectorAll('S'));
+      const entries: Array<{ t: number | null; d: number; r: number }> = [];
+      for (const s of sNodes) {
         const tAttr = s.getAttribute('t');
-        if (tAttr !== null) time = Number(tAttr);
-        const d = Number(s.getAttribute('d') ?? 0);
-        const r = Number(s.getAttribute('r') ?? 0);
-        for (let i = 0; i <= r; i++) {
+        const t = tAttr === null ? null : Number(tAttr);
+        const d = Number(s.getAttribute('d'));
+        const rAttr = s.getAttribute('r');
+        const r = rAttr === null ? 0 : Number(rAttr);
+        if (t !== null && (!Number.isFinite(t) || t < 0)) {
+          throw new Error('Invalid DASH segment timestamp');
+        }
+        if (!Number.isFinite(d) || d <= 0) {
+          throw new Error('Invalid DASH segment duration');
+        }
+        if (!Number.isFinite(r) || !Number.isInteger(r)) {
+          throw new Error('Invalid DASH segment repeat');
+        }
+        entries.push({ t, d, r });
+      }
+
+      let time = 0;
+      let startTick: number | null = null;
+      let num = startNumber;
+      for (let idx = 0; idx < entries.length; idx++) {
+        const cur = entries[idx]!;
+        if (cur.t !== null) time = cur.t;
+        if (startTick === null) startTick = time;
+
+        let count: number;
+        if (cur.r >= 0) {
+          count = cur.r + 1;
+        } else {
+          const next = entries[idx + 1];
+          if (next) {
+            if (next.t === null || next.t <= time) {
+              throw new Error('DASH negative repeat requires a valid next S@t');
+            }
+            count = Math.ceil((next.t - time) / cur.d);
+          } else {
+            if (periodDurationTicks === null || periodDurationTicks <= 0) {
+              throw new Error('DASH negative repeat requires a valid Period or MPD duration');
+            }
+            const endTick = startTick + periodDurationTicks;
+            if (endTick <= time) {
+              throw new Error('DASH negative repeat exceeds Period duration');
+            }
+            count = Math.ceil((endTick - time) / cur.d);
+          }
+        }
+
+        if (!Number.isSafeInteger(count) || count <= 0 || media.length + count > MAX_DASH_SEGMENTS) {
+          throw new Error('DASH segment count exceeds safety limit');
+        }
+
+        for (let i = 0; i < count; i++) {
           media.push(
             resolveRelativeUrl(expandDashTemplate(mediaTmpl, { id: repId, bandwidth, number: num, time }), base),
           );
-          time += d;
+          time += cur.d;
           num++;
         }
       }
     } else {
-      const timescale = Number(segTemplate.getAttribute('timescale') ?? 1);
       const duration = Number(segTemplate.getAttribute('duration') ?? 0);
-      const totalDurationAttr = doc.documentElement.getAttribute('mediaPresentationDuration') ?? '';
-      const isoMatch = /PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?/i.exec(totalDurationAttr);
-      const totalSec = isoMatch
-        ? Number(isoMatch[1] ?? 0) * 3600 + Number(isoMatch[2] ?? 0) * 60 + Number(isoMatch[3] ?? 0)
-        : 0;
+      const totalSec = periodDurationSec ?? 0;
       const count = duration > 0 && totalSec > 0 ? Math.ceil((totalSec * timescale) / duration) : 0;
       if (count <= 0) throw new Error('DASH manifest has no segment timeline');
+      if (!Number.isSafeInteger(count) || count > MAX_DASH_SEGMENTS) {
+        throw new Error('DASH segment count exceeds safety limit');
+      }
       for (let i = 0; i < count; i++) {
         media.push(
           resolveRelativeUrl(expandDashTemplate(mediaTmpl, { id: repId, bandwidth, number: startNumber + i }), base),
@@ -409,6 +482,8 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
       .map((s) => s.getAttribute('media'))
       .filter((x): x is string => Boolean(x));
     if (!initUrl || !segUrls.length) throw new Error('DASH SegmentList incomplete');
+    // GRIFFIN: enforce the same upper segment limit for SegmentList layouts.
+    if (segUrls.length > MAX_DASH_SEGMENTS) throw new Error('DASH segment count exceeds safety limit');
     return {
       initialization: resolveRelativeUrl(initUrl, base),
       media: segUrls.map((u) => resolveRelativeUrl(u, base)),

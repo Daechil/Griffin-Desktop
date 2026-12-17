@@ -54,15 +54,27 @@ export interface ClaudeDiagnosticsEntry {
 }
 
 const MAX_ENTRIES = 50;
-const MAX_DETAIL_CHARS = 300;
-const SECRET_PATTERN = /sk-ant-[^\s"'`,;:)}]+/gi;
+const MAX_DETAIL_CHARS = 160;
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /sk-ant-[^\s"'`,;:)}]+/gi,
+  /\bbearer\s+[a-z0-9._~+/=-]{8,}/gi,
+  /(?:x-api-key|x-zarz-signature|x-zarz-session|session_secret|authorization)\s*[:=]\s*[^\s"'`,;:)}]+/gi,
+];
 
 function sanitizeDetail(detail: string | null | undefined): string | null {
   if (!detail) return null;
-  return detail
-    .replace(SECRET_PATTERN, '[redacted]')
+  let cleaned = detail;
+  for (const pattern of SECRET_PATTERNS) {
+    cleaned = cleaned.replace(pattern, '[redacted]');
+  }
+  // Strip control characters and non-ASCII text so echoed lyrics or raw upstream snippets never persist.
+  cleaned = cleaned
     .replace(/\r?\n/g, ' ')
-    .slice(0, MAX_DETAIL_CHARS);
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, MAX_DETAIL_CHARS);
 }
 
 export class ClaudeDiagnosticsLog {

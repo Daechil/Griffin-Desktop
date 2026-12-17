@@ -124,6 +124,7 @@ export interface SongMeaning {
 export type SongMeaningResult =
   | { kind: 'ready'; meaning: SongMeaning; background?: SongBackground | null }
   | { kind: 'no_key' }
+  | { kind: 'disabled' }
   | { kind: 'unavailable'; failure?: ClaudeFailure | null };
 
 export type NativeNameIpcResult =
@@ -145,6 +146,7 @@ export interface ClaudeTranslateRequest {
   widenWhenMissing?: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeTranslateResponse {
@@ -167,6 +169,7 @@ export interface ClaudeReadingRequest {
   listenerInstructions?: string;
   fresh?: boolean;
   cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeReadingResponse {
@@ -186,6 +189,7 @@ export interface ClaudeFuriganaRequest {
   sonnetStandIn: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeFuriganaResponse {
@@ -206,6 +210,8 @@ export interface ClaudeBackgroundRequest {
   model?: ClaudeModelId;
   widenWhenMissing?: boolean;
   fresh?: boolean;
+  cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeExplainSongRequest {
@@ -220,6 +226,8 @@ export interface ClaudeExplainSongRequest {
   widenWhenMissing?: boolean;
   listenerInstructions?: string;
   fresh?: boolean;
+  cacheOnly?: boolean;
+  claudeEnabled?: boolean;
 }
 
 export interface ClaudeNativeNameRequest {
@@ -232,6 +240,7 @@ export interface ClaudeNativeNameRequest {
 /** Renderer-safe IPC surface exposed on `window.bitchordDesktop.griffinClaude`. Raw API keys are NEVER exposed. */
 export interface GriffinClaudeApi {
   getStatus(): Promise<ClaudeStatus>;
+  setEnabled?(enabled: boolean): Promise<boolean>;
   setApiKey(apiKey: string): Promise<{ ok: boolean; status: ClaudeStatus }>;
   clearApiKey(): Promise<ClaudeStatus>;
   clearKeyRejection(): Promise<ClaudeStatus>;
@@ -246,7 +255,12 @@ export interface GriffinClaudeApi {
   reading(req: ClaudeReadingRequest): Promise<ClaudeReadingResponse>;
   furigana(req: ClaudeFuriganaRequest): Promise<ClaudeFuriganaResponse>;
   ensureBackground(req: ClaudeBackgroundRequest): Promise<SongBackground | null>;
-  getStoredBackground(title: string, artist: string): Promise<SongBackground | null>;
+  getStoredBackground(
+    title: string,
+    artist: string,
+    targetLanguage?: string,
+    model?: ClaudeModelId,
+  ): Promise<SongBackground | null>;
   explainSong(req: ClaudeExplainSongRequest): Promise<SongMeaningResult>;
   nativeName(req: ClaudeNativeNameRequest): Promise<NativeNameIpcResult>;
 }

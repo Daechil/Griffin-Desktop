@@ -9,6 +9,9 @@ import {
   ClaudeProxy,
   isModelGoneResponse,
   parseTranslation,
+  validateExplainSongRequest,
+  validateFuriganaRequest,
+  validateTranslateRequest,
   type FetchLike,
 } from './claudeProxy';
 import { ClaudeKeyStore, type SafeStorageLike } from './claudeStore';
@@ -402,5 +405,381 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
     expect(entries.length).toBe(2);
     expect(JSON.stringify(entries)).not.toContain('sk-ant-');
     expect(entries[0]?.detail).toContain('[redacted]');
+  });
+
+  // ---- P1-1: Claude disabled allows cache hits only, never sends paid API calls ----
+  it('blocks outbound requests across translate, furigana, background, and explainSong when Claude is disabled while still serving cache hits (P1-1)', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (JSON.stringify(body.system).includes('furigana')) {
+        return messageResponse(
+          JSON.stringify({
+            source_language: 'ja',
+            declined_reason: '',
+            translations: [{ i: 0, t: '{抜錨|ばつびょう}を{見|み}て' }],
+          }),
+        );
+      }
+      return messageResponse(
+        JSON.stringify({
+          summary: '출항의 각오를 담은 곡이에요.',
+          meaning: '새로운 항해를 떠나는 마음을 담았어요.',
+          highlights: [{ line: '抜錨を見て', note: '닻을 올린다는 뜻이에요.' }],
+        }),
+      );
+    });
+
+    const { proxy } = setup(fetchMock);
+    const furiReq = {
+      trackId: 'ja-furi-1',
+      slots: [{ lineIndex: 0, background: false, text: '抜錨を見て', sectionHeader: false }],
+      script: 'hiragana' as const,
+      model: CLAUDE_HAIKU as typeof CLAUDE_HAIKU,
+      sonnetStandIn: false,
+    };
+    const meaningReq = {
+      trackId: 'ja-mean-1',
+      title: '抜錨',
+      artist: 'ナナホシ管弦楽団',
+      lines: ['抜錨を見て', '風に乗ろう'],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU as typeof CLAUDE_HAIKU,
+    };
+
+    // Cache miss while disabled -> zero outbound calls
+    const missFuri = await proxy.furigana({ ...furiReq, claudeEnabled: false });
+    expect(missFuri.ok).toBe(false);
+    const missMeaning = await proxy.explainSong({ ...meaningReq, claudeEnabled: false });
+    expect(missMeaning).toEqual({ kind: 'disabled' });
+    const missBg = await proxy.ensureBackground({
+      title: '抜錨',
+      artist: 'ナナホシ管弦楽団',
+      targetLanguage: 'ko',
+      lyrics: ['抜錨を見て'],
+      claudeEnabled: false,
+    });
+    expect(missBg).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+
+    // Populate cache while enabled
+    const liveFuri = await proxy.furigana({ ...furiReq, claudeEnabled: true });
+    expect(liveFuri.ok).toBe(true);
+    const liveMeaning = await proxy.explainSong({ ...meaningReq, claudeEnabled: true });
+    expect(liveMeaning.kind).toBe('ready');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Disable globally in Main -> cache hits still succeed, fresh/uncached never call API
+    proxy.setEnabled(false);
+    const cachedFuri = await proxy.furigana({ ...furiReq, claudeEnabled: true, fresh: true });
+    expect(cachedFuri.ok).toBe(true);
+    expect(cachedFuri.fromCache).toBe(true);
+    const cachedMeaning = await proxy.explainSong({ ...meaningReq, claudeEnabled: true, fresh: true });
+    expect(cachedMeaning.kind).toBe('ready');
+    const uncachedTranslate = await proxy.translate({
+      trackId: 'new-track',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello world', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+      claudeEnabled: true,
+    });
+    expect(uncachedTranslate.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // ---- P1-3: Concurrent deduplication, serialized budget check, and 429 cooldown ----
+  it('deduplicates identical in-flight requests and serializes outbound budget & 429 cooldown checks (P1-3)', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let calls = 0;
+
+    const fetchMock = vi.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        await firstGate;
+        // Consume 50,000 output tokens on Sonnet ($0.50) to reach the $0.50 budget limit
+        return messageResponse(
+          JSON.stringify({ source_language: 'en', declined_reason: '', translations: [{ i: 0, t: '첫번째' }] }),
+          { inputTokens: 100, outputTokens: 50_000 },
+        );
+      }
+      return messageResponse(
+        JSON.stringify({ source_language: 'en', declined_reason: '', translations: [{ i: 0, t: '두번째' }] }),
+      );
+    });
+
+    const { proxy, usage } = setup(fetchMock);
+    usage.setMonthlyLimitUsd(0.5);
+
+    const reqA = {
+      trackId: 'dedupe-a',
+      slots: [{ lineIndex: 0, background: false, text: 'First song', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_SONNET as typeof CLAUDE_SONNET,
+      speech: 'auto' as const,
+      mode: 'natural' as const,
+      sonnetStandIn: false,
+    };
+    const reqB = {
+      ...reqA,
+      trackId: 'dedupe-b',
+      slots: [{ lineIndex: 0, background: false, text: 'Second song', sectionHeader: false }],
+    };
+
+    // Launch two identical reqA + one distinct reqB concurrently
+    const pA1 = proxy.translate(reqA);
+    const pA2 = proxy.translate(reqA);
+    const pB = proxy.translate(reqB);
+    releaseFirst();
+
+    const [rA1, rA2, rB] = await Promise.all([pA1, pA2, pB]);
+    expect(rA1.ok).toBe(true);
+    expect(rA2.ok).toBe(true);
+    expect(rA2.texts).toEqual(['첫번째']);
+    // reqB must see the updated spend from reqA and fail with BUDGET without hitting network
+    expect(rB.ok).toBe(false);
+    expect(rB.failure).toBe('BUDGET');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Also verify 429 cooldown blocks queued concurrent request
+    let release429!: () => void;
+    const gate429 = new Promise<void>((r) => {
+      release429 = r;
+    });
+    const fetch429 = vi.fn(async () => {
+      await gate429;
+      return new Response('{"error":{"type":"rate_limit_error","message":"limit"}}', { status: 429 });
+    });
+    const env2 = setup(fetch429);
+    const q1 = env2.proxy.translate(reqA);
+    const q2 = env2.proxy.translate(reqB);
+    release429();
+    const [res1, res2] = await Promise.all([q1, q2]);
+    expect(res1.failure).toBe('RATE_LIMIT');
+    expect(res2.failure).toBe('COOLDOWN');
+    expect(fetch429).toHaveBeenCalledTimes(1);
+  });
+
+  // ---- P1-4: Never leak raw upstream error body, echoed lyrics, or exception text into diagnostics ----
+  it('redacts and strips raw upstream error bodies, echoed lyrics, and exception messages from diagnostics (P1-4)', async () => {
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              message: 'Echoed copyrighted lyric: 抜錨を見て SECRET_BODY_TOKEN',
+            },
+          }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        messageResponse(
+          JSON.stringify({
+            source_language: 'ja',
+            declined_reason: 'Cannot translate copyrighted text 抜錨を見て',
+            translations: [],
+          }),
+        ),
+      )
+      .mockRejectedValueOnce(new Error('ECONNRESET leaking Bearer supersecrettoken12345 抜錨を見て'));
+
+    const { proxy, diagnostics } = setup(fetchMock);
+    const baseReq = {
+      trackId: 'diag-leak',
+      slots: [{ lineIndex: 0, background: false, text: '抜錨を見て', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU as typeof CLAUDE_HAIKU,
+      speech: 'auto' as const,
+      mode: 'natural' as const,
+      sonnetStandIn: false,
+      fresh: true,
+    };
+
+    await proxy.translate(baseReq);
+    await proxy.translate({ ...baseReq, trackId: 'diag-leak-2' });
+    await proxy.translate({ ...baseReq, trackId: 'diag-leak-3' });
+
+    const serialized = JSON.stringify(diagnostics.list());
+    expect(serialized).not.toContain('抜錨を見て');
+    expect(serialized).not.toContain('SECRET_BODY_TOKEN');
+    expect(serialized).not.toContain('supersecrettoken12345');
+    expect(serialized).not.toContain('ECONNRESET');
+    expect(diagnostics.list().map((e) => e.detail)).toEqual([
+      'network_error',
+      'declined_by_model',
+      'invalid_request_error',
+    ]);
+  });
+
+  // ---- P2-1: Strict Claude IPC/Proxy input validation ----
+  it('strictly validates model allowlist, payload shape, string limits, and array bounds (P2-1)', async () => {
+    const fetchMock = vi.fn();
+    const { proxy } = setup(fetchMock);
+
+    expect(
+      validateTranslateRequest({
+        trackId: 't1',
+        slots: [{ lineIndex: 0, background: false, text: 'hi', sectionHeader: false }],
+        targetLanguage: 'ko',
+        model: 'claude-opus-5-5', // unsupported model
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      validateTranslateRequest({
+        trackId: 't1',
+        slots: Array.from({ length: 501 }, (_, i) => ({
+          lineIndex: i,
+          background: false,
+          text: 'x',
+          sectionHeader: false,
+        })),
+        targetLanguage: 'ko',
+        model: CLAUDE_HAIKU,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      validateFuriganaRequest({
+        trackId: 't1',
+        slots: [{ lineIndex: 0, background: false, text: '抜錨', sectionHeader: false }],
+        script: 'katakana', // invalid script
+        model: CLAUDE_HAIKU,
+        sonnetStandIn: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      validateExplainSongRequest({
+        trackId: 't1',
+        title: 'A'.repeat(301),
+        artist: 'B',
+        lines: ['line'],
+        targetLanguage: 'ko',
+        model: CLAUDE_HAIKU,
+      }),
+    ).toBeNull();
+
+    const badRes = await proxy.translate({
+      trackId: 't1',
+      slots: [{ lineIndex: 0, background: false, text: 'hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: 'evil-model' as typeof CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(badRes).toEqual({ ok: false, failure: 'BAD_REQUEST' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // ---- P2-5: Complete cache keys across model, listenerInstructions, locale, and lyrics hash ----
+  it('keys translation, background, and meaning caches by model, listenerInstructions, locale, and lyrics text (P2-5)', async () => {
+    let callNum = 0;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      callNum++;
+      const body = JSON.parse(String(init?.body));
+      const system = String(body.system);
+      if (system.includes('You research one song')) {
+        const lang = system.includes('(ko)') ? 'ko' : 'en';
+        return messageResponse(
+          JSON.stringify({
+            found: true,
+            background: `Background in ${lang} #${callNum}`,
+            notes: [],
+            title: '',
+            confidence: 'high',
+            sources: ['wikipedia.org'],
+          }),
+        );
+      }
+      if (system.includes('short, insightful song explanations')) {
+        return messageResponse(
+          JSON.stringify({
+            summary: `Summary #${callNum}`,
+            meaning: `Meaning #${callNum}`,
+            highlights: [],
+          }),
+        );
+      }
+      return messageResponse(
+        JSON.stringify({
+          source_language: 'en',
+          declined_reason: '',
+          translations: [{ i: 0, t: `Tr #${callNum} (${body.model})` }],
+        }),
+      );
+    });
+
+    const { proxy } = setup(fetchMock);
+
+    // 1. Model & listenerInstructions must not collide in translate cache
+    const baseTr = {
+      trackId: 'k1',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello world', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU as typeof CLAUDE_HAIKU,
+      speech: 'auto' as const,
+      mode: 'natural' as const,
+      sonnetStandIn: false,
+    };
+    const trHaiku = await proxy.translate(baseTr);
+    const trSonnet = await proxy.translate({ ...baseTr, model: CLAUDE_SONNET });
+    const trCustom = await proxy.translate({ ...baseTr, listenerInstructions: 'use poetic tone' });
+    expect(trHaiku.texts).not.toEqual(trSonnet.texts);
+    expect(trHaiku.texts).not.toEqual(trCustom.texts);
+    expect(trSonnet.fromCache).toBe(false);
+    expect(trCustom.fromCache).toBe(false);
+
+    // 2. Background cache must separate targetLanguage ('ko' vs 'en')
+    const bgKo = await proxy.ensureBackground({
+      title: 'Song X',
+      artist: 'Artist Y',
+      targetLanguage: 'ko',
+      lyrics: ['line 1'],
+    });
+    const bgEn = await proxy.ensureBackground({
+      title: 'Song X',
+      artist: 'Artist Y',
+      targetLanguage: 'en',
+      lyrics: ['line 1'],
+    });
+    expect(bgKo?.background).toContain('in ko');
+    expect(bgEn?.background).toContain('in en');
+
+    // 3. Meaning cache must separate changed lyrics text for the same trackId
+    const m1 = await proxy.explainSong({
+      trackId: 'same-id',
+      title: 'Song X',
+      artist: 'Artist Y',
+      lines: ['Original lyric line'],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+    });
+    const m2 = await proxy.explainSong({
+      trackId: 'same-id',
+      title: 'Song X',
+      artist: 'Artist Y',
+      lines: ['Corrected lyric line'],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+    });
+    expect(m1.kind === 'ready' && m2.kind === 'ready').toBe(true);
+    if (m1.kind === 'ready' && m2.kind === 'ready') {
+      expect(m1.meaning.summary).not.toBe(m2.meaning.summary);
+    }
   });
 });

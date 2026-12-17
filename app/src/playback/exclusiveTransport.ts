@@ -68,6 +68,8 @@ export async function prepareExclusiveAddonPayload(
   }
   if (resolved.transport === 'dash' || resolved.transport === 'hls') {
     const assembled = await fetchManifestAudio(resolved.url, resolved.transport, resolved.format.codec, () => {}, signal);
+    // GRIFFIN: refuse empty assembled manifest buffers before handing bytes to WASAPI exclusive playback.
+    if (assembled.bytes.byteLength === 0) throw new Error('Assembled manifest audio is empty');
     return { bytes: assembled.bytes };
   }
   const response = await fetch(resolved.url, { credentials: 'omit', signal });

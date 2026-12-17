@@ -96,8 +96,7 @@ export class ClaudeKeyStore {
   setApiKey(rawKey: string): boolean {
     const cleaned = cleanApiKey(rawKey.trim());
     if (!cleaned) {
-      this.clearApiKey();
-      return true;
+      return this.clearApiKey();
     }
 
     if (!this.crypto.isEncryptionAvailable()) {
@@ -130,13 +129,16 @@ export class ClaudeKeyStore {
     return true;
   }
 
-  clearApiKey(): void {
+  clearApiKey(): boolean {
     const nextData: ClaudeStoreFile = { version: 1 };
+    if (!this.flushToDisk(nextData, 'delete')) {
+      return false;
+    }
     this.data = nextData;
     this.cachedKey = '';
     this.rejectedKey = null;
     this.persistErrorMsg = null;
-    this.flushToDisk(nextData);
+    return true;
   }
 
   rejectKey(key: string): void {
@@ -184,7 +186,7 @@ export class ClaudeKeyStore {
     }
   }
 
-  private flushToDisk(nextData: ClaudeStoreFile): boolean {
+  private flushToDisk(nextData: ClaudeStoreFile, operation: 'write' | 'delete' = 'write'): boolean {
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const tmpPath = `${this.filePath}.tmp`;
@@ -192,7 +194,10 @@ export class ClaudeKeyStore {
       renameSync(tmpPath, this.filePath);
       return true;
     } catch {
-      this.persistErrorMsg = 'Failed to write Claude API key store to disk; existing key preserved';
+      this.persistErrorMsg =
+        operation === 'delete'
+          ? 'Failed to delete Claude API key from disk; existing key still stored'
+          : 'Failed to write Claude API key store to disk; existing key preserved';
       return false;
     }
   }

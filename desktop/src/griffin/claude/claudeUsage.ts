@@ -151,6 +151,8 @@ export class ClaudeUsageTracker {
   private usage: ClaudeUsageData;
   private monthlyLimitUsd: number = DEFAULT_LIMIT_USD;
   private dirty = false;
+  private reservationSeq = 0;
+  private readonly reservations = new Map<number, number>();
 
   constructor(options: ClaudeUsageOptions) {
     this.filePath = options.filePath;
@@ -212,9 +214,39 @@ export class ClaudeUsageTracker {
     return this.snapshot();
   }
 
+  private reservedUsdTotal(): number {
+    let sum = 0;
+    for (const amount of this.reservations.values()) sum += amount;
+    return sum;
+  }
+
+  /**
+   * Atomically reserves estimated in-flight USD against the monthly cap before sending a request.
+   * Returns a release handle if budget allows, or `null` if over budget.
+   */
+  tryReserveBudget(estimatedUsd = 0): (() => void) | null {
+    this.rolloverIfNeeded();
+    const safeEstimate = Number.isFinite(estimatedUsd) && estimatedUsd > 0 ? estimatedUsd : 0;
+    const current = computeEstimatedUsd(this.usage) + this.reservedUsdTotal();
+    if (this.monthlyLimitUsd > 0 && current >= this.monthlyLimitUsd) {
+      return null;
+    }
+    const id = ++this.reservationSeq;
+    this.reservations.set(id, safeEstimate);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.reservations.delete(id);
+    };
+  }
+
   isOverBudget(): boolean {
     this.rolloverIfNeeded();
-    return this.monthlyLimitUsd > 0 && computeEstimatedUsd(this.usage) >= this.monthlyLimitUsd;
+    return (
+      this.monthlyLimitUsd > 0 &&
+      computeEstimatedUsd(this.usage) + this.reservedUsdTotal() >= this.monthlyLimitUsd
+    );
   }
 
   snapshot(): ClaudeUsageSnapshot {
