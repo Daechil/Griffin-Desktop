@@ -566,6 +566,8 @@ export const en = {
   'aiLyrics.statusSaved': 'Encrypted & saved',
   'aiLyrics.statusNotSet': 'Not set',
   'aiLyrics.keyPlaceholderReplace': 'Enter new sk-ant-... key to replace',
+  'aiLyrics.keyInvalidChars': 'Enter a valid ASCII API key. Your existing saved key was preserved.',
+  'aiLyrics.keyTooLong': 'API key is too long (maximum 512 characters). Your existing saved key was preserved.',
   'aiLyrics.keyRejectedNote': 'Anthropic rejected this key or its credit balance is empty.',
   'aiLyrics.persistUnavailable': 'OS secure storage is unavailable; your existing Claude API key was preserved.',
   'aiLyrics.persistEncryptFailed': 'Failed to encrypt the Claude API key; your existing key was preserved.',

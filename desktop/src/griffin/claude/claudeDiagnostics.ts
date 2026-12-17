@@ -54,27 +54,157 @@ export interface ClaudeDiagnosticsEntry {
 }
 
 const MAX_ENTRIES = 50;
-const MAX_DETAIL_CHARS = 160;
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /sk-ant-[^\s"'`,;:)}]+/gi,
-  /\bbearer\s+[a-z0-9._~+/=-]{8,}/gi,
-  /(?:x-api-key|x-zarz-signature|x-zarz-session|session_secret|authorization)\s*[:=]\s*[^\s"'`,;:)}]+/gi,
+
+const ALLOWED_PURPOSES: ReadonlySet<string> = new Set([
+  PURPOSE_TRANSLATE,
+  PURPOSE_MEANING,
+  PURPOSE_ORIGINAL_NAME,
+  PURPOSE_READING,
+  PURPOSE_BACKGROUND,
+  PURPOSE_FURIGANA,
+]);
+
+const ALLOWED_FAILURES: ReadonlySet<ClaudeFailure> = new Set([
+  'COOLDOWN',
+  'BUDGET',
+  'DAILY_BUDGET',
+  'KEY_REJECTED',
+  'NO_CREDIT',
+  'RATE_LIMIT',
+  'OVERLOADED',
+  'SERVER_ERROR',
+  'BAD_REQUEST',
+  'MODEL_GONE',
+  'TIMEOUT',
+  'NETWORK',
+  'REFUSAL',
+  'CUT_OFF',
+  'LINE_MISMATCH',
+  'BAD_ANSWER',
+  'ERROR',
+]);
+
+const ALLOWED_STOP_REASONS: ReadonlySet<string> = new Set([
+  'end_turn',
+  'max_tokens',
+  'stop_sequence',
+  'tool_use',
+  'pause_turn',
+  'refusal',
+  'model_context_window_exceeded',
+  'unknown_stop_reason',
+]);
+
+const ALLOWED_MODELS: ReadonlySet<string> = new Set([
+  'claude-haiku-5-5',
+  'claude-sonnet-5-5',
+]);
+
+const ALLOWED_DETAIL_LITERALS: ReadonlySet<string> = new Set([
+  'every line blank',
+  'declined_by_model',
+  'no_text_block',
+  'parse_exception',
+  'background_unreadable',
+  'meaning_fields_missing',
+  'meaning_json_invalid',
+  'invalid_json',
+  'timeout',
+  'network_type_error',
+  'network_error',
+  'not sent: key_rejected',
+  'not sent: monthly_budget_reached',
+  'refusal_other',
+  // Anthropic fixed error & refusal codes
+  'invalid_request_error',
+  'authentication_error',
+  'permission_error',
+  'not_found_error',
+  'request_too_large',
+  'rate_limit_error',
+  'api_error',
+  'overloaded_error',
+  'billing_error',
+  'cyber',
+  'bio',
+  'safety',
+  'copyright',
+  'policy',
+]);
+
+const ALLOWED_DETAIL_PATTERNS: readonly RegExp[] = [
+  /^not sent: cooldown_\d{1,6}s$/,
+  /^http_\d{3}$/,
+  /^same sentence on \d{1,6} lines for \d{1,6} different original lines$/,
+  /^not a JSON object \(\d{1,7} chars\)$/,
+  /^keyed answer missing \d{1,6} keys \(first: \d{1,6}(?:, \d{1,6}){0,4}\)$/,
+  /^keyed answer: \d{1,6} values hold several lines, \d{1,6} are blank$/,
+  /^(?:repaired: )?items=\d{1,6}, joined=\d{1,6}, out of range=\d{1,6}, missing=\d{1,6}$/,
+  /^(?:repaired: )?items=\d{1,6}, line breaks inside=\d{1,6}, split=\d{1,6}$/,
+  /^"translations" is (?:missing|string|number|boolean|object|undefined|bigint|symbol|function)$/,
 ];
 
-function sanitizeDetail(detail: string | null | undefined): string | null {
-  if (!detail) return null;
-  let cleaned = detail;
-  for (const pattern of SECRET_PATTERNS) {
-    cleaned = cleaned.replace(pattern, '[redacted]');
+/** Normalizes upstream `stop_reason` to a fixed safe enum/code, stripping arbitrary text (A2). */
+export function sanitizeStopReason(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return ALLOWED_STOP_REASONS.has(trimmed) ? trimmed : 'unknown_stop_reason';
+}
+
+/** Keeps ONLY fixed internal diagnostic codes/templates, stripping all arbitrary upstream strings (A2). */
+export function sanitizeDiagnosticDetail(detail: unknown): string | null {
+  if (typeof detail !== 'string') return null;
+  const trimmed = detail.trim();
+  if (!trimmed) return null;
+  if (ALLOWED_DETAIL_LITERALS.has(trimmed)) return trimmed;
+  for (const pattern of ALLOWED_DETAIL_PATTERNS) {
+    if (pattern.test(trimmed)) return trimmed;
   }
-  // Strip control characters and non-ASCII text so echoed lyrics or raw upstream snippets never persist.
-  cleaned = cleaned
-    .replace(/\r?\n/g, ' ')
-    .replace(/[^\x20-\x7e]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return null;
-  return cleaned.slice(0, MAX_DETAIL_CHARS);
+  return null;
+}
+
+function safeNonNegInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const n = Math.trunc(value);
+  return n >= 0 ? n : null;
+}
+
+function safeHttpCode(value: unknown): number | null {
+  const n = safeNonNegInt(value);
+  return n !== null && n >= 100 && n <= 599 ? n : null;
+}
+
+/** Reconstructs strictly allowlisted diagnostic fields on BOTH write and disk load (A2). */
+export function reconstructDiagnosticsEntry(raw: unknown): ClaudeDiagnosticsEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  if (typeof src.at !== 'number' || !Number.isFinite(src.at) || src.at < 0) return null;
+
+  const purpose = typeof src.purpose === 'string' && ALLOWED_PURPOSES.has(src.purpose) ? src.purpose : 'unknown';
+  const model = typeof src.model === 'string' && ALLOWED_MODELS.has(src.model) ? src.model : 'unknown';
+  const failure =
+    typeof src.failure === 'string' && ALLOWED_FAILURES.has(src.failure as ClaudeFailure)
+      ? (src.failure as ClaudeFailure)
+      : null;
+
+  return {
+    at: Math.trunc(src.at),
+    purpose,
+    model,
+    failure,
+    httpCode: safeHttpCode(src.httpCode),
+    stopReason: sanitizeStopReason(src.stopReason),
+    elapsedMs: safeNonNegInt(src.elapsedMs) ?? 0,
+    linesAsked: safeNonNegInt(src.linesAsked),
+    linesGot: safeNonNegInt(src.linesGot),
+    inputTokens: safeNonNegInt(src.inputTokens),
+    outputTokens: safeNonNegInt(src.outputTokens),
+    searches: safeNonNegInt(src.searches),
+    cacheRead: safeNonNegInt(src.cacheRead),
+    cacheWrite: safeNonNegInt(src.cacheWrite),
+    detail: sanitizeDiagnosticDetail(src.detail),
+  };
 }
 
 export class ClaudeDiagnosticsLog {
@@ -88,15 +218,13 @@ export class ClaudeDiagnosticsLog {
 
   list(): ClaudeDiagnosticsEntry[] {
     this.ensureLoaded();
-    return [...this.entries];
+    return this.entries.map((entry) => ({ ...entry }));
   }
 
   record(entry: ClaudeDiagnosticsEntry): void {
     this.ensureLoaded();
-    const cleaned: ClaudeDiagnosticsEntry = {
-      ...entry,
-      detail: sanitizeDetail(entry.detail),
-    };
+    const cleaned = reconstructDiagnosticsEntry(entry);
+    if (!cleaned) return;
     this.entries = [cleaned, ...this.entries].slice(0, MAX_ENTRIES);
     this.save();
   }
@@ -114,12 +242,11 @@ export class ClaudeDiagnosticsLog {
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown;
       if (Array.isArray(parsed)) {
-        const disk = parsed
-          .filter(
-            (item): item is ClaudeDiagnosticsEntry =>
-              Boolean(item && typeof item === 'object' && typeof (item as ClaudeDiagnosticsEntry).at === 'number'),
-          )
-          .map((item) => ({ ...item, detail: sanitizeDetail(item.detail) }));
+        const disk: ClaudeDiagnosticsEntry[] = [];
+        for (const item of parsed) {
+          const clean = reconstructDiagnosticsEntry(item);
+          if (clean) disk.push(clean);
+        }
         this.entries = [...this.entries, ...disk].slice(0, MAX_ENTRIES);
       }
     } catch {

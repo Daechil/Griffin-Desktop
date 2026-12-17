@@ -54,6 +54,23 @@ describe('griffin updateSemver', () => {
         'v3.0.0-beta.2',
       ),
     ).toBe(false);
+    // B5: CDN hosts must NEVER be accepted as initial release asset URLs (redirect-only)
+    expect(
+      isAssetUrlBoundToRelease(
+        'https://objects.githubusercontent.com/github-production-release-asset/Griffin-3.0.0-beta.2-windows-x64-setup.exe',
+        'Griffin-3.0.0-beta.2-windows-x64-setup.exe',
+        'v3.0.0-beta.2',
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedDownloadUrl('https://objects.githubusercontent.com/file.exe', { allowCdn: false }),
+    ).toBe(false);
+    expect(
+      isAllowedDownloadUrl('https://release-assets.githubusercontent.com/file.exe', { allowCdn: false }),
+    ).toBe(false);
+    // B5: strict 3-part SemVer option rejects 2-part tags while preserving 2-part compare compatibility
+    expect(parseSemver('v3.1', { requireThreePartCore: true })).toBeNull();
+    expect(parseSemver('v3.1.0', { requireThreePartCore: true })).toEqual({ core: [3, 1, 0], preRelease: [] });
 
     expect(hasVerifiedAssetIntegrity({ size: 1024, sha256: 'a'.repeat(64) })).toBe(true);
     expect(hasVerifiedAssetIntegrity({ size: 0, sha256: 'a'.repeat(64) })).toBe(false);

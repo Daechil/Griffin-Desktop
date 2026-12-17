@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,10 +11,15 @@ const state = vi.hoisted(() => ({
   isPackaged: false,
   betaUpdates: true,
   fetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+  spawnMock: vi.fn(),
   showItemInFolder: vi.fn(),
   openPath: vi.fn(),
   quit: vi.fn(),
   betaListeners: new Set<(on: boolean) => void>(),
+}));
+
+vi.mock('node:child_process', () => ({
+  spawn: (...args: unknown[]) => state.spawnMock(...args),
 }));
 
 vi.mock('electron', () => ({
@@ -60,6 +66,7 @@ vi.mock('./windows', () => ({
 const {
   cancelDownload,
   checkForUpdate,
+  getReadyFileForTest,
   getUpdateSnapshotForTest,
   handleUpdateChannelChange,
   install,
@@ -112,6 +119,7 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
     state.isPackaged = false;
     state.betaUpdates = true;
     state.fetchMock.mockReset();
+    state.spawnMock.mockReset();
     state.showItemInFolder.mockReset();
     state.openPath.mockReset();
     state.quit.mockReset();
@@ -144,8 +152,10 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
 
     await startDownload();
     expect(getUpdateSnapshotForTest().download.state).toBe('ready');
-    const readyPath = join(state.userDataDir, 'updates', betaAssetName);
-    expect(existsSync(readyPath)).toBe(true);
+    const readyPath = getReadyFileForTest();
+    expect(readyPath).toBeTruthy();
+    expect(readyPath!.endsWith(betaAssetName)).toBe(true);
+    expect(existsSync(readyPath!)).toBe(true);
 
     // 2) Start a slow beta check, then turn betaUpdates OFF before it finishes
     let resolveStaleBeta!: (res: Response) => void;
@@ -227,12 +237,13 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
     await p1;
 
     expect(getUpdateSnapshotForTest().download.state).toBe('ready');
-    const targetPath = join(state.userDataDir, 'updates', assetName);
-    expect(existsSync(targetPath)).toBe(true);
-    expect(new Uint8Array(readFileSync(targetPath))).toEqual(bytes);
+    const targetPath = getReadyFileForTest();
+    expect(targetPath).toBeTruthy();
+    expect(existsSync(targetPath!)).toBe(true);
+    expect(new Uint8Array(readFileSync(targetPath!))).toEqual(bytes);
   });
 
-  it('prevents emitting ready when cancelled after final chunk read and preserves existing target on failed download (P1-10)', async () => {
+  it('prevents emitting ready when cancelled after final chunk read and preserves existing target on failed download (P1-10, B2)', async () => {
     const validBytes = new Uint8Array([1, 2, 3, 4]);
     const corruptBytes = new Uint8Array([9, 9, 9, 9]);
     const assetName =
@@ -246,12 +257,12 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
     state.fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([betaRelease]), { status: 200 }));
     await checkForUpdate();
 
-    // Pre-populate an existing target file to verify it stays intact when a new download fails SHA-256 verification.
-    const updatesDir = join(state.userDataDir, 'updates');
-    const targetPath = join(updatesDir, assetName);
+    // First download populates a verified per-attempt file.
     state.fetchMock.mockResolvedValueOnce(streamResponse([validBytes]));
     await startDownload();
-    expect(readFileSync(targetPath)).toEqual(Buffer.from(validBytes));
+    const firstReady = getReadyFileForTest();
+    expect(firstReady).toBeTruthy();
+    expect(readFileSync(firstReady!)).toEqual(Buffer.from(validBytes));
 
     // Re-publish same URL with a DIFFERENT SHA-256 digest (P2-3): must invalidate previous ready state!
     const newExpected = new Uint8Array([5, 6, 7, 8]);
@@ -261,16 +272,18 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
     expect(getUpdateSnapshotForTest().download.state).toBe('idle');
     expect(getUpdateSnapshotForTest().available?.asset?.sha256).toBe(sha256Of(newExpected));
 
-    // Place a pre-existing target file on disk: a failed download must preserve it until atomic swap succeeds (P1-10)
-    writeFileSync(targetPath, validBytes);
+    // Place a pre-existing unrelated file on disk: a failed download must preserve it and clean up its own attempt dir (B2)
+    const sentinelPath = join(state.userDataDir, 'updates', 'sentinel.bin');
+    writeFileSync(sentinelPath, validBytes);
 
-    // Download corrupt bytes -> fails SHA-256, and existing target file on disk is still preserved!
+    // Download corrupt bytes -> fails SHA-256, sentinel preserved, no leftover attempt dir!
     state.fetchMock.mockResolvedValueOnce(streamResponse([corruptBytes]));
     await startDownload();
     expect(getUpdateSnapshotForTest().download.state).toBe('failed');
-    expect(readFileSync(targetPath)).toEqual(Buffer.from(validBytes));
+    expect(readFileSync(sentinelPath)).toEqual(Buffer.from(validBytes));
+    expect(readdirSync(join(state.userDataDir, 'updates'))).toEqual(['sentinel.bin']);
 
-    // Cancel right as the final read completes (after final data chunk, on EOF pull) -> must NOT transition to ready
+    // Cancel right as the final read completes (after final data chunk, on EOF pull) -> must NOT transition to ready or leave attempt files
     state.fetchMock.mockImplementationOnce(async () => {
       let sent = false;
       const body = new ReadableStream<Uint8Array>({
@@ -288,9 +301,11 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
     });
     await startDownload();
     expect(getUpdateSnapshotForTest().download.state).toBe('idle');
+    expect(getReadyFileForTest()).toBeNull();
+    expect(readdirSync(join(state.userDataDir, 'updates'))).toEqual(['sentinel.bin']);
   });
 
-  it('catches mkdir/WriteStream open errors cleanly without unhandled rejection (P1-10)', async () => {
+  it('aborts network signal and cancels response body cleanly when mkdir/open fails (P1-10, B2)', async () => {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     const assetName =
       process.platform === 'win32'
@@ -305,9 +320,87 @@ describe('updates.ts P1-9, P1-10, and P2-3 regressions', () => {
 
     // Block `updates` directory creation by placing a regular file where the directory must be created.
     writeFileSync(join(state.userDataDir, 'updates'), 'not-a-directory');
-    state.fetchMock.mockResolvedValueOnce(streamResponse([bytes]));
+    let capturedSignal: AbortSignal | undefined;
+    let bodyCancelled = false;
+    state.fetchMock.mockImplementationOnce(async (_url, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          bodyCancelled = true;
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
 
     await startDownload();
     expect(getUpdateSnapshotForTest().download.state).toBe('failed');
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(bodyCancelled).toBe(true);
+  });
+
+  it('allows GitHub Asset CDN on redirects only, never as initial URL (B5)', async () => {
+    const bytes = new Uint8Array([7, 8, 9, 10]);
+    const assetName =
+      process.platform === 'win32'
+        ? 'Griffin-3.0.0-beta.2-windows-x64-setup.exe'
+        : process.platform === 'darwin'
+          ? 'Griffin-3.0.0-beta.2-mac-x64.dmg'
+          : 'Griffin-3.0.0-beta.2-linux-amd64.deb';
+    const betaRelease = makeReleasePayload('v3.0.0-beta.2', assetName, bytes, true);
+
+    state.fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify([betaRelease]), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://objects.githubusercontent.com/github-production-release-asset/file.exe' },
+        }),
+      )
+      .mockResolvedValueOnce(streamResponse([bytes]));
+
+    await checkForUpdate();
+    await startDownload();
+    expect(getUpdateSnapshotForTest().download.state).toBe('ready');
+    expect(state.fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for spawn confirmation before calling app.quit() and preserves app + failed retry state on spawn error (B11)', async () => {
+    if (process.platform !== 'win32') return;
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const assetName = 'Griffin-3.0.0-beta.2-windows-x64-setup.exe';
+    const betaRelease = makeReleasePayload('v3.0.0-beta.2', assetName, bytes, true);
+
+    state.fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify([betaRelease]), { status: 200 }))
+      .mockResolvedValueOnce(streamResponse([bytes]));
+
+    await checkForUpdate();
+    await startDownload();
+    expect(getUpdateSnapshotForTest().download.state).toBe('ready');
+
+    state.isPackaged = true;
+
+    // 1) Async spawn 'error' event -> must NOT quit app, must set failed state for Retry, no unhandled error
+    const failingChild = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    state.spawnMock.mockImplementationOnce(() => {
+      queueMicrotask(() => failingChild.emit('error', Object.assign(new Error('EACCES'), { code: 'EACCES' })));
+      return failingChild;
+    });
+    expect(await install()).toBe(false);
+    expect(state.quit).not.toHaveBeenCalled();
+    expect(failingChild.unref).not.toHaveBeenCalled();
+    expect(getUpdateSnapshotForTest().download.state).toBe('failed');
+
+    // 2) Re-download and succeed on 'spawn' -> calls unref() and app.quit()
+    state.fetchMock.mockResolvedValueOnce(streamResponse([bytes]));
+    await startDownload();
+    const okChild = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    state.spawnMock.mockImplementationOnce(() => {
+      queueMicrotask(() => okChild.emit('spawn'));
+      return okChild;
+    });
+    expect(await install()).toBe(true);
+    expect(okChild.unref).toHaveBeenCalledTimes(1);
+    expect(state.quit).toHaveBeenCalledTimes(1);
   });
 });

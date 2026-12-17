@@ -2,8 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { LosslessManager } from './losslessManager';
+import { QobuzProvider, TidalProvider } from './losslessProviders';
 import { LosslessConfigStore, type SafeStorageLike } from './losslessStore';
-import { VerificationRequiredError, ZarzError } from './zarzProtocol';
+import { VerificationRequiredError, ZarzError, ZarzTimeoutError } from './zarzProtocol';
 import { ZarzSession, type ZarzFetch, type ZarzSessionStorage } from './zarzSession';
 
 function memoryStorage(initial: Record<string, string> = {}): ZarzSessionStorage & { data: Record<string, string | null> } {
@@ -346,5 +348,103 @@ describe('ZarzSession', () => {
     const persisted = JSON.parse(storage.data['zarz_session_tidal-web']!) as Record<string, string>;
     expect(persisted.session_id).toBe('');
     expect(persisted.session_secret).toBe('');
+  });
+
+  it('distinguishes internal call timeout (ZarzTimeoutError) from external cancellation and keeps relayUrl out of snapshots (B4, B9)', async () => {
+    const storage = memoryStorage();
+    const abortingFetch = vi.fn<ZarzFetch>(async (_url, init) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener(
+          'abort',
+          () => {
+            const err = new Error('The operation was aborted.');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+    });
+
+    // 1) Internal timeout -> throws ZarzTimeoutError (NOT generic AbortError)
+    const timedOutSession = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: abortingFetch,
+      callTimeoutMs: 25,
+    });
+    await expect(timedOutSession.verificationUrl('http://127.0.0.1:40000/session-grant/abc')).rejects.toBeInstanceOf(
+      ZarzTimeoutError,
+    );
+
+    // 2) External cancellation -> throws AbortError (NOT ZarzTimeoutError)
+    const extAbort = new AbortController();
+    const cancelledPromise = timedOutSession.verificationUrl(
+      'http://127.0.0.1:40000/session-grant/abc',
+      extAbort.signal,
+    );
+    extAbort.abort();
+    await expect(cancelledPromise).rejects.toMatchObject({ name: 'AbortError' });
+
+    // 3) LosslessManager: keeps nonce-bearing relayUrl strictly in Main (hasRelayUrl boolean only) and enters error state on ZarzTimeoutError
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-lossless-b4-b9-'));
+    try {
+      const configStore = new LosslessConfigStore({
+        filePath: join(dir, 'lossless.json'),
+        crypto: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s) => Buffer.from(s, 'utf8'),
+          decryptString: (b) => b.toString('utf8'),
+        },
+      });
+      const copied: string[] = [];
+      const opened: string[] = [];
+      const tidalProvider = new TidalProvider({ session: timedOutSession, fetchImpl: abortingFetch });
+      const qobuzProvider = new QobuzProvider({ session: timedOutSession, fetchImpl: abortingFetch });
+
+      let rejectRun!: (err: unknown) => void;
+      const mgr = new LosslessManager({
+        store: configStore,
+        tidal: tidalProvider,
+        qobuz: qobuzProvider,
+        openExternal: async (url) => {
+          opened.push(url);
+        },
+        copyText: (text) => {
+          copied.push(text);
+          return true;
+        },
+        verifyRunner: async ({ onRelayReady, onStage }) => {
+          onRelayReady('http://127.0.0.1:47291/?t=secret-nonce-xyz');
+          onStage('WAITING_BROWSER');
+          return await new Promise((_resolve, reject) => {
+            rejectRun = reject;
+          });
+        },
+      });
+
+      mgr.setEnabled('tidal', true);
+      await new Promise((r) => setTimeout(r, 10));
+
+      const snap = mgr.snapshot();
+      expect(snap.pending?.hasRelayUrl).toBe(true);
+      expect(JSON.stringify(snap)).not.toContain('secret-nonce-xyz');
+      expect(mgr.copyRelayUrl()).toBe(true);
+      expect(copied).toEqual(['http://127.0.0.1:47291/?t=secret-nonce-xyz']);
+      expect(await mgr.reopenBrowser()).toBe(true);
+      expect(opened).toEqual(['http://127.0.0.1:47291/?t=secret-nonce-xyz']);
+
+      // Simulate internal 30s timeout -> must populate pending.error so LosslessVerifyHost renders Retry!
+      rejectRun(new ZarzTimeoutError('Verification request timed out'));
+      await new Promise((r) => setTimeout(r, 10));
+
+      const failedSnap = mgr.snapshot();
+      expect(failedSnap.pending).not.toBeNull();
+      expect(failedSnap.pending?.error).toBeTruthy();
+      expect(failedSnap.pending?.hasRelayUrl).toBe(false);
+      mgr.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

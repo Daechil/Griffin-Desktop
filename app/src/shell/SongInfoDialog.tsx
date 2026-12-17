@@ -88,7 +88,8 @@ function SongInfoCard({ track }: { track: Track }) {
       t('songInfo.duration'),
       track.durationSec || playing?.durationSec ? formatDuration(track.durationSec ?? playing!.durationSec) : null,
     ],
-    [t('songInfo.explicit'), track.explicit ? t('songInfo.yes') : null],
+    // GRIFFIN: render explicit only when explicitly true (A4)
+    [t('songInfo.explicit'), track.explicit === true ? t('songInfo.yes') : null],
     [t('songInfo.plays'), track.plays],
     [isAddonSource ? t('songInfo.sourceId') : t('songInfo.videoId'), track.videoId, true],
     [t('songInfo.playingId'), playing && playing.videoId !== track.videoId ? playing.videoId : null, true],

@@ -213,9 +213,26 @@ describe('updateRelease', () => {
         'x64',
       )?.asset,
     ).toBeNull();
-    // Malformed SemVer tags (leading zeros, 4-part) are rejected
+    // Malformed SemVer tags (leading zeros, 2-part, 4-part) are rejected for release tags (B5)
     expect(readRelease(release({ tag_name: 'v03.0.0' }), '2.2.0', 'nsis', 'x64')).toBeNull();
     expect(readRelease(release({ tag_name: 'v3.0.0-beta.01' }), '2.2.0', 'nsis', 'x64', { includeBeta: true })).toBeNull();
+    expect(readRelease(release({ tag_name: 'v3.1' }), '2.2.0', 'nsis', 'x64')).toBeNull();
     expect(readRelease(release({ tag_name: 'v3.0.0.1' }), '2.2.0', 'nsis', 'x64')).toBeNull();
+    // Initial asset URL on GitHub CDN is rejected (CDN is redirect-only, B5)
+    expect(
+      readRelease(
+        release({
+          assets: [
+            asset('Griffin-3.0.0-windows-x64-setup.exe', {
+              browser_download_url:
+                'https://objects.githubusercontent.com/github-production-release-asset/Griffin-3.0.0-windows-x64-setup.exe',
+            }),
+          ],
+        }),
+        '2.2.0',
+        'nsis',
+        'x64',
+      )?.asset,
+    ).toBeNull();
   });
 });

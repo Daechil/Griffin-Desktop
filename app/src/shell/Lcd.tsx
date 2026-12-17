@@ -168,7 +168,8 @@ export function Lcd() {
             >
               {title}
             </PageLink>
-            {track?.explicit && <ExplicitBadge size={11} />}
+            {/* GRIFFIN: render explicit badge only when explicitly true (A4) */}
+            {track?.explicit === true && <ExplicitBadge size={11} />}
             <QualityBadge compact className="ms-1.5" />
           </div>
         ) : (

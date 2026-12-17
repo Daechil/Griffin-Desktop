@@ -500,6 +500,13 @@ export function LyricsView({
   const subLineSize = useGriffinTranslationSettings((s) => s.subLineSize);
   const [meaningOpen, setMeaningOpen] = useState(false);
 
+  // GRIFFIN: close an open SongMeaningModal during track transitions so stale-track requests cannot fire (B1).
+  useEffect(() => {
+    if (transitioning) {
+      setMeaningOpen(false);
+    }
+  }, [transitioning]);
+
   // GRIFFIN: suppress new AI requests while switching tracks and memoize lines for SongMeaningModal.
   const griffin = useGriffinLyrics({
     trackId: videoId,
@@ -650,14 +657,15 @@ export function LyricsView({
         </button>
       </div>
 
-      {/* GRIFFIN: pass memoized modalLines so parent re-renders never re-trigger explainSong. */}
-      {meaningOpen && (
+      {/* GRIFFIN: pass memoized modalLines and close/lock modal during track switching (B1). */}
+      {meaningOpen && !transitioning && (
         <SongMeaningModal
           trackId={videoId}
           title={title}
           artist={artist}
           album={album}
           lines={modalLines}
+          locked={transitioning}
           onClose={() => setMeaningOpen(false)}
         />
       )}

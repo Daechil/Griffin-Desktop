@@ -568,6 +568,8 @@ export const ko: Record<I18nKey, string> = {
   'aiLyrics.statusSaved': '암호화되어 저장됨',
   'aiLyrics.statusNotSet': '설정 안 됨',
   'aiLyrics.keyPlaceholderReplace': '교체할 새 sk-ant-... 키 입력',
+  'aiLyrics.keyInvalidChars': '유효한 ASCII API 키를 입력해 주세요. 기존 저장된 키는 유지했어요.',
+  'aiLyrics.keyTooLong': 'API 키 길이가 너무 길어요(최대 512자). 기존 저장된 키는 유지했어요.',
   'aiLyrics.keyRejectedNote': 'Anthropic이 이 키를 거부했거나 크레딧 잔액이 부족해요.',
   'aiLyrics.persistUnavailable': 'OS 보안 저장소를 사용할 수 없어서 기존 Claude API 키를 유지했어요.',
   'aiLyrics.persistEncryptFailed': 'Claude API 키를 암호화하지 못해서 기존 키를 유지했어요.',

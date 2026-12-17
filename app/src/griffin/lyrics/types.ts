@@ -237,11 +237,19 @@ export interface ClaudeNativeNameRequest {
   claudeEnabled?: boolean;
 }
 
+export type ClaudeKeySaveError =
+  | 'empty_or_invalid'
+  | 'too_long'
+  | 'storage_unavailable'
+  | 'encrypt_failed'
+  | 'write_failed'
+  | 'unauthorized';
+
 /** Renderer-safe IPC surface exposed on `window.bitchordDesktop.griffinClaude`. Raw API keys are NEVER exposed. */
 export interface GriffinClaudeApi {
   getStatus(): Promise<ClaudeStatus>;
   setEnabled?(enabled: boolean): Promise<boolean>;
-  setApiKey(apiKey: string): Promise<{ ok: boolean; status: ClaudeStatus }>;
+  setApiKey(apiKey: string): Promise<{ ok: boolean; error?: ClaudeKeySaveError; status: ClaudeStatus }>;
   clearApiKey(): Promise<ClaudeStatus>;
   clearKeyRejection(): Promise<ClaudeStatus>;
   getUsage(): Promise<ClaudeUsageSnapshot>;

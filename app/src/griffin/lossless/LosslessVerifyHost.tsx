@@ -100,7 +100,7 @@ export function LosslessVerifyHost() {
             <DialogButton tone="primary" onClick={() => void retryVerify()}>
               {t('common.retry')}
             </DialogButton>
-          ) : pending.relayUrl && pending.stage !== 'EXCHANGING' ? (
+          ) : pending.hasRelayUrl && pending.stage !== 'EXCHANGING' ? (
             <>
               <DialogButton onClick={() => void handleCopyLink()}>{t('lossless.copyLink')}</DialogButton>
               <DialogButton tone="primary" onClick={() => void reopenBrowser()}>

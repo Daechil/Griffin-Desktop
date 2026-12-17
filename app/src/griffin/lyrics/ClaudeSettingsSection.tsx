@@ -69,6 +69,7 @@ export function ClaudeSettingsSection() {
 
   const [keyInput, setKeyInput] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
+  const [keyValidationError, setKeyValidationError] = useState<'empty_or_invalid' | 'too_long' | null>(null);
   const [limitInput, setLimitInput] = useState('5');
 
   const refresh = useCallback(async () => {
@@ -98,11 +99,21 @@ export function ClaudeSettingsSection() {
     const raw = keyInput.trim();
     if (!api || !raw) return;
     setKeyBusy(true);
+    setKeyValidationError(null);
     // Clear raw key from React state immediately so failed saves never leave secret text in memory/DOM state.
     setKeyInput('');
     try {
       const res = await api.setApiKey(raw);
-      setStatus(res.status);
+      if (res && res.status) {
+        setStatus(res.status);
+      }
+      if (!res || !res.ok) {
+        if (res?.error === 'too_long') {
+          setKeyValidationError('too_long');
+        } else if (res?.error === 'empty_or_invalid' || !res) {
+          setKeyValidationError('empty_or_invalid');
+        }
+      }
     } finally {
       setKeyBusy(false);
     }
@@ -111,6 +122,7 @@ export function ClaudeSettingsSection() {
   const clearApiKey = async () => {
     if (!api) return;
     setKeyBusy(true);
+    setKeyValidationError(null);
     setKeyInput('');
     try {
       const next = await api.clearApiKey();
@@ -189,7 +201,10 @@ export function ClaudeSettingsSection() {
                 aria-label={t('aiLyrics.apiKeyAria')}
                 placeholder={status?.hasKey ? t('aiLyrics.keyPlaceholderReplace') : 'sk-ant-...'}
                 value={keyInput}
-                onChange={(e) => setKeyInput(e.currentTarget.value)}
+                onChange={(e) => {
+                  setKeyValidationError(null);
+                  setKeyInput(e.currentTarget.value);
+                }}
               />
               <button
                 type="button"
@@ -210,6 +225,11 @@ export function ClaudeSettingsSection() {
                 </button>
               )}
             </div>
+            {keyValidationError && (
+              <p className="type-callout text-red">
+                {keyValidationError === 'too_long' ? t('aiLyrics.keyTooLong') : t('aiLyrics.keyInvalidChars')}
+              </p>
+            )}
             {status?.keyRejected && (
               <div className="flex items-center justify-between gap-2 rounded-[10px] bg-red/15 px-3 py-2 type-callout text-red">
                 <span>{t('aiLyrics.keyRejectedNote')}</span>

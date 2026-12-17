@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,7 @@ function messageResponse(
 describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelGoneTest + Proxy flows)', () => {
   const dirs: string[] = [];
 
-  function setup(fetchImpl: FetchLike, opts: { now?: () => number } = {}) {
+  function setup(fetchImpl: FetchLike, opts: { now?: () => number; initialEnabled?: boolean } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-proxy-'));
     dirs.push(dir);
     const store = new ClaudeKeyStore({ filePath: join(dir, 'keys.json'), crypto: memoryCrypto });
@@ -68,8 +68,9 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
       fetchImpl,
       now: opts.now,
       cooldownMs: 60_000,
+      initialEnabled: opts.initialEnabled ?? true,
     });
-    return { store, usage, diagnostics, cache, proxy };
+    return { dir, store, usage, diagnostics, cache, proxy };
   }
 
   afterEach(() => {
@@ -404,7 +405,7 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
     const entries = diagnostics.list();
     expect(entries.length).toBe(2);
     expect(JSON.stringify(entries)).not.toContain('sk-ant-');
-    expect(entries[0]?.detail).toContain('[redacted]');
+    expect(entries[0]?.detail).toBeNull();
   });
 
   // ---- P1-1: Claude disabled allows cache hits only, never sends paid API calls ----
@@ -781,5 +782,151 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
     if (m1.kind === 'ready' && m2.kind === 'ready') {
       expect(m1.meaning.summary).not.toBe(m2.meaning.summary);
     }
+  });
+
+  it('defaults Main claudeEnabled to false until synced and reconstructs allowlisted diagnostics on write & disk load (A2, B7)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-a2-'));
+    dirs.push(dir);
+    const diagPath = join(dir, 'diag.json');
+    // Seed disk with tampered legacy diagnostics containing arbitrary stopReason, arbitrary detail, and extra secret fields
+    writeFileSync(
+      diagPath,
+      JSON.stringify([
+        {
+          at: 1000,
+          purpose: 'translate',
+          model: CLAUDE_HAIKU,
+          failure: 'BAD_ANSWER',
+          httpCode: 200,
+          stopReason: 'sk-ant-leaked-stop-reason',
+          elapsedMs: 42,
+          linesAsked: 1,
+          linesGot: 0,
+          inputTokens: 10,
+          outputTokens: 5,
+          searches: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          detail: 'raw upstream lyric leak https://secret.example/?token=abc',
+          extraSecretField: 'MUST_BE_STRIPPED',
+        },
+      ]),
+    );
+
+    const store = new ClaudeKeyStore({ filePath: join(dir, 'keys.json'), crypto: memoryCrypto });
+    store.setApiKey('sk-ant-test-key-123456');
+    const usage = new ClaudeUsageTracker({ filePath: null, monthProvider: () => '2026-12' });
+    const diagnostics = new ClaudeDiagnosticsLog(diagPath);
+    const cache = new ClaudeLyricsCache(join(dir, 'cache'));
+    const fetchMock = vi.fn<FetchLike>(async () =>
+      messageResponse(
+        JSON.stringify({ source_language: 'en', declined_reason: '', translations: [{ i: 0, t: '안녕' }] }),
+        { stopReason: 'arbitrary-upstream-stop-secret' },
+      ),
+    );
+    // Main default-off: omit initialEnabled -> must default to false!
+    const proxy = new ClaudeProxy({ store, usage, diagnostics, cache, fetchImpl: fetchMock });
+    expect(proxy.isEnabled()).toBe(false);
+
+    const blocked = await proxy.translate({
+      trackId: 't-default-off',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(blocked.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Disk-loaded diagnostics must strip extra fields, arbitrary detail, and arbitrary stopReason
+    const loaded = diagnostics.list();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]!.stopReason).toBe('unknown_stop_reason');
+    expect(loaded[0]!.detail).toBeNull();
+    expect('extraSecretField' in loaded[0]!).toBe(false);
+
+    // Enable proxy -> outbound write also allowlists stop_reason to 'unknown_stop_reason'
+    proxy.setEnabled(true);
+    const okRes = await proxy.translate({
+      trackId: 't-default-off',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU,
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(diagnostics.list()[0]!.stopReason).toBe('unknown_stop_reason');
+    expect(JSON.stringify(diagnostics.list())).not.toContain('arbitrary-upstream-stop-secret');
+    expect(JSON.stringify(diagnostics.list())).not.toContain('MUST_BE_STRIPPED');
+  });
+
+  it('separates persistent cache and in-flight dedupe by slot role, songBackground, widenWhenMissing, and song context (B7)', async () => {
+    let call = 0;
+    const fetchMock = vi.fn<FetchLike>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages: Array<{ content: string }>; system: unknown };
+      const sys = typeof body.system === 'string' ? body.system : JSON.stringify(body.system);
+      if (sys.includes('Look up brief')) {
+        return messageResponse(
+          JSON.stringify({
+            found: true,
+            background: 'Real song backstory.',
+            notes: [],
+            confidence: 'high',
+            sources: ['wikipedia.org'],
+            title: '',
+          }),
+        );
+      }
+      call++;
+      return messageResponse(
+        JSON.stringify({
+          source_language: 'en',
+          declined_reason: '',
+          translations: [{ i: 0, t: `Result #${call}` }],
+        }),
+      );
+    });
+
+    const { proxy } = setup(fetchMock);
+    const base = {
+      trackId: 'b7-track',
+      song: { trackId: 'b7-track', title: 'Song A', artist: 'Artist A' },
+      slots: [{ lineIndex: 0, background: false, text: 'Same line', sectionHeader: false }],
+      targetLanguage: 'ko',
+      model: CLAUDE_HAIKU as typeof CLAUDE_HAIKU,
+      speech: 'auto' as const,
+      mode: 'natural' as const,
+      sonnetStandIn: false,
+      songBackground: false,
+      widenWhenMissing: false,
+    };
+
+    const rPlain = await proxy.translate(base);
+    // 1) Turning songBackground ON must NOT return the songBackground=false cached translation
+    const rWithBg = await proxy.translate({ ...base, songBackground: true });
+    expect(rWithBg.fromCache).toBe(false);
+    expect(rWithBg.texts).not.toEqual(rPlain.texts);
+
+    // 2) Turning widenWhenMissing ON must NOT collide with widenWhenMissing=false
+    const rWiden = await proxy.translate({ ...base, songBackground: true, widenWhenMissing: true });
+    expect(rWiden.fromCache).toBe(false);
+
+    // 3) Changing slot role (lyric -> backing/section) must NOT collide
+    const rBacking = await proxy.translate({
+      ...base,
+      slots: [{ lineIndex: 0, background: true, text: 'Same line', sectionHeader: false }],
+    });
+    expect(rBacking.fromCache).toBe(false);
+
+    // 4) Changing normalized song context must NOT collide
+    const rOtherSong = await proxy.translate({
+      ...base,
+      song: { trackId: 'b7-track', title: 'Song B', artist: 'Artist B' },
+    });
+    expect(rOtherSong.fromCache).toBe(false);
   });
 });

@@ -2,9 +2,7 @@ import {
   canCompareQualityWith,
   compareConfidence,
   eligibleRows,
-  hasFilingLatin,
   isUnnamed,
-  normalize,
   preferredRows,
   queries,
   rankedForSource,
@@ -275,7 +273,6 @@ async function matchAndStream(
   // GRIFFIN: multilingual OriginalNames fallback when localized/CJK search returns 0 matches
   if (!matches.length && !failed && !signal?.aborted) {
     const targetArtist = target.artist ?? '';
-    const targetArtistHasLatin = hasFilingLatin(normalize(targetArtist));
     await forCrossCatalogue({
       videoId: target.videoId,
       title: target.title,
@@ -287,9 +284,10 @@ async function matchAndStream(
       onCandidate: async (alt, meta) => {
         if (isUnnamed(alt.artist)) return false;
         const verifiedByVideoId = meta?.verifiedByVideoId === true;
+        const verifiedAlias = meta?.verifiedAlias === true;
         const sharesOriginalArtist = sharesArtist(targetArtist, alt.artist);
-        // GRIFFIN: require verified artist or exact same-videoId basis before adopting an alternate artist (P1-7)
-        if (!verifiedByVideoId && !sharesOriginalArtist && targetArtistHasLatin) return false;
+        // GRIFFIN: require original artist match, verified same-videoId, or verified alias before adopting an alternate artist (A3)
+        if (!verifiedByVideoId && !verifiedAlias && !sharesOriginalArtist) return false;
         const altTarget: MatchTarget = { ...target, title: alt.title, artist: alt.artist };
         const requireTargetArtist = !strict || sharesOriginalArtist;
         matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, requireTargetArtist);

@@ -66,10 +66,10 @@ describe('losslessIpc hardening (P1-6, P2-2)', () => {
       extractGrantFromNavigation('http://127.0.0.1:9999/session-grant/nonce123?grant=gr_bad', callbackUrl, 'nonce123'),
     ).toBeNull();
 
-    // Custom scheme callback requires matching attemptNonce in state
+    // B4: custom scheme (mornye://) callbacks are rejected by desktop verifier; only verified HTTP loopback is accepted
     expect(
       extractGrantFromNavigation('mornye://session-grant?state=nonce123&grant=gr_custom_ok', callbackUrl, 'nonce123'),
-    ).toBe('gr_custom_ok');
+    ).toBeNull();
     expect(
       extractGrantFromNavigation('mornye://session-grant?state=other&grant=gr_wrong', callbackUrl, 'nonce123'),
     ).toBeNull();

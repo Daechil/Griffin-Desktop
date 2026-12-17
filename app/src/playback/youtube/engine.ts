@@ -1025,7 +1025,8 @@ export class YouTubeEngine {
           };
         }
         if (exclusive?.error) {
-          trackLog.w(`WASAPI Exclusive skipped (${exclusive.error}); falling back to shared audio`, key);
+          // GRIFFIN: avoid logging arbitrary native/host error strings in playback logs (A2).
+          trackLog.w('WASAPI Exclusive skipped; falling back to shared audio', key);
         }
       } catch (err) {
         if (err instanceof SupersededError) throw err;
@@ -1565,12 +1566,43 @@ function isRefusal(error: shaka.util.Error): boolean {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function describe(error: unknown): string {
+const ALLOWED_ERROR_NAMES = new Set([
+  'AbortError',
+  'TimeoutError',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'NetworkError',
+  'NotAllowedError',
+  'NotSupportedError',
+  'InvalidStateError',
+  'SupersededError',
+  'Error',
+]);
+
+/**
+ * GRIFFIN: emits ONLY fixed error categories/codes and numeric HTTP/Shaka metrics (A2).
+ * Never logs Shaka URI prefixes or arbitrary exception `.message` text.
+ */
+export function describePlaybackError(error: unknown): string {
   if (error instanceof shaka.util.Error) {
     const detail = error.data?.[1];
-    const status = typeof detail === 'number' ? ` HTTP ${detail}` : detail instanceof Error ? ` (${detail.message})` : '';
-    const uri = typeof error.data?.[0] === 'string' ? ` ${error.data[0].slice(0, 80)}` : '';
-    return `Shaka ${error.code}${status}${uri}`;
+    const httpStatus = typeof detail === 'number' && Number.isFinite(detail) ? ` HTTP ${Math.trunc(detail)}` : '';
+    const category =
+      typeof error.category === 'number' && Number.isFinite(error.category) ? ` cat=${Math.trunc(error.category)}` : '';
+    return `Shaka ${Math.trunc(error.code)}${category}${httpStatus}`;
   }
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof UnplayableError) return 'unplayable';
+  if (error instanceof DOMException) {
+    const name = ALLOWED_ERROR_NAMES.has(error.name) ? error.name : 'DOMException';
+    return `DOMException:${name}`;
+  }
+  if (error instanceof Error) {
+    return ALLOWED_ERROR_NAMES.has(error.name) ? error.name : 'Error';
+  }
+  return 'unknown_error';
+}
+
+function describe(error: unknown): string {
+  return describePlaybackError(error);
 }

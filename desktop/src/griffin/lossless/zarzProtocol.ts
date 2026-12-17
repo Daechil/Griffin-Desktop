@@ -37,6 +37,14 @@ export class ZarzError extends Error {
   }
 }
 
+/** Internal network call timeout distinct from external/user cancellation (B9). */
+export class ZarzTimeoutError extends ZarzError {
+  constructor(message = 'Verification request timed out') {
+    super(message, { code: 'TIMEOUT' });
+    this.name = 'ZarzTimeoutError';
+  }
+}
+
 export interface SignedHeadersInput {
   sessionId: string;
   sessionSecret: string;

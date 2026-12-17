@@ -5,6 +5,7 @@ import {
   ZARZ_DEFAULT_USER_AGENT,
   ZARZ_PLATFORM,
   ZarzError,
+  ZarzTimeoutError,
   randomHex,
   signedHeaders,
   urlEncoded,
@@ -491,9 +492,13 @@ export class ZarzSession {
     if (externalSignal?.aborted) throw makeAbortError();
     const controller = new AbortController();
     this.activeAborts.add(controller);
+    let timedOut = false;
     const onExternalAbort = () => controller.abort();
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), this.callTimeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.callTimeoutMs);
     try {
       const reqHeaders: Record<string, string> = {
         Accept: 'application/json',
@@ -512,6 +517,12 @@ export class ZarzSession {
       });
       const text = await res.text();
       return { status: res.status, text };
+    } catch (error) {
+      // GRIFFIN: distinguish internal 30s timeout from external user cancellation so UI shows error + Retry (B9).
+      if (timedOut && !externalSignal?.aborted) {
+        throw new ZarzTimeoutError('Verification request timed out');
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       externalSignal?.removeEventListener('abort', onExternalAbort);

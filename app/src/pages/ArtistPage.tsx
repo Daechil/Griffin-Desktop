@@ -223,7 +223,8 @@ function LatestReleaseCard({ item }: { item: MusicItem }) {
       {item.subtitle && <span className="truncate type-callout text-secondary">{item.subtitle}</span>}
       <span className="flex min-w-0 items-baseline type-body-emphasized text-primary group-hover/title:underline">
         <span className="min-w-0 line-clamp-2 break-words">{item.title}</span>
-        {item.explicit && <ExplicitBadge />}
+        {/* GRIFFIN: render explicit badge only when explicitly true (A4) */}
+        {item.explicit === true && <ExplicitBadge />}
       </span>
       {songCount && <span className="truncate type-callout text-secondary">{songCount}</span>}
     </>

@@ -25,6 +25,22 @@ export interface ClaudeStatus {
   persistError: string | null;
 }
 
+export type ClaudeKeySaveError =
+  | 'empty_or_invalid'
+  | 'too_long'
+  | 'storage_unavailable'
+  | 'encrypt_failed'
+  | 'write_failed'
+  | 'unauthorized';
+
+export interface ClaudeKeySaveResult {
+  ok: boolean;
+  error?: ClaudeKeySaveError;
+  status: ClaudeStatus;
+}
+
+export const MAX_CLAUDE_API_KEY_CHARS = 512;
+
 export interface ClaudeStoreOptions {
   filePath: string;
   crypto: SafeStorageLike;
@@ -90,18 +106,24 @@ export class ClaudeKeyStore {
   }
 
   /**
-   * Stores a new API key (empty/blank clears it).
-   * Returns `false` and preserves the previous key if OS encryption fails.
+   * Stores a new API key. NEVER deletes an existing key (only `clearApiKey()` may delete) (A7).
+   * Rejects empty/non-ASCII-only or >512-char inputs while preserving the existing key intact.
    */
-  setApiKey(rawKey: string): boolean {
+  saveApiKey(rawKey: string): ClaudeKeySaveResult {
+    if (typeof rawKey !== 'string') {
+      return { ok: false, error: 'empty_or_invalid', status: this.getStatus() };
+    }
+    if (rawKey.length > MAX_CLAUDE_API_KEY_CHARS) {
+      return { ok: false, error: 'too_long', status: this.getStatus() };
+    }
     const cleaned = cleanApiKey(rawKey.trim());
     if (!cleaned) {
-      return this.clearApiKey();
+      return { ok: false, error: 'empty_or_invalid', status: this.getStatus() };
     }
 
     if (!this.crypto.isEncryptionAvailable()) {
       this.persistErrorMsg = 'OS secure storage unavailable; existing Claude API key preserved';
-      return false;
+      return { ok: false, error: 'storage_unavailable', status: this.getStatus() };
     }
 
     let encryptedBase64: string;
@@ -109,7 +131,7 @@ export class ClaudeKeyStore {
       encryptedBase64 = this.crypto.encryptString(cleaned).toString('base64');
     } catch {
       this.persistErrorMsg = 'Failed to encrypt Claude API key; existing key preserved';
-      return false;
+      return { ok: false, error: 'encrypt_failed', status: this.getStatus() };
     }
 
     const nextData: ClaudeStoreFile = {
@@ -118,7 +140,7 @@ export class ClaudeKeyStore {
     };
 
     if (!this.flushToDisk(nextData)) {
-      return false;
+      return { ok: false, error: 'write_failed', status: this.getStatus() };
     }
 
     this.data = nextData;
@@ -126,7 +148,14 @@ export class ClaudeKeyStore {
     // Re-saving even the same key retries it (e.g. after topping up credits).
     this.rejectedKey = null;
     this.persistErrorMsg = null;
-    return true;
+    return { ok: true, status: this.getStatus() };
+  }
+
+  /**
+   * Convenience boolean wrapper over `saveApiKey()`. Preserves existing key on invalid/failed input (A7).
+   */
+  setApiKey(rawKey: string): boolean {
+    return this.saveApiKey(rawKey).ok;
   }
 
   clearApiKey(): boolean {

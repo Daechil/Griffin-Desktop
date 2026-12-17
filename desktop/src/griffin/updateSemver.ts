@@ -28,8 +28,12 @@ export interface GriffinReleaseOptions {
  * Parses a SemVer 2.0.0 string (`v3.0.0-beta.1`, `1.12`, `3.0.0+build.5`) into numeric core
  * segments and optional dot-separated prerelease identifiers. Returns null if malformed
  * (rejects leading zeros, <2 or >3 core parts, invalid prerelease/build identifiers).
+ * When `requireThreePartCore` is true, enforces strict 3-part SemVer (`major.minor.patch`).
  */
-export function parseSemver(raw: string): GriffinParsedVersion | null {
+export function parseSemver(
+  raw: string,
+  options?: { requireThreePartCore?: boolean },
+): GriffinParsedVersion | null {
   const input = raw.trim();
   if (!input) return null;
   const withoutV = input.startsWith('v') || input.startsWith('V') ? input.slice(1) : input;
@@ -51,7 +55,11 @@ export function parseSemver(raw: string): GriffinParsedVersion | null {
   const dash = main.indexOf('-');
   const base = dash >= 0 ? main.slice(0, dash) : main;
   const coreSegments = base.split('.');
-  if (coreSegments.length < 2 || coreSegments.length > 3) return null;
+  if (options?.requireThreePartCore) {
+    if (coreSegments.length !== 3) return null;
+  } else if (coreSegments.length < 2 || coreSegments.length > 3) {
+    return null;
+  }
   const core: number[] = [];
   for (const segment of coreSegments) {
     // SemVer 2.0.0 §2: numeric core identifiers must not contain leading zeroes.
@@ -199,11 +207,12 @@ export function hasVerifiedAssetIntegrity(
 }
 
 /**
- * Verifies that an asset's download URL is on an allowed host and, when served from github.com,
- * binds directly to `Daechil/Griffin-Desktop/releases/download/<tag>/<assetName>`.
+ * Verifies that an initial release asset URL is served directly from `github.com` and binds
+ * strictly to `Daechil/Griffin-Desktop/releases/download/<tag>/<assetName>`.
+ * GitHub Asset CDN hosts are ONLY accepted on redirects during download, never as initial URLs (B5).
  */
 export function isAssetUrlBoundToRelease(rawUrl: string, assetName: string, expectedTag?: string): boolean {
-  if (!isAllowedDownloadUrl(rawUrl)) return false;
+  if (!isAllowedDownloadUrl(rawUrl, { allowCdn: false })) return false;
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -211,7 +220,7 @@ export function isAssetUrlBoundToRelease(rawUrl: string, assetName: string, expe
     return false;
   }
   const host = url.hostname.toLowerCase();
-  if (host !== 'github.com') return true;
+  if (host !== 'github.com') return false;
 
   const segments = url.pathname.split('/').filter(Boolean);
   // Expected: [owner, repo, 'releases', 'download', tag, filename]
@@ -233,10 +242,11 @@ export function isAssetUrlBoundToRelease(rawUrl: string, assetName: string, expe
 }
 
 /**
- * Allows HTTPS downloads only from `Daechil/Griffin-Desktop` releases or GitHub's
- * release asset CDN hosts (matching v2 `DesktopUpdateChecker.isAllowedDownloadUrl`).
+ * Allows HTTPS downloads only from `Daechil/Griffin-Desktop` releases or (when `allowCdn` is true,
+ * for redirects only) GitHub's release asset CDN hosts.
  */
-export function isAllowedDownloadUrl(rawUrl: string): boolean {
+export function isAllowedDownloadUrl(rawUrl: string, options?: { allowCdn?: boolean }): boolean {
+  const allowCdn = options?.allowCdn ?? true;
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -267,5 +277,6 @@ export function isAllowedDownloadUrl(rawUrl: string): boolean {
     }
     return decodedPath.toLowerCase().startsWith(`/${GRIFFIN_UPDATE_REPO.toLowerCase()}/releases/`);
   }
+  if (!allowCdn) return false;
   return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
 }

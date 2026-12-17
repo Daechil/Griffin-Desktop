@@ -918,7 +918,8 @@ export default function DownloadsPage() {
                     <span className="truncate type-body-emphasized text-primary">
                       {entry.track.title}
                     </span>
-                    {entry.track.explicit && <ExplicitBadge />}
+                    {/* GRIFFIN: render explicit badge only when explicitly true (A4) */}
+                    {entry.track.explicit === true && <ExplicitBadge />}
                     <DownloadQualitySymbol ext={entry.ext} className="ms-1.5 text-primary/75" />
                   </div>
                   <div className="truncate type-caption-1 text-secondary">
@@ -1010,7 +1011,8 @@ export default function DownloadsPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-center">
                         <span className="truncate type-body text-primary">{entry.track.title}</span>
-                        {entry.track.explicit && <ExplicitBadge />}
+                        {/* GRIFFIN: render explicit badge only when explicitly true (A4) */}
+                        {entry.track.explicit === true && <ExplicitBadge />}
                         <DownloadQualitySymbol ext={entry.ext} className="ms-1.5 text-primary/75" />
                       </div>
                       <div className="flex min-w-0 items-center gap-1.5 truncate type-callout text-secondary md:hidden">

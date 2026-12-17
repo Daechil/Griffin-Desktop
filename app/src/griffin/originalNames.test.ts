@@ -171,8 +171,8 @@ describe('OriginalNames', () => {
       expect(picked).toEqual({ title: 'Through the Night', artist: 'IU' });
     });
 
-    it('restricts romanised unshared-artist fallback to top row within ±2s', () => {
-      // Top row within ±2s passes when queried with artist
+    it('closes the Apple Music first-candidate bypass and requires original artist or verified alias basis (A3)', () => {
+      // Unshared non-Latin artist is REJECTED even when top row is within ±2s
       expect(
         pickAppleMatch(
           [{ title: 'Some', artist: 'BOL4', durationSec: 183 }],
@@ -181,30 +181,40 @@ describe('OriginalNames', () => {
           181,
           true,
         ),
-      ).toEqual({ title: 'Some', artist: 'BOL4' });
+      ).toBeNull();
 
-      // Top row at +3s fails the stricter ±2s unshared-artist bar
+      // Same candidate is REJECTED without duration too when artist does not match
       expect(
         pickAppleMatch(
-          [{ title: 'Some', artist: 'BOL4', durationSec: 184 }],
+          [{ title: 'Some', artist: 'BOL4', durationSec: null }],
           '썸 탈꺼야',
           '볼빨간사춘기',
-          181,
+          null,
           true,
         ),
       ).toBeNull();
 
-      // Second row (not top) with unshared romanised artist is rejected even at exact duration
+      // With a verified alias basis (e.g. from same-videoId lookup), match succeeds within ±3s
       expect(
         pickAppleMatch(
-          [
-            { title: 'Other Song', artist: 'Someone Else', durationSec: 240 },
-            { title: 'Some', artist: 'BOL4', durationSec: 181 },
-          ],
+          [{ title: 'Some', artist: 'BOL4', durationSec: 183 }],
           '썸 탈꺼야',
           '볼빨간사춘기',
           181,
           true,
+          ['BOL4'],
+        ),
+      ).toEqual({ title: 'Some', artist: 'BOL4' });
+
+      // Outside ±3s still fails even with verified alias
+      expect(
+        pickAppleMatch(
+          [{ title: 'Some', artist: 'BOL4', durationSec: 185 }],
+          '썸 탈꺼야',
+          '볼빨간사춘기',
+          181,
+          true,
+          ['BOL4'],
         ),
       ).toBeNull();
     });
@@ -216,8 +226,8 @@ describe('OriginalNames', () => {
         .mockResolvedValueOnce([{ title: 'Some', artist: 'BOL4', durationSec: 181 }]);
       configureOriginalNames({ transport: { searchAppleMusic } });
 
-      expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기', null)).toBeNull();
-      expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기', 181)).toEqual({ title: 'Some', artist: 'BOL4' });
+      expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기 (BOL4)', null)).toBeNull();
+      expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기 (BOL4)', 181)).toEqual({ title: 'Some', artist: 'BOL4' });
       expect(searchAppleMusic).toHaveBeenCalledTimes(2);
     });
   });
@@ -360,21 +370,22 @@ describe('OriginalNames', () => {
         const searchAppleMusic = vi
           .fn()
           .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
           .mockResolvedValueOnce([{ title: 'Some', artist: 'BOL4', durationSec: 181 }]);
         configureOriginalNames({ transport: { searchAppleMusic } });
 
-        expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기', 181)).toBeNull();
+        expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기 (BOL4)', 181)).toBeNull();
         // Still within TTL -> hits negative cache without re-fetching
-        expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기', 181)).toBeNull();
-        expect(searchAppleMusic).toHaveBeenCalledTimes(1);
+        expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기 (BOL4)', 181)).toBeNull();
+        expect(searchAppleMusic).toHaveBeenCalledTimes(2);
 
         // Advance past failure TTL -> re-fetches and finds result
         vi.advanceTimersByTime(NEGATIVE_CACHE_TTL_MS + 1_000);
-        expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기', 181)).toEqual({
+        expect(await fromAppleMusicUs('썸 탈꺼야', '볼빨간사춘기 (BOL4)', 181)).toEqual({
           title: 'Some',
           artist: 'BOL4',
         });
-        expect(searchAppleMusic).toHaveBeenCalledTimes(2);
+        expect(searchAppleMusic).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
       }
@@ -460,7 +471,7 @@ describe('OriginalNames', () => {
       const accepted = await forCrossCatalogue({
         videoId: 'BzYnNdJhZQw',
         title: '썸 탈꺼야',
-        artist: '볼빨간사춘기',
+        artist: '볼빨간사춘기 (BOL4)',
         durationSec: 181,
         allowTier3: true,
         onCandidate: (name) => {
@@ -474,7 +485,7 @@ describe('OriginalNames', () => {
       expect(tier3).toHaveBeenCalledTimes(1);
 
       // Subsequent direct call hits cache without re-invoking Tier 3
-      expect(await fromTier3('썸 탈꺼야', '볼빨간사춘기')).toEqual({ title: 'Some', artist: 'BOL4' });
+      expect(await fromTier3('썸 탈꺼야', '볼빨간사춘기 (BOL4)')).toEqual({ title: 'Some', artist: 'BOL4' });
       expect(tier3).toHaveBeenCalledTimes(1);
     });
 
@@ -532,6 +543,81 @@ describe('OriginalNames', () => {
 
       expect(seen).toEqual(['Through the Night']);
       expect(winner).toEqual({ title: 'Through the Night', artist: 'IU' });
+    });
+
+    it('preserves verifiedByVideoId through cache and forCrossCatalogue for YouTube search matches (A3)', async () => {
+      const searchYouTubeMusic = vi.fn().mockResolvedValue([
+        { videoId: 'SameVidId11', title: '抜錨', artist: 'ナナホシ管弦楽団', durationSec: 201 },
+      ]);
+      configureOriginalNames({
+        transport: {
+          fetchYouTubeEnglish: vi.fn().mockResolvedValue(null),
+          searchAppleMusic: vi.fn().mockResolvedValue([]),
+          searchYouTubeMusic,
+          currentLanguage: () => 'ko-KR',
+        },
+      });
+
+      const metas: Array<{ verifiedByVideoId: boolean; verifiedAlias?: boolean } | undefined> = [];
+      // 1) Fresh lookup
+      const first = await forCrossCatalogue({
+        videoId: 'SameVidId11',
+        title: '발묘',
+        artist: '나나호시 관현악단',
+        durationSec: 200,
+        onCandidate: (_name, meta) => {
+          metas.push(meta);
+          return true;
+        },
+      });
+      expect(first).toEqual({ title: '抜錨', artist: 'ナナホシ管弦楽団' });
+      expect(metas[0]?.verifiedByVideoId).toBe(true);
+
+      // 2) Cached lookup must STILL preserve verifiedByVideoId=true without re-fetching
+      const second = await forCrossCatalogue({
+        videoId: 'SameVidId11',
+        title: '발묘',
+        artist: '나나호시 관현악단',
+        durationSec: 200,
+        onCandidate: (_name, meta) => {
+          metas.push(meta);
+          return true;
+        },
+      });
+      expect(second).toEqual({ title: '抜錨', artist: 'ナナホシ管弦楽団' });
+      expect(metas[1]?.verifiedByVideoId).toBe(true);
+      expect(searchYouTubeMusic).toHaveBeenCalledTimes(1);
+    });
+
+    it('evicts in-flight entry immediately when the last waiter aborts so a retry starts fresh (B6)', async () => {
+      let calls = 0;
+      let firstStarted!: () => void;
+      const waitFirst = new Promise<void>((r) => {
+        firstStarted = r;
+      });
+      const fetchYouTubeEnglish = vi.fn((_id: string, sig?: AbortSignal) => {
+        calls++;
+        if (calls === 1) {
+          firstStarted();
+          return new Promise<{ title: string; artist: string } | null>(() => {});
+        }
+        expect(sig?.aborted).toBe(false);
+        return Promise.resolve({ title: 'Through the Night', artist: 'IU' });
+      });
+      configureOriginalNames({ transport: { fetchYouTubeEnglish, currentLanguage: () => 'ko-KR' } });
+
+      const c1 = new AbortController();
+      const p1 = fromYouTubeMusicInEnglish('RetryVidId1', '밤편지', '아이유(IU)', c1.signal);
+      await waitFirst;
+
+      // Abort the only waiter -> must evict in-flight entry immediately
+      c1.abort();
+      expect(await p1).toBeNull();
+
+      // Immediate retry must NOT join the aborted promise; must start a fresh lookup and succeed!
+      const p2 = await fromYouTubeMusicInEnglish('RetryVidId1', '밤편지', '아이유(IU)');
+      expect(p2).toEqual({ title: 'Through the Night', artist: 'IU' });
+      expect(fetchYouTubeEnglish).toHaveBeenCalledTimes(2);
     });
   });
 });

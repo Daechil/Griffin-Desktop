@@ -41,6 +41,8 @@ export interface YouTubeSearchCandidate {
 export interface OriginalNameCandidateMeta {
   /** True when the candidate came from an exact same-videoId lookup (e.g. YouTube hl=en or matching videoId). */
   verifiedByVideoId: boolean;
+  /** True when the candidate's artist matches the original artist or a verified alias (A3). */
+  verifiedAlias?: boolean;
 }
 
 export type Tier3ResolverResult =
@@ -59,11 +61,15 @@ export interface OriginalNameCacheEntry {
   youtubeCheckedAt?: number;
   youtubeTitle?: string | null;
   youtubeArtist?: string | null;
+  /** Preserves whether a cached YouTube search hit matched the exact source videoId (A3). */
+  youtubeMatchedByVideoId?: boolean;
   appleChecked?: boolean;
   appleCheckedAt?: number;
   appleTitle?: string | null;
   appleArtist?: string | null;
   appleHadDuration?: boolean;
+  /** Preserves whether a cached Apple hit was supported by a verified artist/alias basis (A3). */
+  appleVerifiedAlias?: boolean;
   aiChecked?: boolean;
   aiCheckedAt?: number;
   aiTitle?: string | null;
@@ -204,10 +210,20 @@ export function englishName(
   return { title: tidyTitle, artist: tidyArtist || artist };
 }
 
+function matchesArtistOrVerifiedAlias(
+  artist: string,
+  candidateArtist: string,
+  verifiedAliases?: readonly string[],
+): boolean {
+  if (sharesArtist(artist, candidateArtist)) return true;
+  if (!verifiedAliases || verifiedAliases.length === 0) return false;
+  return verifiedAliases.some((alias) => alias.trim().length > 0 && sharesArtist(alias, candidateArtist));
+}
+
 /**
  * Picks the Apple Music US candidate that represents this exact recording:
- * same take markers, ±3s duration verification (or ±2s for romanised top row),
- * and artist validation.
+ * same take markers, ±3s duration verification, and mandatory artist/verified-alias validation (A3).
+ * Never bypasses artist matching for unverified non-Latin first candidates.
  */
 export function pickAppleMatch(
   candidates: readonly AppleCandidate[],
@@ -215,6 +231,7 @@ export function pickAppleMatch(
   artist: string,
   durationSec: number | null | undefined,
   queriedWithArtist: boolean,
+  verifiedAliases?: readonly string[],
 ): OriginalName | null {
   const wanted = takes(title, artist);
   const wantedHangul = [...title].filter((ch) => hasHangul(ch)).join('');
@@ -235,23 +252,11 @@ export function pickAppleMatch(
   if (durationSec != null && durationSec > 0) {
     let bestDrift = Infinity;
     for (const row of sameSong) {
-      if (!sharesArtist(artist, row.artist) || row.durationSec == null) continue;
+      if (!matchesArtistOrVerifiedAlias(artist, row.artist, verifiedAliases) || row.durationSec == null) continue;
       const drift = Math.abs(row.durationSec - durationSec);
       if (drift <= APPLE_DRIFT_SECONDS && drift < bestDrift) {
         bestDrift = drift;
         picked = row;
-      }
-    }
-    if (!picked && queriedWithArtist && worthTrying(title, artist)) {
-      // A romanised artist shares no letters: only the top row of this take within ±2s.
-      const top = candidates.find((c) => sameSet(takes(c.title, c.artist), wanted));
-      if (
-        top &&
-        sameSong.includes(top) &&
-        top.durationSec != null &&
-        Math.abs(top.durationSec - durationSec) <= APPLE_TOP_ROW_DRIFT_SECONDS
-      ) {
-        picked = top;
       }
     }
   } else if (queriedWithArtist) {
@@ -259,9 +264,7 @@ export function pickAppleMatch(
       const cleaned = englishName(row.title, row.artist, title, artist);
       return cleaned !== null && !hasHangul(cleaned.title);
     });
-    picked =
-      latin.find((row) => sharesArtist(artist, row.artist)) ??
-      (localizedTitle && candidates[0] && latin.includes(candidates[0]) ? candidates[0] : null);
+    picked = latin.find((row) => matchesArtistOrVerifiedAlias(artist, row.artist, verifiedAliases)) ?? null;
   }
 
   if (!picked) return null;
@@ -429,8 +432,12 @@ function once<T>(
       settled = true;
       signal?.removeEventListener('abort', onAbort);
       current.waiters = Math.max(0, current.waiters - 1);
-      if (didAbort && current.waiters === 0 && !current.controller.signal.aborted) {
-        current.controller.abort();
+      if (didAbort && current.waiters === 0) {
+        // GRIFFIN: evict in-flight entry immediately so a subsequent retry never joins an aborted promise (B6).
+        if (inFlight.get(key) === current) inFlight.delete(key);
+        if (!current.controller.signal.aborted) {
+          current.controller.abort();
+        }
       }
     };
 
@@ -532,7 +539,9 @@ const defaultTransport: OriginalNamesTransport = {
   async searchYouTubeMusic(query: string, signal?: AbortSignal): Promise<YouTubeSearchCandidate[]> {
     if (signal?.aborted) return [];
     const { searchSongs } = await import('@/data/music/api');
-    const tracks = await searchSongs(query);
+    const combined = combineSignal(signal, 8_000);
+    const tracks = await searchSongs(query, combined);
+    if (combined.aborted) return [];
     return tracks.map((t) => ({
       videoId: t.videoId,
       title: t.title,
@@ -544,7 +553,7 @@ const defaultTransport: OriginalNamesTransport = {
   async searchAppleMusic(query: string, signal?: AbortSignal): Promise<AppleCandidate[]> {
     if (signal?.aborted) return [];
     const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=US&entity=song&limit=5`;
-    const body = await lyricsGet(url);
+    const body = await lyricsGet(url, { signal: combineSignal(signal, 6_000) });
     if (!body) throw new Error('Apple Music US lookup unavailable');
     const parsed = JSON.parse(body) as { results?: RawObj[] } | null;
     const results = Array.isArray(parsed?.results) ? parsed.results : [];
@@ -599,43 +608,79 @@ export async function fromYouTubeMusicInEnglish(
   });
 }
 
-/** Tier 2: Apple Music US iTunes lookup with ±3s duration verification & artist validation. */
-export async function fromAppleMusicUs(
+interface ResolvedOriginalCandidate {
+  name: OriginalName;
+  verifiedByVideoId: boolean;
+  verifiedAlias: boolean;
+}
+
+async function resolveAppleMusicUsCandidate(
   title: string,
   artist: string,
   durationSec: number | null | undefined,
   signal?: AbortSignal,
-): Promise<OriginalName | null> {
+  verifiedAliases?: readonly string[],
+): Promise<ResolvedOriginalCandidate | null> {
   if (signal?.aborted) return null;
   const takeList = [...takes(title, artist)].sort().join(',');
   const seconds = durationSec != null && durationSec > 0 ? Math.round(durationSec) : null;
   const durationKey = seconds !== null ? String(seconds) : 'none';
-  const key = `apple\0${cacheKey(title, artist)}\0${takeList}\0${durationKey}`;
+  const aliasList = (verifiedAliases ?? [])
+    .map((a) => normalizedCachePart(a))
+    .filter(Boolean)
+    .sort()
+    .join(',');
+  const key = `apple\0${cacheKey(title, artist)}\0${takeList}\0${durationKey}\0${aliasList}`;
 
   return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
-    if (kept?.appleTitle) return { title: kept.appleTitle, artist: kept.appleArtist ?? '' };
+    if (kept?.appleTitle) {
+      const candidateArtist = kept.appleArtist ?? '';
+      const verifiedAlias =
+        kept.appleVerifiedAlias === true || matchesArtistOrVerifiedAlias(artist, candidateArtist, verifiedAliases);
+      if (!verifiedAlias) return null;
+      return {
+        name: { title: kept.appleTitle, artist: candidateArtist },
+        verifiedByVideoId: false,
+        verifiedAlias,
+      };
+    }
     if (kept?.appleChecked && (kept.appleHadDuration || seconds === null) && isNegativeCacheFresh(kept.appleCheckedAt)) {
       return null;
     }
 
     let found: OriginalName | null;
     try {
-      found = await searchAppleMusicFor(title, artist, seconds, sharedSignal);
+      found = await searchAppleMusicFor(title, artist, seconds, sharedSignal, verifiedAliases);
     } catch {
       return null;
     }
     if (sharedSignal.aborted) return null;
+    const verifiedAlias = Boolean(found && matchesArtistOrVerifiedAlias(artist, found.artist, verifiedAliases));
     await updateEntry(key, (prev) => ({
       ...prev,
       appleChecked: true,
       appleCheckedAt: Date.now(),
       appleHadDuration: seconds !== null,
-      appleTitle: found?.title ?? null,
-      appleArtist: found?.artist ?? null,
+      appleTitle: found && verifiedAlias ? found.title : null,
+      appleArtist: found && verifiedAlias ? found.artist : null,
+      appleVerifiedAlias: verifiedAlias,
     }));
-    return found;
+    if (!found || !verifiedAlias) return null;
+    return { name: found, verifiedByVideoId: false, verifiedAlias };
   });
+}
+
+/** Tier 2: Apple Music US iTunes lookup with ±3s duration verification & artist validation. */
+export async function fromAppleMusicUs(
+  title: string,
+  artist: string,
+  durationSec: number | null | undefined,
+  signal?: AbortSignal,
+  verifiedAliases?: readonly string[],
+): Promise<OriginalName | null> {
+  const res = await resolveAppleMusicUsCandidate(title, artist, durationSec, signal, verifiedAliases);
+  return res?.name ?? null;
 }
 
 async function searchAppleMusicFor(
@@ -643,6 +688,7 @@ async function searchAppleMusicFor(
   artist: string,
   durationSec: number | null,
   signal?: AbortSignal,
+  verifiedAliases?: readonly string[],
 ): Promise<OriginalName | null> {
   const queryTitle = searchableTitle(title, artist);
   if (!queryTitle.trim()) return null;
@@ -654,41 +700,52 @@ async function searchAppleMusicFor(
     activeTransport.searchAppleMusic(`${queryTitle} ${queryArtist}`.trim(), signal),
   );
   if (!withArtist || signal?.aborted) return null;
-  const direct = pickAppleMatch(withArtist, title, artist, durationSec, true);
+  const direct = pickAppleMatch(withArtist, title, artist, durationSec, true, verifiedAliases);
   if (direct) return direct;
-  // Title-only search needs a runtime and a Latin artist name to verify against.
-  if (durationSec === null || !hasFilingLatin(normalize(artist))) return null;
+  // Title-only search needs a runtime and a Latin artist name (or verified alias) to verify against.
+  if (durationSec === null || (!hasFilingLatin(normalize(artist)) && !(verifiedAliases && verifiedAliases.length > 0))) {
+    return null;
+  }
   const byTitle = await withExternalSlot(signal, () => activeTransport.searchAppleMusic(queryTitle, signal));
   if (!byTitle || signal?.aborted) return null;
-  return pickAppleMatch(byTitle, title, artist, durationSec, false);
+  return pickAppleMatch(byTitle, title, artist, durationSec, false, verifiedAliases);
 }
 
-/**
- * YouTube Music song search for cross-script originals.
- * Requires either an exact matching `videoId` or verified original artist overlap (`sharesArtist`)
- * plus matching take markers and ±3s duration verification so a different artist's song is never substituted.
- */
-export async function fromYouTubeMusic(
+async function resolveYouTubeMusicCandidate(
   title: string,
   artist: string,
   durationMs: number,
   signal?: AbortSignal,
   videoId?: string | null,
-): Promise<OriginalName | null> {
+  verifiedAliases?: readonly string[],
+): Promise<ResolvedOriginalCandidate | null> {
   if (signal?.aborted) return null;
   const seconds = durationMs > 0 ? Math.trunc(durationMs / 1000) : 0;
   const takeList = [...takes(title, artist)].sort().join(',');
   const validVideoId = videoId && VIDEO_ID_RE.test(videoId) ? videoId : '';
-  const key = `yt\0${cacheKey(title, artist)}\0${takeList}\0${seconds}\0${validVideoId}`;
+  const aliasList = (verifiedAliases ?? [])
+    .map((a) => normalizedCachePart(a))
+    .filter(Boolean)
+    .sort()
+    .join(',');
+  const key = `yt\0${cacheKey(title, artist)}\0${takeList}\0${seconds}\0${validVideoId}\0${aliasList}`;
   return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
     if (kept?.youtubeTitle) {
-      return { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' };
+      const candidateArtist = kept.youtubeArtist ?? '';
+      const verifiedByVideoId = kept.youtubeMatchedByVideoId === true;
+      const verifiedAlias = verifiedByVideoId || matchesArtistOrVerifiedAlias(artist, candidateArtist, verifiedAliases);
+      if (!verifiedByVideoId && !verifiedAlias) return null;
+      return {
+        name: { title: kept.youtubeTitle, artist: candidateArtist },
+        verifiedByVideoId,
+        verifiedAlias,
+      };
     }
     if (kept?.youtubeChecked && isNegativeCacheFresh(kept.youtubeCheckedAt)) {
       return null;
     }
-    let found: OriginalName | null;
+    let found: ResolvedOriginalCandidate | null = null;
     try {
       const searched = await withExternalSlot(sharedSignal, () =>
         activeTransport.searchYouTubeMusic(`${title} ${artist}`.trim(), sharedSignal),
@@ -696,7 +753,6 @@ export async function fromYouTubeMusic(
       if (!searched || sharedSignal.aborted) return null;
       const rows = searched.slice(0, TOP_YT_ROWS);
       const wantedTakes = takes(title, artist);
-      found = null;
       for (const song of rows) {
         if (hasHangul(song.title)) {
           if (compact(song.title) === compact(title)) {
@@ -706,7 +762,7 @@ export async function fromYouTubeMusic(
           continue;
         }
         const sameVideo = Boolean(validVideoId && song.videoId && song.videoId === validVideoId);
-        const sameArtist = sharesArtist(artist, song.artist);
+        const sameArtist = matchesArtistOrVerifiedAlias(artist, song.artist, verifiedAliases);
         if (!sameVideo && !sameArtist) continue;
         if (!sameSet(takes(song.title, song.artist), wantedTakes)) continue;
         if (!sameVideo) {
@@ -728,11 +784,15 @@ export async function fromYouTubeMusic(
         if (!foundTitle) continue;
         const adoptedArtist = sameVideo
           ? foundArtist || artist
-          : sharesArtist(artist, foundArtist)
+          : matchesArtistOrVerifiedAlias(artist, foundArtist, verifiedAliases)
             ? foundArtist
             : artist;
         if (compact(foundTitle) === compact(title) && compact(adoptedArtist) === compact(artist)) continue;
-        found = { title: foundTitle, artist: adoptedArtist };
+        found = {
+          name: { title: foundTitle, artist: adoptedArtist },
+          verifiedByVideoId: sameVideo,
+          verifiedAlias: sameVideo || matchesArtistOrVerifiedAlias(artist, adoptedArtist, verifiedAliases),
+        };
         break;
       }
     } catch {
@@ -743,11 +803,29 @@ export async function fromYouTubeMusic(
       ...prev,
       youtubeChecked: true,
       youtubeCheckedAt: Date.now(),
-      youtubeTitle: found?.title ?? null,
-      youtubeArtist: found?.artist ?? null,
+      youtubeTitle: found?.name.title ?? null,
+      youtubeArtist: found?.name.artist ?? null,
+      youtubeMatchedByVideoId: found?.verifiedByVideoId ?? false,
     }));
     return found;
   });
+}
+
+/**
+ * YouTube Music song search for cross-script originals.
+ * Requires either an exact matching `videoId` or verified original artist/alias overlap
+ * plus matching take markers and ±3s duration verification so a different artist's song is never substituted.
+ */
+export async function fromYouTubeMusic(
+  title: string,
+  artist: string,
+  durationMs: number,
+  signal?: AbortSignal,
+  videoId?: string | null,
+  verifiedAliases?: readonly string[],
+): Promise<OriginalName | null> {
+  const res = await resolveYouTubeMusicCandidate(title, artist, durationMs, signal, videoId, verifiedAliases);
+  return res?.name ?? null;
 }
 
 /** Tier 3 hook (ready for Phase 4 Claude lookup). Never called on realtime playback paths. */
@@ -815,52 +893,65 @@ export async function forCrossCatalogue({
   onCandidate,
 }: CrossCatalogueRequest): Promise<OriginalName | null> {
   const localized = worthTrying(title, artist);
-  const stages: Array<{ run: () => Promise<OriginalName | null>; verifiedByVideoId: boolean }> = [];
+  const verifiedAliases: string[] = [];
+  const addVerifiedAlias = (alias: string) => {
+    const trimmed = alias.trim();
+    if (!trimmed) return;
+    if (!verifiedAliases.some((a) => a.toLowerCase() === trimmed.toLowerCase())) {
+      verifiedAliases.push(trimmed);
+    }
+  };
+
+  const stages: Array<() => Promise<ResolvedOriginalCandidate | null>> = [];
 
   if (videoId && englishWorthTrying(videoId, title, artist)) {
-    stages.push({
-      run: () => fromYouTubeMusicInEnglish(videoId, title, artist, signal),
-      verifiedByVideoId: true,
+    stages.push(async () => {
+      const found = await fromYouTubeMusicInEnglish(videoId, title, artist, signal);
+      if (!found) return null;
+      return { name: found, verifiedByVideoId: true, verifiedAlias: true };
     });
   }
   if (localized) {
-    stages.push({
-      run: () => fromAppleMusicUs(title, artist, durationSec, signal),
-      verifiedByVideoId: false,
-    });
+    stages.push(() => resolveAppleMusicUsCandidate(title, artist, durationSec, signal, verifiedAliases));
   }
   if (localized && durationSec != null && durationSec > 0) {
-    stages.push({
-      run: () => fromYouTubeMusic(title, artist, durationSec * 1000, signal, videoId),
-      verifiedByVideoId: false,
-    });
+    stages.push(() => resolveYouTubeMusicCandidate(title, artist, durationSec * 1000, signal, videoId, verifiedAliases));
     if (allowTier3 && tier3Resolver) {
-      stages.push({
-        run: () => fromTier3(title, artist, signal),
-        verifiedByVideoId: false,
+      stages.push(async () => {
+        const found = await fromTier3(title, artist, signal);
+        if (!found) return null;
+        return {
+          name: found,
+          verifiedByVideoId: false,
+          verifiedAlias: matchesArtistOrVerifiedAlias(artist, found.artist, verifiedAliases),
+        };
       });
     }
   }
 
   const wantedTakes = takes(title, artist);
-  const artistHasLatin = hasFilingLatin(normalize(artist));
   const tried = new Set<string>();
-  for (const stage of stages) {
+  for (const runStage of stages) {
     if (signal?.aborted) return null;
-    let candidate: OriginalName | null = null;
+    let resolved: ResolvedOriginalCandidate | null = null;
     try {
-      candidate = await stage.run();
+      resolved = await runStage();
     } catch {
-      candidate = null;
+      resolved = null;
     }
-    if (!candidate || signal?.aborted) continue;
+    if (!resolved || signal?.aborted) continue;
+    const { name: candidate, verifiedByVideoId } = resolved;
+    const verifiedAlias = resolved.verifiedAlias || matchesArtistOrVerifiedAlias(artist, candidate.artist, verifiedAliases);
     if (!sameSet(takes(candidate.title, candidate.artist), wantedTakes)) continue;
-    // Never adopt an unverified alternate artist when the original credit already has filing Latin letters.
-    if (!stage.verifiedByVideoId && artistHasLatin && !sharesArtist(artist, candidate.artist)) continue;
+    // GRIFFIN: block cross-artist substitution unless supported by original artist match, verified same-videoId, or verified alias (A3).
+    if (!verifiedByVideoId && !verifiedAlias && !sharesArtist(artist, candidate.artist)) continue;
+    if (verifiedByVideoId && candidate.artist.trim()) {
+      addVerifiedAlias(candidate.artist);
+    }
     const dedupe = `${candidate.title.toLowerCase().trim()}\0${candidate.artist.toLowerCase().trim()}`;
     if (tried.has(dedupe)) continue;
     tried.add(dedupe);
-    if (await onCandidate(candidate, { verifiedByVideoId: stage.verifiedByVideoId })) return candidate;
+    if (await onCandidate(candidate, { verifiedByVideoId, verifiedAlias })) return candidate;
   }
   return null;
 }

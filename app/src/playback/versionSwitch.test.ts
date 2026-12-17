@@ -1,5 +1,21 @@
-import { describe, expect, it } from 'vitest';
-import { parseVersions, VersionTimeMap } from './versionSwitch';
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest';
+import shaka from 'shaka-player/dist/shaka-player.compiled';
+
+const apiMocks = vi.hoisted(() => ({
+  fetchWatchNext: vi.fn(),
+  searchSongs: vi.fn(),
+  searchVideos: vi.fn(),
+}));
+
+vi.mock('@/data/music/api', () => ({
+  fetchWatchNext: (...args: unknown[]) => apiMocks.fetchWatchNext(...args),
+  searchSongs: (...args: unknown[]) => apiMocks.searchSongs(...args),
+  searchVideos: (...args: unknown[]) => apiMocks.searchVideos(...args),
+}));
+
+import { otherVersionOf, parseVersions, VersionTimeMap } from './versionSwitch';
+import { describePlaybackError } from './youtube/engine';
 
 const row = (videoId: string, type: string, byline: string[]) => ({
   videoId,
@@ -59,5 +75,84 @@ describe('parseVersions', () => {
     expect(info.isVideo).toBe(false);
     expect(info.official).toBe(null);
     expect(info.self?.artists.map((a) => a.name)).toEqual(['Artist']);
+  });
+});
+
+describe('A4 explicit separation in otherVersionOf & A2 playback error redaction', () => {
+  it('preserves nullable explicit/isExplicit so explicit and clean cuts never cross-match in otherVersionOf (A4)', async () => {
+    apiMocks.fetchWatchNext.mockResolvedValueOnce({
+      contents: [
+        {
+          playlistPanelVideoRenderer: row('vid-exp', 'MUSIC_VIDEO_TYPE_OMV', ['Kendrick Lamar', ' • ', '10M views']),
+        },
+      ],
+    });
+    apiMocks.searchSongs.mockResolvedValueOnce([
+      {
+        videoId: 'song-clean',
+        title: 'HUMBLE.',
+        artists: [{ name: 'Kendrick Lamar', id: null }],
+        album: { name: 'DAMN.', id: null },
+        durationSec: 177,
+        explicit: false,
+        thumbnail: null,
+        index: null,
+        plays: null,
+      },
+      {
+        videoId: 'song-explicit',
+        title: 'HUMBLE.',
+        artists: [{ name: 'Kendrick Lamar', id: null }],
+        album: { name: 'DAMN.', id: null },
+        durationSec: 177,
+        explicit: true,
+        thumbnail: null,
+        index: null,
+        plays: null,
+      },
+    ]);
+
+    const matched = await otherVersionOf({
+      videoId: 'vid-exp',
+      title: 'HUMBLE.',
+      artists: [{ name: 'Kendrick Lamar', id: null }],
+      album: null,
+      durationSec: 185,
+      explicit: true,
+      thumbnail: null,
+      index: null,
+      plays: null,
+    });
+    expect(matched?.track.videoId).toBe('song-explicit');
+  });
+
+  it('redacts Shaka URI prefixes and arbitrary exception messages in playback error descriptions (A2)', () => {
+    const shakaErr = new shaka.util.Error(
+      shaka.util.Error.Severity.CRITICAL,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.BAD_HTTP_STATUS,
+      'https://signed-cdn.example/audio.flac?sig=SUPER_SECRET_TOKEN_999',
+      403,
+    );
+    const shakaDesc = describePlaybackError(shakaErr);
+    expect(shakaDesc).toContain(`Shaka ${shaka.util.Error.Code.BAD_HTTP_STATUS}`);
+    expect(shakaDesc).toContain('HTTP 403');
+    expect(shakaDesc).not.toContain('signed-cdn.example');
+    expect(shakaDesc).not.toContain('SUPER_SECRET_TOKEN_999');
+
+    const shakaWithInnerErr = new shaka.util.Error(
+      shaka.util.Error.Severity.CRITICAL,
+      shaka.util.Error.Category.NETWORK,
+      shaka.util.Error.Code.HTTP_ERROR,
+      'https://secret.example/path',
+      new Error('Bearer secret_inner_token'),
+    );
+    expect(describePlaybackError(shakaWithInnerErr)).not.toContain('secret_inner_token');
+    expect(describePlaybackError(shakaWithInnerErr)).not.toContain('secret.example');
+
+    const genericErr = new TypeError('Failed to fetch https://private.example/?key=abc');
+    expect(describePlaybackError(genericErr)).toBe('TypeError');
+    expect(describePlaybackError(new Error('raw secret message'))).toBe('Error');
+    expect(describePlaybackError('raw string error')).toBe('unknown_error');
   });
 });

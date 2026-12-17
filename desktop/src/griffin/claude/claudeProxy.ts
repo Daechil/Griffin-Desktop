@@ -21,6 +21,7 @@ import {
   PURPOSE_ORIGINAL_NAME,
   PURPOSE_READING,
   PURPOSE_TRANSLATE,
+  sanitizeStopReason,
   type ClaudeFailure,
 } from './claudeDiagnostics';
 import { ClaudeKeyStore } from './claudeStore';
@@ -212,7 +213,18 @@ export const MAX_TOTAL_LYRIC_CHARS = 40_000;
 export const MAX_API_KEY_CHARS = 512;
 
 const TARGET_LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/;
-const SAFE_CODE_TOKEN_RE = /^[a-z0-9_.-]{1,64}$/i;
+const ALLOWED_API_ERROR_TYPES = new Set([
+  'invalid_request_error',
+  'authentication_error',
+  'permission_error',
+  'not_found_error',
+  'request_too_large',
+  'rate_limit_error',
+  'api_error',
+  'overloaded_error',
+  'billing_error',
+]);
+const ALLOWED_REFUSAL_CATEGORIES = new Set(['cyber', 'bio', 'safety', 'copyright', 'policy']);
 
 const MAX_MEANING_LYRIC_CHARS = 6_000;
 const RETRY_SOON_FAILURES = new Set<ClaudeFailure>([
@@ -1083,15 +1095,31 @@ function instructionsFingerprint(extra?: string): string {
   return trimmed ? sha256Hex(trimmed).slice(0, 16) : '';
 }
 
+function slotRolesFingerprint(slots: readonly LyricSlotInput[]): string {
+  return sha256Hex(slots.map((s) => (s.sectionHeader ? 'S' : s.background ? 'B' : 'L')).join('')).slice(0, 16);
+}
+
+function songContextFingerprint(song: SongMetaInput | undefined): string {
+  if (!song || !song.title.trim()) return '';
+  const named = nameForBackgroundMain(song.title, song.artist, song.album);
+  const clean = (v: string) => v.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  return sha256Hex(
+    `${clean(named.title)}\u0000${clean(named.artist)}\u0000${clean(named.album ?? '')}\u0000${clean(named.sungBy ?? '')}`,
+  ).slice(0, 16);
+}
+
 function backgroundKeyMain(
   title: string,
   artist: string,
   targetLanguage = 'en',
   model: ClaudeModelId = CLAUDE_HAIKU,
+  widenWhenMissing = true,
+  album?: string | null,
+  sungBy?: string | null,
 ): string {
   const clean = (v: string) => v.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
   return sha256Hex(
-    `${clean(forLyricsSearchMain(title))}\u0000${clean(artistForLyricsSearchMain(artist))}\u0000${normalizeTargetTag(targetLanguage)}\u0000${model}`,
+    `${clean(forLyricsSearchMain(title))}\u0000${clean(artistForLyricsSearchMain(artist))}\u0000${normalizeTargetTag(targetLanguage)}\u0000${model}\u0000${widenWhenMissing ? 1 : 0}\u0000${clean(album ?? '')}\u0000${clean(sungBy ?? '')}`,
   ).slice(0, 32);
 }
 
@@ -1213,11 +1241,15 @@ function extractResponseMeta(bodyText: string): ResponseMeta {
       : null) as Record<string, unknown> | null;
 
     const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-    const rawCategory = typeof stopDetails?.category === 'string' ? stopDetails.category.trim() : '';
-    const refusalCategory = SAFE_CODE_TOKEN_RE.test(rawCategory) ? rawCategory : null;
+    const rawCategory = typeof stopDetails?.category === 'string' ? stopDetails.category.trim().toLowerCase() : '';
+    const refusalCategory = rawCategory
+      ? ALLOWED_REFUSAL_CATEGORIES.has(rawCategory)
+        ? rawCategory
+        : 'refusal_other'
+      : null;
 
     return {
-      stopReason: typeof root.stop_reason === 'string' ? root.stop_reason : null,
+      stopReason: sanitizeStopReason(root.stop_reason),
       refusalCategory,
       inputTokens: num(usage?.input_tokens),
       outputTokens: num(usage?.output_tokens),
@@ -1267,8 +1299,8 @@ function extractSafeApiErrorCode(bodyText: string, httpCode: number): string {
   try {
     const root = JSON.parse(bodyText) as Record<string, unknown>;
     const err = (root.error && typeof root.error === 'object' ? root.error : null) as Record<string, unknown> | null;
-    const errType = typeof err?.type === 'string' ? err.type.trim() : '';
-    if (SAFE_CODE_TOKEN_RE.test(errType)) return errType;
+    const errType = typeof err?.type === 'string' ? err.type.trim().toLowerCase() : '';
+    if (ALLOWED_API_ERROR_TYPES.has(errType)) return errType;
   } catch {
     // Ignore non-JSON error payloads; never persist raw upstream error bodies.
   }
@@ -1467,7 +1499,8 @@ export class ClaudeProxy {
     this.now = options.now ?? (() => Date.now());
     this.timeoutMs = options.timeoutMs ?? CLAUDE_TIMEOUT_MS;
     this.cooldownMs = options.cooldownMs ?? CLAUDE_COOLDOWN_MS;
-    this.claudeEnabled = options.initialEnabled ?? true;
+    // GRIFFIN: keep Main claudeEnabled default-off until renderer settings explicitly sync (B7 note).
+    this.claudeEnabled = options.initialEnabled ?? false;
   }
 
   setEnabled(enabled: boolean): void {
@@ -1643,44 +1676,43 @@ export class ClaudeProxy {
         return finish('BUDGET', null, { detail: 'not sent: monthly_budget_reached', sent: false });
       }
 
-      const body = JSON.stringify(
-        this.buildBody({
-          model: opts.model,
-          system: opts.system,
-          input: opts.input,
-          schema: opts.schema,
-          effort: opts.effort,
-          maxTokens: opts.maxTokens ?? 16_000,
-          tools: opts.tools,
-          cache: opts.cache,
-        }),
-      );
-
-      let response: Response;
-      let bodyText: string;
       try {
-        response = await this.fetchImpl(CLAUDE_ENDPOINT, {
-          method: 'POST',
-          headers: {
-            'x-api-key': key,
-            'anthropic-version': CLAUDE_API_VERSION,
-            Accept: 'application/json',
-            'Content-Type': 'application/json; charset=utf-8',
-          },
-          body,
-          redirect: 'manual',
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        bodyText = await response.text();
-      } catch (err) {
-        releaseReservation();
-        const name = err instanceof Error ? err.name : '';
-        const isTimeout = name === 'TimeoutError' || name === 'AbortError';
-        const safeCode = isTimeout ? 'timeout' : err instanceof TypeError ? 'network_type_error' : 'network_error';
-        return finish(isTimeout ? 'TIMEOUT' : 'NETWORK', null, { detail: safeCode });
-      }
+        const body = JSON.stringify(
+          this.buildBody({
+            model: opts.model,
+            system: opts.system,
+            input: opts.input,
+            schema: opts.schema,
+            effort: opts.effort,
+            maxTokens: opts.maxTokens ?? 16_000,
+            tools: opts.tools,
+            cache: opts.cache,
+          }),
+        );
 
-      try {
+        let response: Response;
+        let bodyText: string;
+        try {
+          response = await this.fetchImpl(CLAUDE_ENDPOINT, {
+            method: 'POST',
+            headers: {
+              'x-api-key': key,
+              'anthropic-version': CLAUDE_API_VERSION,
+              Accept: 'application/json',
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(this.timeoutMs),
+          });
+          bodyText = await response.text();
+        } catch (err) {
+          const name = err instanceof Error ? err.name : '';
+          const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+          const safeCode = isTimeout ? 'timeout' : err instanceof TypeError ? 'network_type_error' : 'network_error';
+          return finish(isTimeout ? 'TIMEOUT' : 'NETWORK', null, { detail: safeCode });
+        }
+
         const code = response.status;
         if (code >= 200 && code < 300) {
           const meta = extractResponseMeta(bodyText);
@@ -1755,20 +1787,32 @@ export class ClaudeProxy {
     song: SongMetaInput | undefined,
     targetLanguage: string,
     model: ClaudeModelId,
+    includeBackground = true,
+    widenWhenMissing = true,
   ): Record<string, unknown> | undefined {
     if (!song || !song.title.trim()) return undefined;
     const named = nameForBackgroundMain(song.title, song.artist, song.album);
-    const key = backgroundKeyMain(named.title, named.artist, targetLanguage, model);
-    const bg = this.cache.readBackground(key, this.now());
     const out: Record<string, unknown> = {
       title: named.title,
       artist: named.artist,
     };
-    if (bg && bg.found) {
-      if (bg.title) out.title_in_language = bg.title;
-      out.background = bg.background;
-      if (bg.notes.length > 0) {
-        out.phrase_notes = bg.notes.map((n) => ({ phrase: n.phrase, meaning: n.meaning }));
+    if (includeBackground) {
+      const key = backgroundKeyMain(
+        named.title,
+        named.artist,
+        targetLanguage,
+        model,
+        widenWhenMissing,
+        named.album,
+        named.sungBy,
+      );
+      const bg = this.cache.readBackground(key, this.now());
+      if (bg && bg.found) {
+        if (bg.title) out.title_in_language = bg.title;
+        out.background = bg.background;
+        if (bg.notes.length > 0) {
+          out.phrase_notes = bg.notes.map((n) => ({ phrase: n.phrase, meaning: n.meaning }));
+        }
       }
     }
     return out;
@@ -1779,8 +1823,10 @@ export class ClaudeProxy {
     target: string,
     song: SongMetaInput | undefined,
     model: ClaudeModelId,
+    includeBackground = true,
+    widenWhenMissing = true,
   ): string {
-    const songCtx = this.songContextJson(song, target, model);
+    const songCtx = this.songContextJson(song, target, model, includeBackground, widenWhenMissing);
     return JSON.stringify({
       target_language: target,
       line_count: slots.length,
@@ -1800,8 +1846,13 @@ export class ClaudeProxy {
     const target = req.targetLanguage;
     const texts = req.slots.map((s) => s.text);
     const instrHash = instructionsFingerprint(req.listenerInstructions);
+    const roleHash = slotRolesFingerprint(req.slots);
+    const songHash = songContextFingerprint(req.song);
+    const bgFlag = req.songBackground ? 1 : 0;
+    const widenFlag = req.widenWhenMissing ? 1 : 0;
+    // GRIFFIN: include slot role, background/search flags, and normalized song context in both cache & dedupe keys (B7).
     const cacheKey = translationCacheKey(
-      `claude\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${req.trackId}`,
+      `claude\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${roleHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
       texts,
     );
@@ -1823,7 +1874,7 @@ export class ClaudeProxy {
     }
     if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    const dedupeKey = `translate:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${req.songBackground ? 1 : 0}:${req.widenWhenMissing ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    const dedupeKey = `translate:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const hit = this.cache.readTranslation(cacheKey);
@@ -1852,7 +1903,14 @@ export class ClaudeProxy {
         }).catch(() => null);
       }
 
-      const input = this.buildSlotsInput(req.slots, target, req.song, req.model);
+      const input = this.buildSlotsInput(
+        req.slots,
+        target,
+        req.song,
+        req.model,
+        Boolean(req.songBackground),
+        Boolean(req.widenWhenMissing),
+      );
       const ask = (model: ClaudeModelId) =>
         this.askClaude<BatchAnswer>({
           purpose: PURPOSE_TRANSLATE,
@@ -1906,8 +1964,10 @@ export class ClaudeProxy {
 
     const texts = req.slots.map((s) => s.text);
     const instrHash = instructionsFingerprint(req.listenerInstructions);
+    const roleHash = slotRolesFingerprint(req.slots);
+    const songHash = songContextFingerprint(req.song);
     const cacheKey = translationCacheKey(
-      `reading\u0000${req.model}\u0000${instrHash}\u0000${req.trackId}`,
+      `reading\u0000${req.model}\u0000${instrHash}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
       texts,
     );
@@ -1988,7 +2048,13 @@ export class ClaudeProxy {
     if (!furiganaWanted(texts)) return { ok: false, failure: null };
 
     const tag = req.script === 'hiragana' ? 'furigana-hira' : 'furigana-hang';
-    const cacheKey = translationCacheKey(`furigana\u0000${req.model}\u0000${req.trackId}`, tag, texts);
+    const roleHash = slotRolesFingerprint(req.slots);
+    const songHash = songContextFingerprint(req.song);
+    const cacheKey = translationCacheKey(
+      `furigana\u0000${req.model}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
+      tag,
+      texts,
+    );
     const enabled = this.isRequestEnabled(req.claudeEnabled);
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
@@ -2070,12 +2136,22 @@ export class ClaudeProxy {
     artist: string,
     targetLanguage = 'en',
     model: ClaudeModelId = CLAUDE_HAIKU,
+    widenWhenMissing = true,
+    album?: string | null,
   ): StoredSongBackground | null {
     if (!isBoundedString(title, MAX_META_TEXT_CHARS, true) || !isBoundedString(artist, MAX_META_TEXT_CHARS)) {
       return null;
     }
-    const named = nameForBackgroundMain(title, artist);
-    const key = backgroundKeyMain(named.title, named.artist, targetLanguage, model);
+    const named = nameForBackgroundMain(title, artist, album);
+    const key = backgroundKeyMain(
+      named.title,
+      named.artist,
+      targetLanguage,
+      model,
+      widenWhenMissing,
+      named.album,
+      named.sungBy,
+    );
     const stored = this.cache.readBackground(key, this.now());
     return stored && stored.found ? stored : null;
   }
@@ -2086,8 +2162,17 @@ export class ClaudeProxy {
 
     const target = req.targetLanguage;
     const model = req.model ?? CLAUDE_HAIKU;
+    const widen = req.widenWhenMissing ?? true;
     const named = nameForBackgroundMain(req.title, req.artist, req.album);
-    const key = backgroundKeyMain(named.title, named.artist, target, model);
+    const key = backgroundKeyMain(
+      named.title,
+      named.artist,
+      target,
+      model,
+      widen,
+      named.album,
+      named.sungBy,
+    );
     const enabled = this.isRequestEnabled(req.claudeEnabled);
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
@@ -2098,7 +2183,7 @@ export class ClaudeProxy {
     if (req.cacheOnly || !enabled || !this.store.isKeyUsable()) return null;
 
     const lyricsHash = sha256Hex(req.lyrics.join('\u0000')).slice(0, 16);
-    const dedupeKey = `bg:${key}:${req.widenWhenMissing ?? true ? 1 : 0}:${lyricsHash}:${allowFresh ? 1 : 0}`;
+    const dedupeKey = `bg:${key}:${widen ? 1 : 0}:${lyricsHash}:${allowFresh ? 1 : 0}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const stored = this.cache.readBackground(key, this.now());
@@ -2157,8 +2242,16 @@ export class ClaudeProxy {
     if (!lyricText) return { kind: 'unavailable', failure: 'BAD_REQUEST' };
 
     const instrHash = instructionsFingerprint(req.listenerInstructions);
+    const songHash = songContextFingerprint({
+      trackId: req.trackId,
+      title: req.title,
+      artist: req.artist,
+      album: req.album,
+    });
+    const bgFlag = req.songBackground ? 1 : 0;
+    const widenFlag = req.widenWhenMissing ? 1 : 0;
     const key = translationCacheKey(
-      `meaning\u0000${req.model}\u0000${instrHash}\u0000${req.trackId}`,
+      `meaning\u0000${req.model}\u0000${instrHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
       normalizedLines,
     );
@@ -2166,7 +2259,10 @@ export class ClaudeProxy {
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
     const attachBackground = (m: StoredSongMeaning): { meaning: StoredSongMeaning; bg: StoredSongBackground | null } => {
-      const bg = this.getStoredBackground(req.title, req.artist, target, req.model);
+      if (!req.songBackground) {
+        return { meaning: m, bg: null };
+      }
+      const bg = this.getStoredBackground(req.title, req.artist, target, req.model, req.widenWhenMissing ?? true, req.album);
       if (!m.background && bg && bg.found) {
         return { meaning: { ...m, background: bg.background, backgroundSources: bg.sources }, bg };
       }
@@ -2184,7 +2280,7 @@ export class ClaudeProxy {
     if (!enabled || req.cacheOnly) return { kind: 'disabled' };
     if (!this.store.isKeyUsable()) return { kind: 'no_key' };
 
-    const dedupeKey = `meaning:${key}:${req.songBackground ? 1 : 0}:${req.widenWhenMissing ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    const dedupeKey = `meaning:${key}:${allowFresh ? 1 : 0}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const cached = this.cache.readMeaning(key);
@@ -2194,7 +2290,9 @@ export class ClaudeProxy {
         }
       }
 
-      let bg: StoredSongBackground | null = this.getStoredBackground(req.title, req.artist, target, req.model);
+      let bg: StoredSongBackground | null = req.songBackground
+        ? this.getStoredBackground(req.title, req.artist, target, req.model, req.widenWhenMissing ?? true, req.album)
+        : null;
       if (req.songBackground && (!bg || allowFresh)) {
         bg = await this.ensureBackground({
           title: req.title,

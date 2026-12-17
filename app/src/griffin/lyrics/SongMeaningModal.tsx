@@ -13,6 +13,8 @@ export interface SongMeaningModalProps {
   artist: string;
   album?: string | null;
   lines: string[];
+  /** Locks automatic & manual requests while switching tracks (B1). */
+  locked?: boolean;
   onClose: () => void;
 }
 
@@ -26,6 +28,7 @@ export function SongMeaningModal({
   artist,
   album,
   lines,
+  locked = false,
   onClose,
 }: SongMeaningModalProps) {
   const t = useT();
@@ -54,6 +57,7 @@ export function SongMeaningModal({
 
   const load = useCallback(
     async (fresh: boolean) => {
+      if (locked) return;
       const seq = ++requestSeqRef.current;
       const isCurrent = () => mountedRef.current && seq === requestSeqRef.current;
 
@@ -120,6 +124,7 @@ export function SongMeaningModal({
       album,
       stableLines,
       targetLanguage,
+      locked,
       settings.claudeEnabled,
       settings.claudeModel,
       settings.songBackground,
@@ -129,8 +134,9 @@ export function SongMeaningModal({
   );
 
   useEffect(() => {
+    if (locked) return;
     void load(false);
-  }, [load]);
+  }, [load, locked]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -177,8 +183,10 @@ export function SongMeaningModal({
               className="grid size-[30px] place-items-center rounded-full bg-quaternary text-secondary transition-colors hover:bg-tertiary/30 hover:text-primary disabled:opacity-40"
               aria-label={t('meaning.refreshAria')}
               title={t('aiLyrics.refresh')}
-              disabled={loading || !settings.claudeEnabled}
-              onClick={() => void load(true)}
+              disabled={locked || loading || !settings.claudeEnabled}
+              onClick={() => {
+                if (!locked) void load(true);
+              }}
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             </button>

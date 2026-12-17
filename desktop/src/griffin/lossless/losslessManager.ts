@@ -7,7 +7,7 @@ import {
 } from './loopbackVerifier';
 import type { LosslessProvider, LosslessStream, LosslessTrack } from './losslessProviders';
 import type { LosslessAuthMode, LosslessConfigStore, LosslessProviderId } from './losslessStore';
-import { VerificationRequiredError, ZarzError } from './zarzProtocol';
+import { VerificationRequiredError, ZarzError, ZarzTimeoutError } from './zarzProtocol';
 
 export interface LosslessProviderSnapshot {
   id: LosslessProviderId;
@@ -24,7 +24,8 @@ export interface LosslessPendingSnapshot {
   providerId: LosslessProviderId;
   label: string;
   stage: LosslessVerifyStage;
-  relayUrl: string | null;
+  /** True once Main has a live loopback relay URL (nonce-bearing URL itself is NEVER sent to renderer) (B4). */
+  hasRelayUrl: boolean;
   error: string | null;
   queueIndex: number;
   queueTotal: number;
@@ -98,6 +99,8 @@ export class LosslessManager {
   private currentProviderId: LosslessProviderId | null = null;
   private attemptSeq = 0;
   private pending: LosslessPendingSnapshot | null = null;
+  /** Kept strictly in Main process — never exposed over IPC snapshots to renderer (B4). */
+  private activeRelayUrl: string | null = null;
   private activeAbort: AbortController | null = null;
   private readonly providerGen: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
 
@@ -319,8 +322,8 @@ export class LosslessManager {
   }
 
   async reopenBrowser(): Promise<boolean> {
-    const url = this.pending?.relayUrl;
-    if (!url) return false;
+    const url = this.activeRelayUrl;
+    if (!url || !this.pending) return false;
     try {
       await this.openExternal(url);
       return true;
@@ -330,8 +333,8 @@ export class LosslessManager {
   }
 
   copyRelayUrl(): boolean {
-    const url = this.pending?.relayUrl;
-    if (!url) return false;
+    const url = this.activeRelayUrl;
+    if (!url || !this.pending) return false;
     return this.copyText(url);
   }
 
@@ -360,6 +363,7 @@ export class LosslessManager {
     this.queue.length = 0;
     this.currentProviderId = null;
     this.batchCompleted = 0;
+    this.activeRelayUrl = null;
     this.pending = null;
 
     if (suppressAutoVerify && !this.store.autoVerify) {
@@ -394,6 +398,7 @@ export class LosslessManager {
         return;
       }
       this.batchCompleted = 0;
+      this.activeRelayUrl = null;
       this.pending = null;
       this.emitChange();
       return;
@@ -472,11 +477,12 @@ export class LosslessManager {
     this.activeAbort = controller;
 
     let hadBrowser = false;
+    this.activeRelayUrl = null;
     this.pending = {
       providerId: id,
       label: provider.label,
       stage: 'PREPARING',
-      relayUrl: null,
+      hasRelayUrl: false,
       error: null,
       queueIndex,
       queueTotal,
@@ -495,8 +501,10 @@ export class LosslessManager {
       authMode: this.store.authMode,
       signal: controller.signal,
       onRelayReady: (relayUrl) => {
+        if (this.pending?.attemptId !== attemptId || this.providerGen[id] !== gen) return;
         hadBrowser = true;
-        ownUpdate((p) => ({ ...p, relayUrl }));
+        this.activeRelayUrl = relayUrl;
+        ownUpdate((p) => ({ ...p, hasRelayUrl: true }));
       },
       onStage: (stage) => {
         ownUpdate((p) => ({ ...p, stage }));
@@ -521,10 +529,16 @@ export class LosslessManager {
       (error: unknown) => {
         if (this.pending?.attemptId !== attemptId || this.providerGen[id] !== gen) return;
         if (this.activeAbort === controller) this.activeAbort = null;
-        if (error instanceof VerificationCancelledError || (error instanceof Error && error.name === 'AbortError')) {
+        // GRIFFIN: ignore ONLY genuine external/user cancellation; internal timeouts (ZarzTimeoutError) enter error state with Retry (B9).
+        if (
+          controller.signal.aborted ||
+          error instanceof VerificationCancelledError ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
           return;
         }
-        ownUpdate((p) => ({ ...p, error: failureMessage(error, this.getLocale()) }));
+        this.activeRelayUrl = null;
+        ownUpdate((p) => ({ ...p, hasRelayUrl: false, error: failureMessage(error, this.getLocale()) }));
       },
     );
   }
@@ -542,6 +556,7 @@ export class LosslessManager {
     }
     this.currentProviderId = null;
     this.batchCompleted = 0;
+    this.activeRelayUrl = null;
     this.pending = null;
     this.emitChange();
     // If autoVerify is on and another enabled provider is still unverified & unsuppressed, check on next tick.
@@ -660,7 +675,7 @@ function sanitizeIpcErrorCode(error: unknown): string {
 }
 
 function failureMessage(error: unknown, locale: Locale): string {
-  if (error instanceof VerificationTimeoutError) {
+  if (error instanceof VerificationTimeoutError || error instanceof ZarzTimeoutError) {
     return desktopT(locale, 'lossless.errorTimeout');
   }
   if (error instanceof ZarzError) {

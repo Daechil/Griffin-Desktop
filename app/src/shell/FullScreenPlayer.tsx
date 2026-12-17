@@ -974,7 +974,8 @@ export function FullScreenPlayer() {
                 >
                   {title}
                 </PageLink>
-                {track?.explicit && <ExplicitBadge size={14} />}
+                {/* GRIFFIN: render explicit badge only when explicitly true (A4) */}
+                {track?.explicit === true && <ExplicitBadge size={14} />}
               </div>
               <span className="truncate type-title-3 text-secondary">
                 {artist && <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />}

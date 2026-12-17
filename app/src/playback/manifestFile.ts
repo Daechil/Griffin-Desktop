@@ -322,7 +322,7 @@ function resolveRelativeUrl(ref: string, base: string | null): string {
 // GRIFFIN: upper cap on expanded DASH segments and ISO-8601 duration parser for negative `r` repeat calculation.
 export const MAX_DASH_SEGMENTS = 10_000;
 
-function parseIsoDurationSec(attr: string | null | undefined): number | null {
+function parseIsoDurationSecAllowZero(attr: string | null | undefined): number | null {
   if (!attr) return null;
   const isoMatch = /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?$/i.exec(attr.trim());
   if (!isoMatch || (!isoMatch[1] && !isoMatch[2] && !isoMatch[3] && !isoMatch[4])) return null;
@@ -331,7 +331,12 @@ function parseIsoDurationSec(attr: string | null | undefined): number | null {
     Number(isoMatch[2] ?? 0) * 3_600 +
     Number(isoMatch[3] ?? 0) * 60 +
     Number(isoMatch[4] ?? 0);
-  return Number.isFinite(sec) && sec > 0 ? sec : null;
+  return Number.isFinite(sec) && sec >= 0 ? sec : null;
+}
+
+function parseIsoDurationSec(attr: string | null | undefined): number | null {
+  const sec = parseIsoDurationSecAllowZero(attr);
+  return sec !== null && sec > 0 ? sec : null;
 }
 
 export type ParsedDashPlan =
@@ -382,14 +387,44 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
       base,
     );
 
-    // GRIFFIN: resolve Period / MPD duration and timescale so negative `r` repeats and oversized timelines are handled safely.
+    // GRIFFIN: DASH-IF timing model — compute period end via presentationTimeOffset + periodDuration * timescale
+    // and reject multi-period manifests when period end is unknown (A5).
     const timescale = Number(segTemplate.getAttribute('timescale') ?? 1);
     if (!Number.isFinite(timescale) || timescale <= 0) {
       throw new Error('Invalid DASH timescale');
     }
-    const periodDurationSec =
-      parseIsoDurationSec(period?.getAttribute('duration')) ??
-      parseIsoDurationSec(doc.documentElement.getAttribute('mediaPresentationDuration'));
+    const ptoRaw = segTemplate.getAttribute('presentationTimeOffset');
+    const presentationTimeOffset = ptoRaw === null ? 0 : Number(ptoRaw);
+    if (!Number.isFinite(presentationTimeOffset) || presentationTimeOffset < 0) {
+      throw new Error('Invalid DASH presentationTimeOffset');
+    }
+
+    const periods = Array.from(doc.querySelectorAll('Period'));
+    const periodIdx = period ? periods.indexOf(period) : -1;
+    const mpdDur = parseIsoDurationSec(doc.documentElement.getAttribute('mediaPresentationDuration'));
+    let periodDurationSec = parseIsoDurationSec(period?.getAttribute('duration'));
+    if (periodDurationSec === null) {
+      const curStart = parseIsoDurationSecAllowZero(period?.getAttribute('start'));
+      if (periods.length <= 1) {
+        if (mpdDur !== null) {
+          const effective = curStart !== null ? mpdDur - curStart : mpdDur;
+          periodDurationSec = effective > 0 ? effective : null;
+        }
+      } else if (periodIdx >= 0) {
+        const nextPeriod = periods[periodIdx + 1];
+        if (nextPeriod) {
+          const nextStart = parseIsoDurationSecAllowZero(nextPeriod.getAttribute('start'));
+          if (curStart !== null && nextStart !== null && nextStart > curStart) {
+            periodDurationSec = nextStart - curStart;
+          }
+        } else if (curStart !== null && mpdDur !== null && mpdDur > curStart) {
+          periodDurationSec = mpdDur - curStart;
+        }
+      }
+    }
+    if (periods.length > 1 && periodDurationSec === null) {
+      throw new Error('DASH multi-period manifest has unknown Period end');
+    }
     const periodDurationTicks = periodDurationSec !== null ? Math.round(periodDurationSec * timescale) : null;
 
     const media: string[] = [];
@@ -416,12 +451,10 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
       }
 
       let time = 0;
-      let startTick: number | null = null;
       let num = startNumber;
       for (let idx = 0; idx < entries.length; idx++) {
         const cur = entries[idx]!;
         if (cur.t !== null) time = cur.t;
-        if (startTick === null) startTick = time;
 
         let count: number;
         if (cur.r >= 0) {
@@ -437,7 +470,7 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
             if (periodDurationTicks === null || periodDurationTicks <= 0) {
               throw new Error('DASH negative repeat requires a valid Period or MPD duration');
             }
-            const endTick = startTick + periodDurationTicks;
+            const endTick = presentationTimeOffset + periodDurationTicks;
             if (endTick <= time) {
               throw new Error('DASH negative repeat exceeds Period duration');
             }

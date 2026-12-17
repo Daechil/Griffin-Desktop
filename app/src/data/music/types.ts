@@ -33,7 +33,8 @@ export interface MusicItem {
   /** 16:9 artwork (videos), as opposed to square. */
   wide: boolean;
   durationSec: number | null;
-  explicit: boolean;
+  // GRIFFIN: keep explicit nullable (true / false / null=unknown) so clean vs explicit matching stays accurate (A4).
+  explicit: boolean | null;
 }
 
 /** How a shelf lays out (report §2 shelf types). */
@@ -61,7 +62,8 @@ export interface Track {
   artists: ArtistRef[];
   album: AlbumRef | null;
   durationSec: number | null;
-  explicit: boolean;
+  // GRIFFIN: keep explicit nullable (true / false / null=unknown) so clean vs explicit matching stays accurate (A4).
+  explicit: boolean | null;
   thumbnail: string | null;
   /** The album track number, when the list is an album. */
   index: number | null;

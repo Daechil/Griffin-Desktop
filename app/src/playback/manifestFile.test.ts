@@ -224,4 +224,62 @@ describe('parseDashSegments (P1-11 negative r & bounds)', () => {
       </MPD>`;
     expect(() => parseDashSegments(oversizedDurationTemplate, null)).toThrow(/safety limit/i);
   });
+
+  it('follows DASH-IF timing model (presentationTimeOffset + periodDuration * timescale) and rejects multi-period unknown end (A5)', () => {
+    // Exact DASH-IF case: timescale=1, presentationTimeOffset=1, duration=10s, first t=0, d=2, r=-1 -> endTick=11 -> 6 segments (0,2,4,6,8,10)
+    const ptoMpd = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT10S">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="1" presentationTimeOffset="1" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Time$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="2" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const plan = parseDashSegments(ptoMpd, null);
+    expect('media' in plan).toBe(true);
+    if ('media' in plan) {
+      expect(plan.media).toEqual([
+        'https://cdn.example/seg_0.m4s',
+        'https://cdn.example/seg_2.m4s',
+        'https://cdn.example/seg_4.m4s',
+        'https://cdn.example/seg_6.m4s',
+        'https://cdn.example/seg_8.m4s',
+        'https://cdn.example/seg_10.m4s',
+      ]);
+    }
+
+    // Multi-period MPD with unknown Period end must be rejected
+    const multiPeriodUnknown = `<?xml version="1.0"?>
+      <MPD mediaPresentationDuration="PT20S">
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="1" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="2" r="-1"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+        <Period>
+          <AdaptationSet>
+            <Representation id="2" bandwidth="512000">
+              <SegmentTemplate timescale="1" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="2" r="0"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    expect(() => parseDashSegments(multiPeriodUnknown, null)).toThrow(/multi-period/i);
+  });
 });

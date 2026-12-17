@@ -1,11 +1,19 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LosslessNotice, LosslessSnapshot } from './lossless/types';
-import type { ClaudeCacheStats, ClaudeStatus, ClaudeUsageSnapshot, SongMeaningResult } from './lyrics/types';
+import type {
+  ClaudeCacheStats,
+  ClaudeKeySaveError,
+  ClaudeStatus,
+  ClaudeTranslateResponse,
+  ClaudeUsageSnapshot,
+  GriffinLyricsState,
+  SongMeaningResult,
+} from './lyrics/types';
 
 // Install mocked `window.bitchordDesktop` BEFORE importing `@/desktop`, `@/config`, or any component,
 // so the real `@/desktop` and `@/config` modules bind to it with zero live network calls.
@@ -52,7 +60,7 @@ const mocks = vi.hoisted(() => {
   const griffinClaude = {
     getStatus: vi.fn<() => Promise<ClaudeStatus>>(),
     setEnabled: vi.fn<(enabled: boolean) => Promise<boolean>>().mockResolvedValue(true),
-    setApiKey: vi.fn<(key: string) => Promise<{ ok: boolean; status: ClaudeStatus }>>(),
+    setApiKey: vi.fn<(key: string) => Promise<{ ok: boolean; error?: ClaudeKeySaveError; status: ClaudeStatus }>>(),
     clearApiKey: vi.fn<() => Promise<ClaudeStatus>>(),
     clearKeyRejection: vi.fn<() => Promise<ClaudeStatus>>(),
     getUsage: vi.fn<() => Promise<ClaudeUsageSnapshot>>(),
@@ -102,6 +110,7 @@ import { LosslessVerifyHost } from './lossless/LosslessVerifyHost';
 import { ClaudeSettingsSection } from './lyrics/ClaudeSettingsSection';
 import { SongMeaningModal } from './lyrics/SongMeaningModal';
 import { resolveTargetLanguage, useGriffinTranslationSettings } from './lyrics/translationSettings';
+import { useGriffinLyrics } from './lyrics/useGriffinLyrics';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -308,7 +317,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
             providerId: 'qobuz',
             label: 'Qobuz',
             stage: 'WAITING_BROWSER',
-            relayUrl: 'http://127.0.0.1:43210/relay',
+            hasRelayUrl: true,
             error: null,
             queueIndex: 1,
             queueTotal: 2,
@@ -349,7 +358,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
             providerId: 'qobuz',
             label: 'Qobuz',
             stage: 'WAITING_BROWSER',
-            relayUrl: null,
+            hasRelayUrl: false,
             error: 'Verification timed out',
             queueIndex: 1,
             queueTotal: 1,
@@ -724,5 +733,199 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       expect(document.body.textContent).toContain('FRESH_B_SUMMARY');
     });
     expect(document.body.textContent).not.toContain('STALE_A_SUMMARY');
+  });
+
+  it('displays typed key validation errors without crashing or clearing existing key in ClaudeSettingsSection (A7)', async () => {
+    mocks.griffinClaude.getStatus.mockResolvedValue({
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
+    mocks.griffinClaude.setApiKey
+      .mockResolvedValueOnce({
+        ok: false,
+        error: 'empty_or_invalid',
+        status: { hasKey: true, keyRejected: false, modelGone: false, persistError: null },
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: 'too_long',
+        status: { hasKey: true, keyRejected: false, modelGone: false, persistError: null },
+      });
+
+    await act(async () => {
+      root.render(<ClaudeSettingsSection />);
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('암호화되어 저장됨');
+    });
+
+    const keyInput = host.querySelector('input[type="password"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(keyInput, '한글만붙여넣기');
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('유효한 ASCII API 키를 입력해 주세요');
+    });
+    expect(host.textContent).toContain('암호화되어 저장됨');
+
+    await act(async () => {
+      setInputValue(keyInput, `sk-ant-${'x'.repeat(520)}`);
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('API 키 길이가 너무 길어요');
+    });
+    expect(host.textContent).toContain('암호화되어 저장됨');
+  });
+
+  it('locks automatic and manual SongMeaningModal requests while transitioning (B1)', async () => {
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    mocks.griffinClaude.explainSong.mockReset();
+    mocks.griffinClaude.explainSong.mockResolvedValue({
+      kind: 'ready',
+      meaning: { summary: 'Song A Summary', meaning: 'Detail A', highlights: [], background: '', backgroundSources: [] },
+      background: null,
+    });
+
+    await act(async () => {
+      root.render(
+        <SongMeaningModal
+          trackId="track-A"
+          title="Song A"
+          artist="Artist A"
+          lines={['Line A']}
+          locked={false}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Song A Summary');
+    });
+    expect(mocks.griffinClaude.explainSong).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(
+        <SongMeaningModal
+          trackId="track-A"
+          title="Song A"
+          artist="Artist A"
+          lines={['Line A']}
+          locked={true}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setSongBackground(true);
+    });
+    const refreshBtn = document.body.querySelector('button[aria-label="곡 해설 새로고침"]') as HTMLButtonElement | null;
+    expect(refreshBtn?.disabled).toBe(true);
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    expect(mocks.griffinClaude.explainSong).toHaveBeenCalledTimes(1);
+  });
+
+  it('keys furigana/overlay toggles by lyricsKey, consumes one-shot fresh before IPC resolves, and updates same-key autoTranslate/targetLanguage (A6, B8)', async () => {
+    useGriffinTranslationSettings.getState().reset();
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAutoTranslate(false);
+    useGriffinTranslationSettings.getState().setTranslationLanguage('ko');
+
+    mocks.griffinClaude.getStatus.mockResolvedValue({
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
+    mocks.griffinClaude.furigana.mockReset();
+    mocks.griffinClaude.furigana.mockResolvedValue({ ok: true, texts: ['夜[よる]に駆[か]ける'] });
+    mocks.griffinClaude.translate.mockReset();
+
+    let resolveFirstTranslate!: (v: ClaudeTranslateResponse) => void;
+    const firstTranslatePromise = new Promise<ClaudeTranslateResponse>((r) => {
+      resolveFirstTranslate = r;
+    });
+    mocks.griffinClaude.translate
+      .mockReturnValueOnce(firstTranslatePromise)
+      .mockResolvedValue({ ok: true, texts: ['밤을 달리다'], sourceLanguage: 'ja' });
+
+    let latestState!: GriffinLyricsState;
+    function Harness(props: { trackId: string; title: string; text: string }) {
+      const lines = useMemo(
+        () => [{ timeMs: 0, sungUntilMs: 5000, text: props.text, words: [], background: null, alignment: 'start' as const }],
+        [props.text],
+      );
+      const state = useGriffinLyrics({
+        trackId: props.trackId,
+        title: props.title,
+        artist: 'YOASOBI',
+        lines,
+      });
+      latestState = state;
+      return null;
+    }
+
+    // 1) A6: Turn furigana ON for Japanese Song A, then switch directly to Japanese Song B while mounted
+    await act(async () => {
+      root.render(<Harness trackId="jp-A" title="夜に駆ける" text="夜に駆ける" />);
+    });
+    await act(async () => {
+      latestState.toggleFurigana();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.griffinClaude.furigana).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.griffinClaude.furigana).toHaveBeenLastCalledWith(expect.objectContaining({ trackId: 'jp-A' }));
+
+    await act(async () => {
+      root.render(<Harness trackId="jp-B" title="群青" text="群青の空" />);
+    });
+    expect(latestState.furiganaOn).toBe(false);
+    expect(mocks.griffinClaude.furigana).toHaveBeenCalledTimes(1);
+
+    // 2) B8: Trigger retranslateFresh on jp-B, then change setting mid-flight before first translate resolves
+    await act(async () => {
+      latestState.retranslateFresh();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.griffinClaude.translate).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.griffinClaude.translate.mock.calls[0]?.[0]).toMatchObject({ trackId: 'jp-B', fresh: true });
+
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setTranslationMode('literal');
+    });
+    await vi.waitFor(() => {
+      expect(mocks.griffinClaude.translate).toHaveBeenCalledTimes(2);
+    });
+    expect(mocks.griffinClaude.translate.mock.calls[1]?.[0]).toMatchObject({ trackId: 'jp-B', fresh: false });
+    await act(async () => {
+      resolveFirstTranslate({ ok: true, texts: ['군청의 하늘'], sourceLanguage: 'ja' });
+      await Promise.resolve();
+    });
+
+    // 3) B8: Same-key autoTranslate toggle ON and targetLanguage change update translationOn immediately
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setTranslationLanguage('en');
+      root.render(<Harness trackId="ko-same" title="밤편지" text="이 밤 그날의 반딧불을 당신의 창 가까이 보낼게요" />);
+    });
+    expect(latestState.translationOn).toBe(false);
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setAutoTranslate(true);
+    });
+    expect(latestState.translationOn).toBe(true);
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setTranslationLanguage('ko');
+    });
+    expect(latestState.translationOn).toBe(false);
   });
 });

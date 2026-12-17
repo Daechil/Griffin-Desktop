@@ -150,4 +150,39 @@ describe('ClaudeKeyStore', () => {
       persistError: null,
     });
   });
+
+  it('never deletes an existing key on invalid/non-ASCII/oversized saveApiKey inputs and returns typed errors (A7)', () => {
+    const filePath = tempFile();
+    const crypto = fakeSafeStorage();
+    const store = new ClaudeKeyStore({ filePath, crypto });
+    const existing = 'sk-ant-existing-valid-key-9999';
+    expect(store.saveApiKey(existing).ok).toBe(true);
+
+    // 1) Empty / whitespace-only input preserves existing key
+    const emptyRes = store.saveApiKey('   \n\t ');
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.error).toBe('empty_or_invalid');
+    expect(emptyRes.status.hasKey).toBe(true);
+    expect(store.readApiKey()).toBe(existing);
+
+    // 2) Non-ASCII-only paste (sanitizes to empty) preserves existing key
+    const nonAsciiRes = store.saveApiKey('한글만붙여넣기😀');
+    expect(nonAsciiRes.ok).toBe(false);
+    expect(nonAsciiRes.error).toBe('empty_or_invalid');
+    expect(nonAsciiRes.status.hasKey).toBe(true);
+    expect(store.readApiKey()).toBe(existing);
+
+    // 3) Over 512 chars preserves existing key and returns typed error (never null)
+    const tooLongRes = store.saveApiKey(`sk-ant-${'a'.repeat(520)}`);
+    expect(tooLongRes.ok).toBe(false);
+    expect(tooLongRes.error).toBe('too_long');
+    expect(tooLongRes.status.hasKey).toBe(true);
+    expect(store.readApiKey()).toBe(existing);
+
+    // 4) setApiKey wrapper also never deletes existing key
+    expect(store.setApiKey('')).toBe(false);
+    expect(store.setApiKey('가나다라')).toBe(false);
+    expect(store.readApiKey()).toBe(existing);
+    expect(store.getStatus().hasKey).toBe(true);
+  });
 });

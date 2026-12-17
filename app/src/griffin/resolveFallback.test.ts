@@ -177,13 +177,13 @@ describe('addonStreamFor strict guards & OriginalNames fallback integration', ()
     });
 
     // Realtime playback path: Tier 3 is NOT called
-    const live = await addonStreamFor({ title: '썸 탈꺼야', artist: '볼빨간사춘기', durationSec: 181, album: null });
+    const live = await addonStreamFor({ title: '썸 탈꺼야', artist: '볼빨간사춘기 (BOL4)', durationSec: 181, album: null });
     expect(live).toBeNull();
     expect(tier3).not.toHaveBeenCalled();
 
-    // Offline download path: Tier 3 IS permitted
+    // Offline download path: Tier 3 IS permitted when artist agrees with original credit
     const download = await addonStreamFor(
-      { title: '썸 탈꺼야', artist: '볼빨간사춘기', durationSec: 181, album: null },
+      { title: '썸 탈꺼야', artist: '볼빨간사춘기 (BOL4)', durationSec: 181, album: null },
       undefined,
       { forDownload: true },
     );
@@ -214,6 +214,34 @@ describe('addonStreamFor strict guards & OriginalNames fallback integration', ()
       title: '눈꽃',
       artist: '박효신',
       durationSec: 240,
+      album: null,
+    });
+    expect(resolved).toBeNull();
+  });
+
+  it('blocks Apple Music non-Latin cross-artist substitution even within ±2s without verified alias (A3)', async () => {
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue(null),
+        searchAppleMusic: vi.fn().mockResolvedValue([
+          { title: 'Some', artist: 'Completely Different Artist', durationSec: 181 },
+        ]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    searchMock.mockImplementation(async (query: string) => {
+      if (query.toLowerCase().includes('some')) {
+        return [makeRow({ id: 'wrong-artist-row', title: 'Some', artist: 'Completely Different Artist', durationSec: 181 })];
+      }
+      return [];
+    });
+
+    const resolved = await addonStreamFor({
+      videoId: 'OrigVid2222',
+      title: '썸 탈꺼야',
+      artist: '볼빨간사춘기',
+      durationSec: 181,
       album: null,
     });
     expect(resolved).toBeNull();

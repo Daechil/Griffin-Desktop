@@ -67,6 +67,8 @@ export interface GetOptions {
   headers?: Record<string, string>;
   /** Longer deadline for slower upstream lookups. */
   patient?: boolean;
+  /** GRIFFIN: caller abort signal propagated into fetch and timeout (B6). */
+  signal?: AbortSignal;
 }
 
 async function viaExtension(url: string, headers: Record<string, string> | undefined): Promise<string | null> {
@@ -92,16 +94,20 @@ async function viaExtension(url: string, headers: Record<string, string> | undef
   }
 }
 
-export async function lyricsGet(url: string, { route = 'direct', headers, patient }: GetOptions = {}): Promise<string | null> {
+export async function lyricsGet(url: string, { route = 'direct', headers, patient, signal }: GetOptions = {}): Promise<string | null> {
+  if (signal?.aborted) return null;
   if (route === 'extension') return viaExtension(url, headers);
+  const timeout = AbortSignal.timeout(patient ? EXTENSION_TIMEOUT_MS : DIRECT_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     const response = await fetch(url, {
       headers: { Accept: 'application/json, text/plain, */*', ...headers },
-      signal: AbortSignal.timeout(patient ? EXTENSION_TIMEOUT_MS : DIRECT_TIMEOUT_MS),
+      signal: combined,
       referrerPolicy: 'no-referrer',
     });
     return response.ok ? await response.text() : null;
   } catch (error) {
+    if (signal?.aborted || combined.aborted) return null;
     // A CORS refusal looks like a network error from here; the extension isn't bound by it.
     if (error instanceof TypeError) return viaExtension(url, headers);
     return null;

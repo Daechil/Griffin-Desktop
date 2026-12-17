@@ -140,13 +140,14 @@ export function readRelease(
   if (r.draft === true) return null;
   if (typeof r.tag_name !== 'string' || typeof r.html_url !== 'string') return null;
   const tagName = r.tag_name.trim();
-  const parsed = parseSemver(tagName);
+  // GRIFFIN: enforce strict 3-part SemVer (major.minor.patch) on release tags (B5).
+  const parsed = parseSemver(tagName, { requireThreePartCore: true });
   if (!parsed) return null;
   const version = tagName.replace(/^v/i, '');
   const isPreRelease = r.prerelease === true || parsed.preRelease.length > 0;
   if (!options?.includeBeta && isPreRelease) return null;
   if (!isNewer(version, currentVersion)) return null;
-  if (!isAllowedDownloadUrl(r.html_url)) return null;
+  if (!isAllowedDownloadUrl(r.html_url, { allowCdn: false })) return null;
   // GRIFFIN: bind asset strictly to release version/tag and require positive size + 64-hex SHA-256 for auto-install (P2-3).
   const candidateAsset = pickAsset(r.assets, kind, arch, version, tagName);
   const verifiedAsset = hasVerifiedAssetIntegrity(candidateAsset) ? candidateAsset : null;

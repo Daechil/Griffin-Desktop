@@ -73,7 +73,8 @@ export function toTrack(t: ConnectTrack): Track {
     artists: t.artist ? [{ name: t.artist, id: t.artistId ?? null }] : [],
     album: t.album ? { name: t.album, id: t.albumId ?? null } : null,
     durationSec: t.durationMs ? Math.round(t.durationMs / 1000) : null,
-    explicit: !!t.explicit,
+    // GRIFFIN: preserve unknown explicit flag as null/undefined across Connect session mapping (A4).
+    explicit: typeof t.explicit === 'boolean' ? t.explicit : null,
     thumbnail: t.thumbnail ?? null,
     index: null,
     plays: null,
@@ -90,7 +91,8 @@ export function fromTrack(t: Track): ConnectTrack {
     albumId: t.album?.id ?? undefined,
     durationMs: t.durationSec ? t.durationSec * 1000 : undefined,
     thumbnail: t.thumbnail ?? undefined,
-    explicit: t.explicit,
+    // GRIFFIN: omit unknown explicit (null) as undefined for ConnectTrack (A4).
+    explicit: typeof t.explicit === 'boolean' ? t.explicit : undefined,
   };
 }
 

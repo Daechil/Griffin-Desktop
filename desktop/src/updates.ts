@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream, existsSync, readdirSync, rmSync, type WriteStream } from 'node:fs';
 import { chmod, copyFile, mkdir, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { openExternally } from './windows';
 // GRIFFIN: subscribe to betaUpdates channel changes for immediate invalidation (P1-9)
 import { onBetaUpdatesChange, settingsNow } from './tray';
@@ -105,19 +105,28 @@ function setDownload(next: UpdateDownload): void {
   push(snapshot());
 }
 
+function removeReadyFileSync(file: string | null): void {
+  if (!file) return;
+  try {
+    const parent = dirname(file);
+    const root = resolve(updatesDir());
+    if (resolve(parent) !== root && resolve(parent).startsWith(root)) {
+      rmSync(parent, { force: true, recursive: true });
+    } else {
+      rmSync(file, { force: true });
+    }
+  } catch {
+    // Ignore if file is locked or already removed.
+  }
+}
+
 function clearOfferState(): void {
   activeAttemptId++;
   abort?.abort();
   abort = null;
   const staleFile = readyFile;
   readyFile = null;
-  if (staleFile) {
-    try {
-      rmSync(staleFile, { force: true });
-    } catch {
-      // Ignore if file is locked or already removed.
-    }
-  }
+  removeReadyFileSync(staleFile);
   available = null;
   download = { state: 'idle' };
 }
@@ -285,7 +294,7 @@ export async function startDownload(): Promise<void> {
     return;
   }
 
-  // GRIFFIN: per-attempt ownership token and unique temp file prevent cancel/retry races (P1-10).
+  // GRIFFIN: per-attempt ownership token and isolated attempt directory prevent cancel/retry/rename races (P1-10, B2).
   const attemptId = ++activeAttemptId;
   const controller = new AbortController();
   abort = controller;
@@ -298,17 +307,18 @@ export async function startDownload(): Promise<void> {
 
   setDownload({ state: 'downloading', fraction: 0 });
 
-  let partial: string | null = null;
+  let attemptDirToClean: string | null = null;
   let out: WriteStream | null = null;
   let streamError: Error | null = null;
+  let activeResponse: Response | null = null;
+  let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   try {
     const locale = settingsNow().language;
-    // GRIFFIN: allow downloads only from Daechil/Griffin-Desktop releases or GitHub asset CDNs,
-    // validating every redirect hop so intermediate hosts can never bypass the allowlist.
-    if (!isAllowedDownloadUrl(asset.url)) throw new Error(desktopT(locale, 'update.blockedUrl'));
+    // GRIFFIN: initial release asset URL must be on github.com; GitHub asset CDN hosts are accepted on redirects ONLY (B5).
+    if (!isAllowedDownloadUrl(asset.url, { allowCdn: false })) throw new Error(desktopT(locale, 'update.blockedUrl'));
     let currentUrl = asset.url;
-    let response: Response | null = null;
+    let redirected = false;
     for (let hop = 0; hop < 5; hop++) {
       if (!isCurrentAttempt()) throw new Error('aborted');
       const res = await net.fetch(currentUrl, { signal: controller.signal, cache: 'no-store', redirect: 'manual' });
@@ -322,30 +332,41 @@ export async function startDownload(): Promise<void> {
         } catch {
           throw new Error(desktopT(locale, 'update.blockedRedirect'));
         }
-        if (!isAllowedDownloadUrl(nextUrl)) throw new Error(desktopT(locale, 'update.blockedRedirect'));
+        if (!isAllowedDownloadUrl(nextUrl, { allowCdn: true })) throw new Error(desktopT(locale, 'update.blockedRedirect'));
         currentUrl = nextUrl;
+        redirected = true;
         continue;
       }
-      response = res;
+      activeResponse = res;
       break;
     }
     if (!isCurrentAttempt()) throw new Error('aborted');
-    if (!response) throw new Error(desktopT(locale, 'update.blockedRedirect'));
-    if (response.url && !isAllowedDownloadUrl(response.url)) throw new Error(desktopT(locale, 'update.blockedRedirect'));
-    if (!response.ok || !response.body) throw new Error(desktopT(locale, 'update.downloadFailedHttp', { status: response.status }));
+    if (!activeResponse) throw new Error(desktopT(locale, 'update.blockedRedirect'));
+    if (activeResponse.url && !isAllowedDownloadUrl(activeResponse.url, { allowCdn: redirected })) {
+      throw new Error(desktopT(locale, 'update.blockedRedirect'));
+    }
+    if (!activeResponse.ok || !activeResponse.body) {
+      throw new Error(desktopT(locale, 'update.downloadFailedHttp', { status: activeResponse.status }));
+    }
 
-    // GRIFFIN: unify mkdir + WriteStream open/write/close error handling and isolate temp path per attempt (P1-10).
+    // GRIFFIN: isolate both temp and verified target per attempt so late rename after cancel can never overwrite another attempt (B2).
     const dir = updatesDir();
-    await mkdir(dir, { recursive: true });
+    const attemptDir = join(dir, `attempt-${attemptId}-${randomBytes(4).toString('hex')}`);
+    attemptDirToClean = attemptDir;
+    await mkdir(attemptDir, { recursive: true });
     if (!isCurrentAttempt()) throw new Error('aborted');
-    const target = join(dir, asset.name);
-    const attemptPartial = join(dir, `${asset.name}.${attemptId}.${randomBytes(4).toString('hex')}.part`);
-    partial = attemptPartial;
+    const attemptPartial = join(attemptDir, `${asset.name}.part`);
+    const attemptTarget = join(attemptDir, asset.name);
 
     const ws = createWriteStream(attemptPartial, { flags: 'wx' });
     out = ws;
     ws.on('error', (err) => {
-      if (!streamError) streamError = err;
+      if (!streamError) {
+        streamError = err;
+        // Abort network request & wake any pending reader.read() immediately on write failure (B2).
+        controller.abort();
+        void activeReader?.cancel(err).catch(() => {});
+      }
     });
     await new Promise<void>((resolve, reject) => {
       if (streamError) return reject(streamError);
@@ -364,32 +385,33 @@ export async function startDownload(): Promise<void> {
 
     const total = asset.size;
     const hash = createHash('sha256');
-    const reader = response.body.getReader();
+    const reader = activeResponse.body.getReader();
+    activeReader = reader;
     let written = 0;
     let lastReport = 0;
-    try {
-      for (;;) {
-        if (!isCurrentAttempt()) throw new Error('aborted');
-        if (streamError) throw streamError;
-        const { done, value } = await reader.read();
-        if (!isCurrentAttempt()) throw new Error('aborted');
-        if (done) break;
-        hash.update(value);
-        written += value.byteLength;
-        if (written > asset.size) throw new Error(desktopT(locale, 'update.downloadIncomplete'));
-        if (!ws.write(value)) {
-          await waitForDrain(ws, controller.signal, () => streamError);
-        }
-        if (streamError) throw streamError;
-        const now = Date.now();
-        if (now - lastReport >= PROGRESS_INTERVAL_MS && isCurrentAttempt()) {
-          lastReport = now;
-          setDownload({ state: 'downloading', fraction: Math.min(written / total, 1) });
-        }
+    for (;;) {
+      if (!isCurrentAttempt()) throw new Error('aborted');
+      if (streamError) throw streamError;
+      const { done, value } = await reader.read();
+      if (streamError) throw streamError;
+      if (!isCurrentAttempt()) throw new Error('aborted');
+      if (done) break;
+      hash.update(value);
+      written += value.byteLength;
+      if (written > asset.size) throw new Error(desktopT(locale, 'update.downloadIncomplete'));
+      if (!ws.write(value)) {
+        await waitForDrain(ws, controller.signal, () => streamError);
       }
-    } finally {
-      await reader.cancel().catch(() => {});
+      if (streamError) throw streamError;
+      const now = Date.now();
+      if (now - lastReport >= PROGRESS_INTERVAL_MS && isCurrentAttempt()) {
+        lastReport = now;
+        setDownload({ state: 'downloading', fraction: Math.min(written / total, 1) });
+      }
     }
+    await reader.cancel().catch(() => {});
+    activeReader = null;
+    activeResponse = null;
 
     // Re-check cancellation after the final read before closing and swapping (P1-10).
     if (!isCurrentAttempt()) throw new Error('aborted');
@@ -397,30 +419,46 @@ export async function startDownload(): Promise<void> {
     out = null;
     if (!isCurrentAttempt()) throw new Error('aborted');
 
-    // Unconditionally verify exact byte count and SHA-256 digest before atomic replacement (P2-3).
+    // Unconditionally verify exact byte count and SHA-256 digest before atomic promotion (P2-3).
     if (written !== asset.size) throw new Error(desktopT(locale, 'update.downloadIncomplete'));
     if (hash.digest('hex') !== asset.sha256) throw new Error(desktopT(locale, 'update.sha256Failed'));
     if (!isCurrentAttempt()) throw new Error('aborted');
 
-    // Preserve any existing target file until atomic swap succeeds (P1-10).
-    await rename(attemptPartial, target);
-    partial = null;
-    if (!isCurrentAttempt()) return;
-    readyFile = target;
+    // Promote only within this attempt's isolated directory, then verify active ownership before populating readyFile (B2).
+    await rename(attemptPartial, attemptTarget);
+    if (!isCurrentAttempt()) throw new Error('aborted');
+    const prevReady = readyFile;
+    readyFile = attemptTarget;
+    attemptDirToClean = null;
+    if (prevReady && prevReady !== attemptTarget) {
+      removeReadyFileSync(prevReady);
+    }
     setDownload({ state: 'ready' });
   } catch (error) {
+    // Shared failure & cancel cleanup: abort network request, cancel response/reader, destroy stream, remove attempt dir (B2).
+    controller.abort();
+    if (activeReader) {
+      await activeReader.cancel().catch(() => {});
+      activeReader = null;
+    } else if (activeResponse?.body) {
+      await activeResponse.body.cancel().catch(() => {});
+    }
+    activeResponse = null;
     if (out) {
       await destroyWriteStream(out).catch(() => {});
       out = null;
     }
-    if (partial) {
-      await rm(partial, { force: true }).catch(() => {});
-      partial = null;
+    if (attemptDirToClean) {
+      await rm(attemptDirToClean, { force: true, recursive: true }).catch(() => {});
+      attemptDirToClean = null;
     }
-    // Only the still-active owner of this attempt may transition download state (P1-10).
+    // Only the still-active owner of this attempt may transition download state (P1-10, B2).
     if (activeAttemptId !== attemptId || available !== update || !isEligibleForCurrentChannel(update)) return;
-    if (controller.signal.aborted) setDownload({ state: 'idle' });
-    else setDownload({ state: 'failed', message: error instanceof Error ? error.message : desktopT(settingsNow().language, 'update.downloadFailed') });
+    const effectiveError = streamError ?? error;
+    setDownload({
+      state: 'failed',
+      message: effectiveError instanceof Error ? effectiveError.message : desktopT(settingsNow().language, 'update.downloadFailed'),
+    });
   } finally {
     if (abort === controller) abort = null;
   }
@@ -449,11 +487,33 @@ export async function install(): Promise<boolean> {
     return true;
   }
   switch (installKind) {
-    case 'nsis':
-      // What electron-updater passes: install silently as an update, then start the app again.
-      spawn(file, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+    case 'nsis': {
+      // GRIFFIN: register 'error' listener and wait for 'spawn' confirmation before calling app.quit() (B11).
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(file, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' });
+          const onSpawn = () => {
+            child.off('error', onError);
+            child.unref();
+            resolve();
+          };
+          const onError = (err: Error) => {
+            child.off('spawn', onSpawn);
+            reject(err);
+          };
+          child.once('spawn', onSpawn);
+          child.once('error', onError);
+        });
+      } catch (error) {
+        setDownload({
+          state: 'failed',
+          message: error instanceof Error ? error.message : desktopT(settingsNow().language, 'update.installerStartFailed'),
+        });
+        return false;
+      }
       app.quit();
       return true;
+    }
     case 'dmg': {
       const error = await shell.openPath(file);
       if (error) throw new Error(error);
@@ -526,6 +586,10 @@ export function serveUpdates(window: () => BrowserWindow | null, fromPage: FromP
 /** Test helpers for isolated Vitest verification of updater state transitions. */
 export function getUpdateSnapshotForTest(): UpdateSnapshot {
   return snapshot();
+}
+
+export function getReadyFileForTest(): string | null {
+  return readyFile;
 }
 
 export function resetUpdatesForTest(onPush: (snap: UpdateSnapshot) => void = () => {}): void {

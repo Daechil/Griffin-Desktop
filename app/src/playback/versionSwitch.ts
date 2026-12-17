@@ -221,12 +221,32 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
     return null;
   }
   // Video timing includes intros and outros the song doesn't have, so runtimes aren't held against each other.
-  const target = { title: track.title, artist, durationSec: null, isVideo: info.isVideo };
+  // GRIFFIN: preserve nullable explicit/isExplicit across version switch matching (A4).
+  const targetExplicit =
+    typeof track.explicit === 'boolean'
+      ? track.explicit
+      : typeof info.self?.explicit === 'boolean'
+        ? info.self.explicit
+        : null;
+  const target = {
+    title: track.title,
+    artist,
+    durationSec: null,
+    isVideo: info.isVideo,
+    isExplicit: targetExplicit,
+  };
   for (const query of queries(target)) {
     const found = await (wantVideo ? searchVideos(query) : searchSongs(query)).catch(() => [] as Track[]);
     const candidates = found
       .filter((t) => t.videoId && t.videoId !== track.videoId)
-      .map((t) => ({ title: t.title, artist: artistLine(t), durationSec: t.durationSec, album: t.album?.name ?? null, track: t }));
+      .map((t) => ({
+        title: t.title,
+        artist: artistLine(t),
+        durationSec: t.durationSec,
+        album: t.album?.name ?? null,
+        explicit: typeof t.explicit === 'boolean' ? t.explicit : null,
+        track: t,
+      }));
     const best = ranked(candidates, target)[0];
     if (best) {
       trackLog.d(`versions: no official pair; '${track.title}' -> '${best.title}' (${best.track.videoId}) by search`, track.videoId);

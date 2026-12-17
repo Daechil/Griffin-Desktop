@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,14 +58,46 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(nsh).not.toContain('%LOCALAPPDATA%\\BitChord');
     expect(nsh).toContain('%LOCALAPPDATA%\\Griffin');
 
-    // P1-12: close running legacy v2 Griffin.exe before invoking msiexec /x (interactive + /S silent compatible)
+    // A1 + B10: scoped PowerShell Win32_Process probe/close (no cmd /C pipe, no broad taskkill /F /T /IM)
     const closeIdx = nsh.indexOf('!insertmacro closeRunningLegacyGriffin');
     const msiexecIdx = nsh.indexOf('msiexec.exe');
     expect(closeIdx).toBeGreaterThan(-1);
     expect(msiexecIdx).toBeGreaterThan(closeIdx);
-    expect(nsh).toContain('tasklist.exe');
-    expect(nsh).toContain('taskkill.exe');
+    const nshCode = nsh
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith(';'))
+      .join('\n');
+    expect(nshCode).not.toContain('cmd.exe');
+    expect(nshCode).not.toContain('tasklist.exe');
+    expect(nshCode).not.toContain('findstr.exe');
+    expect(nshCode).not.toMatch(/taskkill(?:\.exe)?[^\n]*\/T/i);
+    expect(nsh).toContain('MsiGetProductInfoW');
+    expect(nsh).toContain('InstallLocation');
+    expect(nsh).toContain('INSTALLDIR');
+    expect(nsh).toContain('GRIFFIN_LEGACY_DIR');
+    expect(nsh).toContain('Win32_Process');
+    expect(nsh).toContain('CloseMainWindow');
+    expect(nsh).toContain('Stop-Process -Id');
     expect(nsh).toContain('${Silent}');
+    // Exit code distinction: 0 = not running, 10 = running, anything else = probe failed (retry/abort)
+    expect(nsh).toContain('$3 == 0');
+    expect(nsh).toContain('$3 != 10');
+
+    // B10: distinguish ERROR_NO_MORE_ITEMS (259) from real enumeration errors, advance index r2, collect list before uninstall
+    expect(nsh).toContain('MsiEnumRelatedProductsW(w "${OLD_DESKTOP_UPGRADE_CODE}", i 0, i r2, w .r0) i .r1');
+    expect(nsh).toContain('$1 == 259');
+    expect(nsh).toContain('removeLegacyAbort_${_GRIFFIN_REMOVE_ID}:');
+    expect(nsh).toContain('removeLegacyDone_${_GRIFFIN_REMOVE_ID}:');
+    // closeRunningLegacyGriffin must never call Abort directly (always pops its own stack and returns status in $1)
+    const closeMacroStart = nsh.indexOf('!macro closeRunningLegacyGriffin');
+    const closeMacroEnd = nsh.indexOf('!macroend', closeMacroStart);
+    const closeMacroBody = nsh.slice(closeMacroStart, closeMacroEnd);
+    expect(closeMacroBody).not.toMatch(/^\s*Abort\b/m);
+    const closePushes = closeMacroBody.match(/^\s*Push\s+\$/gm)?.length ?? 0;
+    const closeNsExecs = closeMacroBody.match(/^\s*nsExec::Exec\b/gm)?.length ?? 0;
+    const closePops = closeMacroBody.match(/^\s*Pop\s+\$/gm)?.length ?? 0;
+    // Every Push and every nsExec::Exec result is balanced by a Pop on the single exit path.
+    expect(closePushes + closeNsExecs).toBe(closePops);
 
     // P1-12: capture ExecWait return code into a register, handle 0 / 1605 / 3010 cleanly, and offer Retry/Cancel or Abort
     expect(nsh).toMatch(/ExecWait\s+'"\$SYSDIR\\msiexec\.exe" \/x \$0 \/qn \/norestart'\s+\$3/);
@@ -78,6 +111,47 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'windows-release.yml'), 'utf8');
     expect(workflow).toContain('desktop/release/Griffin-${VERSION}-windows-x64-setup.exe');
     expect(workflow).toContain('desktop/out/wasapi_exclusive.node');
+  });
+
+  it('empirically verifies installer.nsh PowerShell legacy process-probe quoting and exit codes (0 / 10 / 2) on Windows (A1)', () => {
+    if (process.platform !== 'win32') return;
+    const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
+    const probeMatch = /!define _GRIFFIN_PS_PROBE "([^"]+)"/.exec(nsh);
+    expect(probeMatch).not.toBeNull();
+    // Simulate NSIS compile-time expansion: $$ -> $ and ${OLD_DESKTOP_EXE} -> target exe name
+    const baseScript = probeMatch![1]!.replace(/\$\$/g, '$');
+    const psExe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+    const runProbe = (exeName: string, legacyDir: string | undefined): number => {
+      const cmd = baseScript.replace(/\$\{OLD_DESKTOP_EXE\}/g, exeName);
+      const env = { ...process.env };
+      if (legacyDir === undefined) delete env.GRIFFIN_LEGACY_DIR;
+      else env.GRIFFIN_LEGACY_DIR = legacyDir;
+      try {
+        execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
+          env,
+          stdio: 'pipe',
+          timeout: 15_000,
+        });
+        return 0;
+      } catch (err) {
+        return (err as { status?: number }).status ?? -1;
+      }
+    };
+
+    // 1) Non-existent directory with spaces & apostrophe -> exit 0 (not running, quoting intact)
+    expect(runProbe('Griffin.exe', "C:\\NonExistent\\Griffin Test's Legacy Dir")).toBe(0);
+
+    // 2) Live read-only process (powershell.exe itself) inside its real directory -> exit 10 (running)
+    const psDir = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
+    expect(runProbe('powershell.exe', psDir)).toBe(10);
+
+    // 3) Live process in a DIFFERENT directory is NOT matched -> exit 0 (other installs untouched)
+    expect(runProbe('powershell.exe', 'C:\\NonExistent\\OtherInstallDir')).toBe(0);
+
+    // 4) Missing/empty GRIFFIN_LEGACY_DIR -> exit 2 (probe failed, NOT silently treated as 0)
+    expect(runProbe('Griffin.exe', undefined)).toBe(2);
+    expect(runProbe('Griffin.exe', '')).toBe(2);
   });
 
   it('extracts v3.0.0-beta.1 tag and non-empty release notes from CHANGELOG.md matching windows-release.yml parser', () => {

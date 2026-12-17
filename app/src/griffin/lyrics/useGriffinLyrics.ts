@@ -124,14 +124,62 @@ export function useGriffinLyrics({
   const targetLanguage = settings.translationLanguage || appLocale || resolveTargetLanguage(settings.translationLanguage);
   const furiganaScript = settings.furiganaHangul ? 'hangul' : 'hiragana';
 
-  const [translationOn, setTranslationOn] = useState(false);
-  const [readingOn, setReadingOn] = useState(false);
-  const [furiganaOn, setFuriganaOn] = useState(false);
-  const [forceClaudeReading, setForceClaudeReading] = useState(false);
-  const [freshNonce, setFreshNonce] = useState(0);
-  const [readingFreshNonce, setReadingFreshNonce] = useState(0);
-  const consumedFreshRef = useRef(0);
-  const consumedReadingFreshRef = useRef(0);
+  const slots = useMemo(() => flattenLyrics(lines), [lines]);
+  const lineTexts = useMemo(() => lines.map((l) => l.text), [lines]);
+  const furiganaAvailable = useMemo(
+    () => Boolean(desktop?.griffinClaude) && furiganaWanted(lineTexts),
+    [lineTexts],
+  );
+
+  // GRIFFIN: scope overlay toggles and one-shot fresh flags strictly by active lyricsKey (A6, B8).
+  const lyricsKey = useMemo(() => hashLyricsContent(trackId, lines, slots), [trackId, lines, slots]);
+  const autoBasisKey = `${settings.autoTranslate ? 1 : 0}:${targetLanguage}`;
+  const autoTranslateDefault = useMemo(
+    () => settings.autoTranslate && lines.length > 0 && !looksAlreadyIn(lineTexts, targetLanguage),
+    [settings.autoTranslate, lines.length, lineTexts, targetLanguage],
+  );
+
+  const [translationToggle, setTranslationToggle] = useState<{
+    lyricsKey: string;
+    autoBasisKey: string;
+    on: boolean;
+  } | null>(null);
+  const [readingToggle, setReadingToggle] = useState<{
+    lyricsKey: string;
+    on: boolean;
+    forceClaude: boolean;
+  } | null>(null);
+  const [furiganaToggle, setFuriganaToggle] = useState<{
+    lyricsKey: string;
+    on: boolean;
+  } | null>(null);
+  const [freshRequest, setFreshRequest] = useState<{ lyricsKey: string; nonce: number }>({
+    lyricsKey: '',
+    nonce: 0,
+  });
+  const [readingFreshRequest, setReadingFreshRequest] = useState<{ lyricsKey: string; nonce: number }>({
+    lyricsKey: '',
+    nonce: 0,
+  });
+  const consumedFreshRef = useRef<{ lyricsKey: string; nonce: number }>({ lyricsKey: '', nonce: 0 });
+  const consumedReadingFreshRef = useRef<{ lyricsKey: string; nonce: number }>({ lyricsKey: '', nonce: 0 });
+
+  const translationOn =
+    translationToggle &&
+    translationToggle.lyricsKey === lyricsKey &&
+    translationToggle.autoBasisKey === autoBasisKey
+      ? translationToggle.on
+      : autoTranslateDefault;
+  const readingOn = readingToggle?.lyricsKey === lyricsKey ? readingToggle.on : false;
+  const forceClaudeReading = readingToggle?.lyricsKey === lyricsKey ? readingToggle.forceClaude : false;
+  const furiganaOn = furiganaToggle?.lyricsKey === lyricsKey ? furiganaToggle.on : false;
+  const freshNonce = freshRequest.lyricsKey === lyricsKey ? freshRequest.nonce : 0;
+  const readingFreshNonce = readingFreshRequest.lyricsKey === lyricsKey ? readingFreshRequest.nonce : 0;
+
+  const currentLyricsKeyRef = useRef(lyricsKey);
+  currentLyricsKeyRef.current = lyricsKey;
+  const furiganaToggleRef = useRef(furiganaToggle);
+  furiganaToggleRef.current = furiganaToggle;
 
   const [translating, setTranslating] = useState(false);
   const [readingLoading, setReadingLoading] = useState(false);
@@ -161,17 +209,8 @@ export function useGriffinLyrics({
     texts: Array<string | null>;
   } | null>(null);
 
-  const slots = useMemo(() => flattenLyrics(lines), [lines]);
-  const lineTexts = useMemo(() => lines.map((l) => l.text), [lines]);
-  const furiganaAvailable = useMemo(
-    () => Boolean(desktop?.griffinClaude) && furiganaWanted(lineTexts),
-    [lineTexts],
-  );
-
-  // Track/lyrics-content change reset & bidirectional auto-translate
+  // Track/lyrics-content change metadata cleanup (toggle state is already synchronously scoped by lyricsKey).
   const prevLyricsKeyRef = useRef<string>('');
-  const lyricsKey = useMemo(() => hashLyricsContent(trackId, lines, slots), [trackId, lines, slots]);
-
   useEffect(() => {
     if (prevLyricsKeyRef.current === lyricsKey) return;
     prevLyricsKeyRef.current = lyricsKey;
@@ -185,16 +224,9 @@ export function useGriffinLyrics({
     setClaudeFellBack(false);
     setClaudeFailure(null);
     setSonnetStandIn(false);
-    setForceClaudeReading(false);
-    setFreshNonce(0);
-    setReadingFreshNonce(0);
-    consumedFreshRef.current = 0;
-    consumedReadingFreshRef.current = 0;
-
-    setTranslationOn(settings.autoTranslate && lines.length > 0 && !looksAlreadyIn(lineTexts, targetLanguage));
-    setReadingOn(false);
-    setFuriganaOn(false);
-  }, [lyricsKey, settings.autoTranslate, lines.length, lineTexts, targetLanguage]);
+    consumedFreshRef.current = { lyricsKey, nonce: 0 };
+    consumedReadingFreshRef.current = { lyricsKey, nonce: 0 };
+  }, [lyricsKey]);
 
   // Translation effect (Claude IPC -> automatic Google Translate fallback)
   useEffect(() => {
@@ -205,8 +237,10 @@ export function useGriffinLyrics({
 
     const controller = new AbortController();
     let cancelled = false;
-    const isFresh = freshNonce > 0 && freshNonce !== consumedFreshRef.current;
     const activeLyricsKey = lyricsKey;
+    const isFresh =
+      freshNonce > 0 &&
+      (consumedFreshRef.current.lyricsKey !== activeLyricsKey || consumedFreshRef.current.nonce !== freshNonce);
 
     setTranslating(true);
     setIsSameLanguage(false);
@@ -222,8 +256,10 @@ export function useGriffinLyrics({
       if (settings.claudeEnabled && claudeApi) {
         try {
           const status = await claudeApi.getStatus();
-          if (cancelled) return;
+          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
           if (status.hasKey) {
+            // GRIFFIN: consume one-shot fresh flag immediately before invoking IPC (B8).
+            if (isFresh) consumedFreshRef.current = { lyricsKey: activeLyricsKey, nonce: freshNonce };
             const res = await claudeApi.translate({
               trackId,
               song: { trackId, title, artist, album },
@@ -239,8 +275,7 @@ export function useGriffinLyrics({
               fresh: isFresh,
               claudeEnabled: settings.claudeEnabled,
             });
-            if (cancelled) return;
-            if (isFresh) consumedFreshRef.current = freshNonce;
+            if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
             if (res.ok && res.texts && res.texts.length === slots.length) {
               const src = res.sourceLanguage ?? 'und';
               setSourceLanguage(src);
@@ -260,19 +295,20 @@ export function useGriffinLyrics({
             failure = res.failure ?? 'ERROR';
           }
         } catch {
-          if (cancelled) return;
+          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
           fellBack = true;
           failure = 'ERROR';
         }
       }
 
+      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+      if (isFresh) consumedFreshRef.current = { lyricsKey: activeLyricsKey, nonce: freshNonce };
       // Automatic Google Translate fallback (or primary when Claude is disabled / has no key)
       const gRes = await googleTranslateLyrics(trackId, lines, targetLanguage, {
         fresh: isFresh,
         signal: controller.signal,
       });
-      if (cancelled) return;
-      if (isFresh) consumedFreshRef.current = freshNonce;
+      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
       setClaudeFellBack(fellBack);
       setClaudeFailure(failure);
 
@@ -326,8 +362,11 @@ export function useGriffinLyrics({
 
     const controller = new AbortController();
     let cancelled = false;
-    const isFreshReading = readingFreshNonce > 0 && readingFreshNonce !== consumedReadingFreshRef.current;
     const activeLyricsKey = lyricsKey;
+    const isFreshReading =
+      readingFreshNonce > 0 &&
+      (consumedReadingFreshRef.current.lyricsKey !== activeLyricsKey ||
+        consumedReadingFreshRef.current.nonce !== readingFreshNonce);
     setReadingLoading(true);
 
     void (async () => {
@@ -337,8 +376,10 @@ export function useGriffinLyrics({
       if (wantClaude) {
         try {
           const status = await claudeApi.getStatus();
-          if (cancelled) return;
+          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
           if (status.hasKey) {
+            // GRIFFIN: consume one-shot fresh flag immediately before invoking IPC (B8).
+            if (isFreshReading) consumedReadingFreshRef.current = { lyricsKey: activeLyricsKey, nonce: readingFreshNonce };
             const res = await claudeApi.reading({
               trackId,
               song: { trackId, title, artist, album },
@@ -350,8 +391,7 @@ export function useGriffinLyrics({
               fresh: isFreshReading,
               claudeEnabled: settings.claudeEnabled,
             });
-            if (cancelled) return;
-            if (isFreshReading) consumedReadingFreshRef.current = readingFreshNonce;
+            if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
             if (res.ok && res.texts && res.texts.length === slots.length) {
               setReadingMap({ lyricsKey: activeLyricsKey, slots, texts: res.texts });
               setReadingEngine('claude');
@@ -360,17 +400,18 @@ export function useGriffinLyrics({
             }
           }
         } catch {
-          if (cancelled) return;
+          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
         }
       }
 
+      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+      if (isFreshReading) consumedReadingFreshRef.current = { lyricsKey: activeLyricsKey, nonce: readingFreshNonce };
       const toHangul = settings.pronunciationMode !== 'romaji' && canonicalLanguage(targetLanguage) === 'ko';
       const gRes = await googleRomanizeLyrics(trackId, lines, targetLanguage, {
         toHangul,
         signal: controller.signal,
       });
-      if (cancelled) return;
-      if (isFreshReading) consumedReadingFreshRef.current = readingFreshNonce;
+      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
       if (gRes.kind === 'romanized') {
         setReadingMap({ lyricsKey: activeLyricsKey, slots: gRes.slots, texts: gRes.texts });
         setReadingEngine(gRes.usedHangul ? 'hangul' : 'romaji');
@@ -420,10 +461,21 @@ export function useGriffinLyrics({
 
     let cancelled = false;
     const activeLyricsKey = lyricsKey;
+    // GRIFFIN: verify current lyricsKey & active toggle ownership immediately before dispatching paid furigana IPC (A6).
+    if (
+      currentLyricsKeyRef.current !== activeLyricsKey ||
+      !furiganaToggleRef.current ||
+      furiganaToggleRef.current.lyricsKey !== activeLyricsKey ||
+      !furiganaToggleRef.current.on
+    ) {
+      setFuriganaLoading(false);
+      return;
+    }
     setFuriganaLoading(true);
 
     void (async () => {
       try {
+        if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
         const res = await claudeApi.furigana({
           trackId,
           song: { trackId, title, artist, album },
@@ -434,7 +486,7 @@ export function useGriffinLyrics({
           claudeEnabled: settings.claudeEnabled,
           cacheOnly: !settings.claudeEnabled,
         });
-        if (cancelled) return;
+        if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
         if (res.ok && res.texts && res.texts.length === slots.length) {
           const verified = res.texts.map((text, idx) =>
             checkedFurigana(slots[idx]!.text, text, furiganaScript),
@@ -497,29 +549,43 @@ export function useGriffinLyrics({
   }, [translationOn, isSameLanguage, claudeFellBack, claudeFailure, sonnetStandIn, translate, appLocale]);
 
   const toggleTranslation = useCallback(() => {
-    setTranslationOn((prev) => !prev);
-  }, []);
+    setTranslationToggle((prev) => {
+      const currentOn =
+        prev && prev.lyricsKey === lyricsKey && prev.autoBasisKey === autoBasisKey ? prev.on : autoTranslateDefault;
+      return { lyricsKey, autoBasisKey, on: !currentOn };
+    });
+  }, [lyricsKey, autoBasisKey, autoTranslateDefault]);
 
   const retranslateFresh = useCallback(() => {
-    setTranslationOn(true);
-    setFreshNonce((n) => n + 1);
-  }, []);
+    setTranslationToggle({ lyricsKey, autoBasisKey, on: true });
+    setFreshRequest((prev) => ({
+      lyricsKey,
+      nonce: prev.lyricsKey === lyricsKey ? prev.nonce + 1 : 1,
+    }));
+  }, [lyricsKey, autoBasisKey]);
 
   const toggleReading = useCallback(() => {
-    setForceClaudeReading(false);
-    setReadingOn((prev) => !prev);
-  }, []);
+    setReadingToggle((prev) => {
+      const currentOn = prev?.lyricsKey === lyricsKey ? prev.on : false;
+      return { lyricsKey, on: !currentOn, forceClaude: false };
+    });
+  }, [lyricsKey]);
 
   const requestClaudeReadingOnce = useCallback(() => {
-    setForceClaudeReading(true);
-    setReadingOn(true);
-    setReadingFreshNonce((n) => n + 1);
-  }, []);
+    setReadingToggle({ lyricsKey, on: true, forceClaude: true });
+    setReadingFreshRequest((prev) => ({
+      lyricsKey,
+      nonce: prev.lyricsKey === lyricsKey ? prev.nonce + 1 : 1,
+    }));
+  }, [lyricsKey]);
 
   const toggleFurigana = useCallback(() => {
     if (!furiganaAvailable) return;
-    setFuriganaOn((prev) => !prev);
-  }, [furiganaAvailable]);
+    setFuriganaToggle((prev) => {
+      const currentOn = prev?.lyricsKey === lyricsKey ? prev.on : false;
+      return { lyricsKey, on: !currentOn };
+    });
+  }, [furiganaAvailable, lyricsKey]);
 
   return {
     translationOn,

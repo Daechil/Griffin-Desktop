@@ -13,7 +13,7 @@ import {
 import { LosslessManager } from './losslessManager';
 import { QOBUZ_APP_VERSION, QobuzProvider, TIDAL_APP_VERSION, TidalProvider } from './losslessProviders';
 import { LosslessConfigStore, type LosslessAuthMode, type LosslessProviderId } from './losslessStore';
-import { ZARZ_DEFAULT_USER_AGENT, grantFrom } from './zarzProtocol';
+import { ZARZ_DEFAULT_USER_AGENT } from './zarzProtocol';
 import { ZarzSession } from './zarzSession';
 
 type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }) => boolean;
@@ -32,16 +32,18 @@ function isAuthMode(value: unknown): value is LosslessAuthMode {
 }
 
 /**
- * Extracts a `gr_*` grant strictly from either:
- * 1. Exact callback URL origin + pathname match (`http://127.0.0.1:<port>/session-grant/<token>`), or
- * 2. Exact `mornye://session-grant` custom callback whose `state` matches [attemptNonce].
+ * Extracts a `gr_*` grant strictly from the verified HTTP loopback callback URL bound to this
+ * attempt (`http://127.0.0.1:<port>/session-grant/<attemptNonce>?grant=gr_...`) (B4).
+ * Custom scheme (`mornye://`) callbacks are rejected because the desktop verifier only issues
+ * verified HTTP loopback `cb` URLs and the remote broker does not echo a custom `state` param.
  */
 export function extractGrantFromNavigation(url: string, callbackUrl: string, attemptNonce: string): string | null {
-  const fromCustom = grantFrom(url, attemptNonce);
-  if (fromCustom && fromCustom.startsWith('gr_')) return fromCustom;
+  if (!attemptNonce || !/^[A-Za-z0-9_-]+$/.test(attemptNonce)) return null;
   try {
     const parsed = new URL(url);
     const expected = new URL(callbackUrl);
+    if (expected.protocol !== 'http:' || expected.hostname !== '127.0.0.1') return null;
+    if (expected.pathname !== `/session-grant/${attemptNonce}`) return null;
     if (parsed.origin === expected.origin && parsed.pathname === expected.pathname) {
       const grant = parsed.searchParams.get('grant')?.trim() ?? '';
       if (grant.startsWith('gr_')) return grant;

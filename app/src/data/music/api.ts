@@ -85,11 +85,33 @@ export async function fetchSearch(query: string): Promise<SearchResults> {
 }
 
 /** YouTube Music's Songs shelf for [query]: what an import or a match is chosen from. */
-export async function searchSongs(query: string): Promise<Track[]> {
-  const yt = await getMusicClient();
-  const search = await yt.music.search(query, { type: 'song' });
-  const shelf = search.songs ?? search.contents?.find((c) => c.type === 'MusicShelf');
-  return mapPlaylistTracks((shelf as { contents?: readonly unknown[] } | undefined)?.contents ?? []);
+export async function searchSongs(query: string, signal?: AbortSignal): Promise<Track[]> {
+  // GRIFFIN: propagate AbortSignal & timeout into YouTube Music song search (B6).
+  if (signal?.aborted) return [];
+  const run = async () => {
+    const yt = await getMusicClient();
+    if (signal?.aborted) return [];
+    const search = await yt.music.search(query, { type: 'song' });
+    if (signal?.aborted) return [];
+    const shelf = search.songs ?? search.contents?.find((c) => c.type === 'MusicShelf');
+    return mapPlaylistTracks((shelf as { contents?: readonly unknown[] } | undefined)?.contents ?? []);
+  };
+  if (!signal) return run();
+  return new Promise<Track[]>((resolve, reject) => {
+    const onAbort = () => resolve([]);
+    signal.addEventListener('abort', onAbort, { once: true });
+    run().then(
+      (res) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(signal.aborted ? [] : res);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) resolve([]);
+        else reject(err);
+      },
+    );
+  });
 }
 
 /** YouTube Music's Videos shelf for [query]: what a song's music video is chosen from when YouTube pairs none. */
@@ -462,7 +484,8 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
       artists: [],
       album: null,
       durationSec: null,
-      explicit: false,
+      // GRIFFIN: preserve unknown explicit flag as null instead of coercing to false (A4).
+      explicit: null,
       thumbnail: null,
       index: null,
       plays: null,
@@ -475,6 +498,8 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
       durationSec: seed.durationSec,
       album: seed.album?.name ?? null,
       isVideo: true,
+      // GRIFFIN: pass nullable isExplicit so trackMatcher enforces clean vs explicit separation (A4).
+      isExplicit: typeof seed.explicit === 'boolean' ? seed.explicit : null,
     };
     const queriesList = queries(target);
     for (const q of queriesList) {
@@ -484,7 +509,7 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
         artist: t.artists.map((a) => a.name).join(', '),
         durationSec: t.durationSec,
         album: t.album?.name ?? null,
-        explicit: t.explicit,
+        explicit: typeof t.explicit === 'boolean' ? t.explicit : null,
       }));
       const match = best(candObjs, target);
       if (match) {

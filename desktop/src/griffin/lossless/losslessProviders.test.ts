@@ -201,6 +201,26 @@ describe('TidalProvider', () => {
     const oversizedR =
       '<MPD mediaPresentationDuration="PT3M"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="44100" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="176400" r="50000"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
     expect(isValidUnencryptedDashXml(oversizedR)).toBe(false);
+
+    // A5: DASH-IF timing model with presentationTimeOffset (timescale=1, PTO=1, PT10S, t=0, d=2, r=-1 -> endTick=11 -> 6 segments)
+    const ptoNegR =
+      '<MPD mediaPresentationDuration="PT10S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="1" presentationTimeOffset="1" initialization="https://cdn/i.mp4" media="https://cdn/$Time$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(ptoNegR)).toBe(true);
+
+    // A5: multi-period manifest with unknown period end must be rejected
+    const multiPeriodUnknownEnd =
+      '<MPD mediaPresentationDuration="PT20S"><Period><AdaptationSet><Representation id="1"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period><Period><AdaptationSet><Representation id="2"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="0"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(multiPeriodUnknownEnd)).toBe(false);
+
+    // A5: second AdaptationSet / Representation oversized timeline must NOT bypass Main check
+    const secondRepOversized =
+      '<MPD mediaPresentationDuration="PT10S"><Period><AdaptationSet><Representation id="1" bandwidth="128000"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="2"/></SegmentTimeline></SegmentTemplate></Representation><Representation id="2" bandwidth="1411000"><SegmentTemplate timescale="1" initialization="https://cdn/i.mp4" media="https://cdn/$Number$.m4s"><SegmentTimeline><S t="0" d="2" r="20000"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>';
+    expect(isValidUnencryptedDashXml(secondRepOversized)).toBe(false);
+
+    // A5: SegmentList over MAX_DASH_SEGMENTS must be rejected in Main as well
+    const hugeSegUrls = Array.from({ length: 10_005 }, (_, i) => `<SegmentURL media="s${i}.m4s"/>`).join('');
+    const oversizedSegList = `<MPD><Period><AdaptationSet><Representation id="1"><SegmentList><Initialization sourceURL="init.mp4"/>${hugeSegUrls}</SegmentList></Representation></AdaptationSet></Period></MPD>`;
+    expect(isValidUnencryptedDashXml(oversizedSegList)).toBe(false);
   });
 });
 

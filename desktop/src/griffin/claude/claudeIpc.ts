@@ -1,7 +1,7 @@
 import { app, type BrowserWindow, ipcMain, net, safeStorage } from 'electron';
 import { join } from 'node:path';
 import { ClaudeLyricsCache } from './claudeCache';
-import { ClaudeDiagnosticsLog } from './claudeDiagnostics';
+import { ClaudeDiagnosticsLog, reconstructDiagnosticsEntry } from './claudeDiagnostics';
 import {
   ClaudeProxy,
   MAX_API_KEY_CHARS,
@@ -86,9 +86,19 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
   });
 
   ipcMain.handle('griffin-claude:set-api-key', (event, rawKey: unknown) => {
-    if (!fromPage(event) || !store || typeof rawKey !== 'string' || rawKey.length > MAX_API_KEY_CHARS) return null;
-    const ok = store.setApiKey(rawKey);
-    return { ok, status: store.getStatus() };
+    const fallbackStatus = store
+      ? store.getStatus()
+      : { hasKey: false, keyRejected: false, modelGone: false, persistError: null };
+    if (!fromPage(event) || !store) {
+      return { ok: false, error: 'unauthorized' as const, status: fallbackStatus };
+    }
+    if (typeof rawKey !== 'string') {
+      return { ok: false, error: 'empty_or_invalid' as const, status: store.getStatus() };
+    }
+    if (rawKey.length > MAX_API_KEY_CHARS) {
+      return { ok: false, error: 'too_long' as const, status: store.getStatus() };
+    }
+    return store.saveApiKey(rawKey);
   });
 
   ipcMain.handle('griffin-claude:clear-api-key', (event) => {
@@ -126,9 +136,13 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
     return usage.snapshot();
   });
 
-  ipcMain.handle('griffin-claude:get-diagnostics', (event) =>
-    fromPage(event) && diagnostics ? diagnostics.list() : [],
-  );
+  ipcMain.handle('griffin-claude:get-diagnostics', (event) => {
+    if (!fromPage(event) || !diagnostics) return [];
+    return diagnostics
+      .list()
+      .map((entry) => reconstructDiagnosticsEntry(entry))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  });
 
   ipcMain.handle('griffin-claude:clear-diagnostics', (event) => {
     if (fromPage(event) && diagnostics) diagnostics.clear();

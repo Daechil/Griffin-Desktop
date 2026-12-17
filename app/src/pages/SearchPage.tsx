@@ -207,8 +207,8 @@ function AddonResults({ query }: { query: string }) {
     artists: row.artist ? [{ name: row.artist, id: null }] : [{ name: addonName(source), id: null }],
     album: row.album ? { name: row.album, id: null } : null,
     durationSec: row.durationSec,
-    // GRIFFIN: surface catalogue explicit flag and show provider name only for built-in lossless before stream quality is confirmed (P1-8, P2-9)
-    explicit: row.explicit === true,
+    // GRIFFIN: preserve nullable catalogue explicit flag (boolean | null) without coercing unknown to false (A4, P1-8, P2-9)
+    explicit: typeof row.explicit === 'boolean' ? row.explicit : null,
     thumbnail: row.artwork,
     index: null,
     plays:

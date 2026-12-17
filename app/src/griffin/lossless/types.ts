@@ -28,7 +28,8 @@ export interface LosslessPendingSnapshot {
   providerId: LosslessProviderId;
   label: string;
   stage: LosslessVerifyStage;
-  relayUrl: string | null;
+  /** True when Main holds an active loopback relay URL; nonce-bearing URL stays in Main (B4). */
+  hasRelayUrl: boolean;
   error: string | null;
   queueIndex: number;
   queueTotal: number;
