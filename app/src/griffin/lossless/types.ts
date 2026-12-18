@@ -69,6 +69,10 @@ export interface LosslessStreamPayload {
   transport: 'dash' | null;
 }
 
+export interface LosslessCallOptions {
+  foreground?: boolean;
+}
+
 export interface GriffinLosslessApi {
   snapshot(): Promise<LosslessSnapshot | null>;
   setEnabled(id: LosslessProviderId, enabled: boolean): Promise<LosslessSnapshot | null>;
@@ -82,8 +86,8 @@ export interface GriffinLosslessApi {
   copyRelayUrl(): Promise<boolean>;
   renewNow(id: LosslessProviderId): Promise<number | null>;
   notifyWindowFocus(): Promise<void>;
-  search(id: LosslessProviderId, query: string, limit?: number): Promise<LosslessTrack[]>;
-  stream(id: LosslessProviderId, trackId: string): Promise<LosslessStreamPayload | null>;
+  search(id: LosslessProviderId, query: string, limit?: number, opts?: LosslessCallOptions): Promise<LosslessTrack[]>;
+  stream(id: LosslessProviderId, trackId: string, opts?: LosslessCallOptions): Promise<LosslessStreamPayload | null>;
   onChange(callback: (snapshot: LosslessSnapshot) => void): () => void;
   onNotice(callback: (notice: LosslessNotice) => void): () => void;
 }

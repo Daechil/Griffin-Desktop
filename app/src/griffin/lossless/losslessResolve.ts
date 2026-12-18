@@ -2,6 +2,7 @@ import { isBetter, isLossless, statesNothingLossy, summary, unplayable } from '@
 import type { AddonTrack } from '@/addons/models';
 import type { ResolvedAddonStream } from '@/addons/resolve';
 import { lengthSlackSec, type AddonConfig } from '@/addons/store';
+import { selectBestAvailable } from '@/addons/upgrade';
 import {
   canCompareQualityWith,
   compareConfidence,
@@ -20,7 +21,7 @@ import { desktop } from '@/desktop';
 import { FALLBACK_LENGTH_SEC, forCrossCatalogue } from '@/griffin/originalNames';
 import { trackLog } from '@/playback/trackLog';
 import { activeLosslessProviders, useGriffinLossless } from './losslessStore';
-import type { LosslessProviderId, LosslessStreamPayload, LosslessTrack } from './types';
+import type { LosslessCallOptions, LosslessProviderId, LosslessStreamPayload, LosslessTrack } from './types';
 
 export const LOSSLESS_KEY_PREFIX = 'lossless:';
 export const DASH_DATA_URI_PREFIX = 'data:application/dash+xml;base64,';
@@ -55,8 +56,17 @@ function safeLosslessErrorCode(error: unknown): string {
 
 export interface LosslessResolveTransport {
   isVerified(providerId: LosslessProviderId): boolean;
-  search(providerId: LosslessProviderId, query: string, limit: number): Promise<LosslessTrack[]>;
-  stream(providerId: LosslessProviderId, trackId: string): Promise<LosslessStreamPayload | null>;
+  search(
+    providerId: LosslessProviderId,
+    query: string,
+    limit: number,
+    opts?: LosslessCallOptions,
+  ): Promise<LosslessTrack[]>;
+  stream(
+    providerId: LosslessProviderId,
+    trackId: string,
+    opts?: LosslessCallOptions,
+  ): Promise<LosslessStreamPayload | null>;
 }
 
 const defaultTransport: LosslessResolveTransport = {
@@ -64,8 +74,8 @@ const defaultTransport: LosslessResolveTransport = {
     const snap = useGriffinLossless.getState().snapshot;
     return Boolean(snap?.providers[id]?.enabled && snap?.providers[id]?.verified);
   },
-  search: async (id, query, limit) => (await desktop?.griffinLossless?.search(id, query, limit)) ?? [],
-  stream: async (id, trackId) => (await desktop?.griffinLossless?.stream(id, trackId)) ?? null,
+  search: async (id, query, limit, opts) => (await desktop?.griffinLossless?.search(id, query, limit, opts)) ?? [],
+  stream: async (id, trackId, opts) => (await desktop?.griffinLossless?.stream(id, trackId, opts)) ?? null,
 };
 
 // ── Keys (`lossless:{tidal|qobuz}:{trackId}`) ──────────────────────────────────
@@ -153,13 +163,14 @@ async function cachedSearch(
   query: string,
   limit: number,
   transport: LosslessResolveTransport,
+  opts?: LosslessCallOptions,
 ): Promise<LosslessTrack[]> {
   const cacheKey = `${providerId}:${limit}:${query.trim().toLowerCase()}`;
   const hit = searchCache.get(cacheKey);
   if (hit && Date.now() - hit.at < SEARCH_CACHE_TTL_MS) {
     return hit.rows;
   }
-  const rows = await transport.search(providerId, query, limit);
+  const rows = await transport.search(providerId, query, limit, opts);
   if (searchCache.size > 128) searchCache.clear();
   searchCache.set(cacheKey, { at: Date.now(), rows });
   return rows;
@@ -210,6 +221,7 @@ function toOpenableStream(
 export interface MatchLosslessOptions {
   forDownload?: boolean;
   requireLossless?: boolean;
+  foreground?: boolean;
   transport?: LosslessResolveTransport;
   lengthSlackSec?: number;
 }
@@ -230,6 +242,8 @@ export async function matchAndStreamLossless(
   if (!transport.isVerified(providerId)) return null;
 
   const label = PROVIDER_LABELS[providerId];
+  const callOpts: LosslessCallOptions | undefined =
+    opts.foreground !== undefined ? { foreground: opts.foreground } : undefined;
   type RowCandidate = MatchCandidate & { row: LosslessTrack };
   const strict = target.durationSec != null;
   const slack = opts.lengthSlackSec ?? lengthSlackSec();
@@ -244,7 +258,7 @@ export async function matchAndStreamLossless(
       if (signal?.aborted) return [];
       let found: LosslessTrack[];
       try {
-        found = await cachedSearch(providerId, query, MATCH_CANDIDATES, transport);
+        found = await cachedSearch(providerId, query, MATCH_CANDIDATES, transport, callOpts);
       } catch (error) {
         failed = true;
         trackLog.w(`${label}: search failed (${safeLosslessErrorCode(error)})`);
@@ -314,7 +328,7 @@ export async function matchAndStreamLossless(
     const row = entry.candidate.row;
     let payload: LosslessStreamPayload | null;
     try {
-      payload = await transport.stream(providerId, row.id);
+      payload = await transport.stream(providerId, row.id, callOpts);
     } catch (error) {
       trackLog.w(`${label}: stream failed for ${row.id} (${safeLosslessErrorCode(error)})`);
       continue;
@@ -396,7 +410,33 @@ function toAddonTrack(row: LosslessTrack): AddonTrack {
   };
 }
 
-/** Searches all enabled & verified built-in lossless providers for SearchPage's Addons tab. */
+/**
+ * Evaluates built-in Tidal & Qobuz lossless providers **sequentially** in priority order
+ * (never concurrent `Promise.all` fan-out against `api.zarz.moe`), preserving same-recording
+ * Hi-Res peer selection when multiple built-in providers answer.
+ */
+export async function resolveBuiltInLosslessSequential(
+  providerIds: readonly LosslessProviderId[],
+  target: MatchTarget,
+  signal?: AbortSignal,
+  opts: MatchLosslessOptions = {},
+): Promise<ResolvedAddonStream | null> {
+  const valid: ResolvedAddonStream[] = [];
+  for (const id of providerIds) {
+    if (signal?.aborted) break;
+    const res = await matchAndStreamLossless(id, target, signal, opts).catch(() => null);
+    if (res) valid.push(res);
+  }
+  if (!valid.length) return null;
+  const scored = valid.flatMap((stream) => (stream.match ? [{ match: stream.match, stream }] : []));
+  if (scored.length) {
+    const picked = selectBestAvailable(scored);
+    if (picked) return picked.stream;
+  }
+  return valid.reduce((best, next) => (isBetter(next.format, best.format) ? next : best));
+}
+
+/** Searches all enabled & verified built-in lossless providers sequentially for SearchPage's Addons tab. */
 export async function searchBuiltInLossless(
   query: string,
   limit = 15,
@@ -405,37 +445,44 @@ export async function searchBuiltInLossless(
   const active = activeLosslessProviders();
   if (!active.length || !query.trim()) return [];
 
-  const batches = await Promise.all(
-    active.map(async (provider) => {
-      try {
-        const found = await cachedSearch(provider.id, query, limit, transport);
-        const source = syntheticAddonConfig(provider.id);
-        return found
-          .filter((r) => r.id && r.title)
-          .map((row) => {
-            rememberRow(provider.id, row);
-            return {
-              key: losslessTrackKey(provider.id, row.id),
-              row: toAddonTrack(row),
-              source,
-            };
-          });
-      } catch (error) {
-        trackLog.w(`${provider.label}: search failed (${safeLosslessErrorCode(error)})`);
-        return [];
+  const results: { key: string; row: AddonTrack; source: AddonConfig }[] = [];
+  for (const provider of active) {
+    try {
+      const found = await cachedSearch(provider.id, query, limit, transport);
+      const source = syntheticAddonConfig(provider.id);
+      for (const row of found) {
+        if (!row.id || !row.title) continue;
+        rememberRow(provider.id, row);
+        results.push({
+          key: losslessTrackKey(provider.id, row.id),
+          row: toAddonTrack(row),
+          source,
+        });
       }
-    }),
-  );
+    } catch (error) {
+      trackLog.w(`${provider.label}: search failed (${safeLosslessErrorCode(error)})`);
+    }
+  }
 
-  return batches.flat();
+  return results;
 }
 
-/** Pre-warms the first catalogue query for active built-in providers while the current track plays. */
-export function warmLosslessSearch(target: MatchTarget, transport: LosslessResolveTransport = defaultTransport): void {
+/**
+ * Pre-warms the first catalogue query for active built-in providers sequentially while the current
+ * track plays, marking calls `foreground: false` so long broker cooldowns Fail-Fast without waiting.
+ */
+export async function warmLosslessSearch(
+  target: MatchTarget,
+  transport: LosslessResolveTransport = defaultTransport,
+): Promise<void> {
   if (isUnnamed(target.artist)) return;
   const query = queries(target)[0];
   if (!query) return;
   for (const provider of activeLosslessProviders()) {
-    void cachedSearch(provider.id, query, MATCH_CANDIDATES, transport).catch(() => {});
+    try {
+      await cachedSearch(provider.id, query, MATCH_CANDIDATES, transport, { foreground: false });
+    } catch {
+      // Speculative prefetch failure is silently ignored.
+    }
   }
 }

@@ -1,16 +1,28 @@
 import {
+  BROKER_RATE_LIMIT_BASE_MS,
+  BrokerThrottle,
   VerificationRequiredError,
   ZARZ_BASE,
   ZARZ_CALLBACK,
-  ZARZ_DEFAULT_USER_AGENT,
   ZARZ_PLATFORM,
   ZarzError,
   ZarzTimeoutError,
+  brokerUserAgent,
+  canRetryProvider,
+  defaultAbortableSleep,
+  formatZarzHttpError,
+  parseRetryAfterMs,
   randomHex,
+  rejectsSession,
+  sanitizeErrorCode,
+  sanitizeErrorOrigin,
+  sharedBrokerThrottle,
   signedHeaders,
   urlEncoded,
   withCallback,
 } from './zarzProtocol';
+
+export { BrokerThrottle, sharedBrokerThrottle };
 
 /** Persisted per-provider session record (kept encrypted in Main process only). */
 export interface ZarzSessionRecord {
@@ -27,6 +39,11 @@ export interface ZarzSessionStorage {
 
 export type ZarzFetch = (input: string, init: RequestInit) => Promise<Response>;
 
+export interface ZarzCallOptions {
+  foreground?: boolean;
+  signal?: AbortSignal;
+}
+
 export interface ZarzSessionOptions {
   appVersion: string;
   storage: ZarzSessionStorage;
@@ -38,14 +55,42 @@ export interface ZarzSessionOptions {
   randomHexImpl?: (bytes: number) => string;
   callTimeoutMs?: number;
   providerRetryDelayMs?: number;
+  /** Shared 429 cooldown tracker across Tidal and Qobuz (`sharedBrokerThrottle` by default). */
+  throttle?: BrokerThrottle;
   /** Optional guard checked immediately before persisting a new/refreshed session (e.g. provider still enabled). */
   canPersist?: () => boolean;
 }
+
+export const EARLY_RENEW_INTERVAL_MS = 60 * 60 * 1_000;
+export const BOOTSTRAP_COOLDOWN_MS = 2_000;
 
 const CALL_TIMEOUT_MS = 30_000;
 const PROVIDER_RETRY_DELAY_MS = 1_500;
 const REFRESH_WINDOW_MS = 60 * 60 * 1_000;
 const MAX_PROVIDER_RETRIES = 2;
+const MAX_CONCURRENT_CRED_RETRIES = 2;
+
+type RefreshOutcome =
+  | { kind: 'renewed' }
+  | { kind: 'not_due' }
+  | { kind: 'skipped' }
+  | { kind: 'forgotten' }
+  | { kind: 'rejected' }
+  | { kind: 'challenge'; url: string }
+  | { kind: 'transient'; error: Error };
+
+type RecoveryOutcome =
+  | { kind: 'recovered' }
+  | { kind: 'forgotten' }
+  | { kind: 'rejected' }
+  | { kind: 'challenge'; url: string }
+  | { kind: 'transient'; error: Error };
+
+interface RawReply {
+  status: number;
+  text: string;
+  retryAfterHeader: string | null;
+}
 
 function defaultRecord(randomFn: (bytes: number) => string): ZarzSessionRecord {
   return {
@@ -82,6 +127,10 @@ function isUsable(record: ZarzSessionRecord, nowMs: number): boolean {
   if (!record.session_id.trim() || !record.session_secret.trim()) return false;
   const expiry = parseExpiryMs(record.expires_at);
   return expiry === null || nowMs < expiry;
+}
+
+function sameCredentials(a: ZarzSessionRecord, b: ZarzSessionRecord): boolean {
+  return a.session_id === b.session_id && a.session_secret === b.session_secret;
 }
 
 function clearedRecord(record: ZarzSessionRecord): ZarzSessionRecord {
@@ -122,11 +171,41 @@ function makeAbortError(): Error {
   return err;
 }
 
-const SAFE_ERROR_CODE_RE = /^[A-Z0-9_]{1,40}$/;
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    // Keep detached promise rejection handled so caller abort never causes unhandledRejection.
+    promise.catch(() => {});
+    return Promise.reject(makeAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(makeAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function toTransientError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  return new ZarzError('Transient broker error');
+}
 
 /**
  * Signed session with the `api.zarz.moe` broker, scoped per `appVersion`.
- * Ported 1:1 from Griffin-Desktop `ZarzSession.kt`.
+ * Ported from Griffin-Desktop `ZarzSession.kt` with shared 429 throttling,
+ * 1st-rejection recovery, detached single-flight refresh, and proactive early renewal.
  */
 export class ZarzSession {
   readonly appVersion: string;
@@ -137,10 +216,11 @@ export class ZarzSession {
   private readonly baseUrl: string;
   private readonly fetchImpl: ZarzFetch;
   private readonly now: () => number;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly randomHexImpl: (bytes: number) => string;
   private readonly callTimeoutMs: number;
   private readonly providerRetryDelayMs: number;
+  private readonly throttle: BrokerThrottle;
   private readonly canPersist?: () => boolean;
 
   private record: ZarzSessionRecord;
@@ -148,6 +228,9 @@ export class ZarzSession {
   private _expiresAtMs: number | null = null;
   private _expired = false;
   private generation = 0;
+  private lastEarlyRenewAttemptMs: number | null = null;
+  private lastBootstrapFailureMs: number | null = null;
+  private refreshInFlight: Promise<RefreshOutcome> | null = null;
   private readonly activeAborts = new Set<AbortController>();
 
   private lockTail: Promise<void> = Promise.resolve();
@@ -158,19 +241,21 @@ export class ZarzSession {
     this.appVersion = options.appVersion;
     this.storageKey = `zarz_session_${options.appVersion.split('@')[0]}`;
     this.storage = options.storage;
-    this.userAgent = options.userAgent ?? (() => ZARZ_DEFAULT_USER_AGENT);
+    // Broker calls to api.zarz.moe send Mornye/${appVersion} by default.
+    this.userAgent = options.userAgent ?? (() => brokerUserAgent(options.appVersion));
     this.baseUrl = (options.baseUrl ?? ZARZ_BASE).replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.now = options.now ?? (() => Date.now());
-    this.sleep =
-      options.sleep ??
-      ((ms) =>
-        new Promise((resolve) => {
-          setTimeout(resolve, ms);
-        }));
+    this.sleep = options.sleep
+      ? (ms, signal) => {
+          if (signal?.aborted) return Promise.reject(makeAbortError());
+          return options.sleep!(ms);
+        }
+      : defaultAbortableSleep;
     this.randomHexImpl = options.randomHexImpl ?? randomHex;
     this.callTimeoutMs = options.callTimeoutMs ?? CALL_TIMEOUT_MS;
     this.providerRetryDelayMs = options.providerRetryDelayMs ?? PROVIDER_RETRY_DELAY_MS;
+    this.throttle = options.throttle ?? sharedBrokerThrottle;
     this.canPersist = options.canPersist;
 
     this.record = parseRecord(this.storage.read(this.storageKey), this.randomHexImpl) ?? defaultRecord(this.randomHexImpl);
@@ -198,6 +283,16 @@ export class ZarzSession {
     return this.record.install_id;
   }
 
+  /** True while the shared `api.zarz.moe` broker cooldown is active. */
+  isRateLimited(): boolean {
+    return this.throttle.isRateLimited();
+  }
+
+  /** Remaining milliseconds of the shared broker cooldown, or 0 when clear. */
+  rateLimitRemainingMs(): number {
+    return this.throttle.remainingMs();
+  }
+
   onLost(listener: () => void): () => void {
     this.lostListeners.add(listener);
     return () => this.lostListeners.delete(listener);
@@ -218,16 +313,37 @@ export class ZarzSession {
   /** Renews in the last hour without captcha, then checks expiry. */
   async renewOrCheck(signal?: AbortSignal): Promise<void> {
     if (this.canPersist && !this.canPersist()) return;
-    await this.refresh(true, signal);
+    await this.refresh(true, { foreground: false, signal });
     this.check();
   }
 
   /** Renews immediately regardless of time remaining; returns new expiry epoch ms or null. */
   async renewNow(signal?: AbortSignal): Promise<number | null> {
     if (this.canPersist && !this.canPersist()) return null;
-    const renewed = await this.refresh(false, signal);
+    const renewed = await this.refresh(false, { foreground: false, signal });
     this.check();
     return renewed ? this._expiresAtMs : null;
+  }
+
+  /**
+   * Proactively renews an active session on startup or window focus, throttled to at most once
+   * per hour (`EARLY_RENEW_INTERVAL_MS`) per provider. Swallows transient errors and preserves
+   * the stored session intact.
+   */
+  async renewEarly(): Promise<boolean> {
+    if (this.canPersist && !this.canPersist()) return false;
+    const nowMs = this.now();
+    if (!isUsable(this.record, nowMs)) return false;
+    if (this.lastEarlyRenewAttemptMs !== null && nowMs - this.lastEarlyRenewAttemptMs < EARLY_RENEW_INTERVAL_MS) {
+      return false;
+    }
+    this.lastEarlyRenewAttemptMs = nowMs;
+    try {
+      const outcome = await this.runSingleFlightRefresh({ onlyIfDue: false, foreground: false });
+      return outcome.kind === 'renewed';
+    } catch {
+      return false;
+    }
   }
 
   /** Re-reads the store (e.g. on startup after storage is wired) and detects expired sessions. */
@@ -246,7 +362,7 @@ export class ZarzSession {
     }
   }
 
-  /** Aborts any in-flight network requests and invalidates pending session saves. */
+  /** Aborts any in-flight network requests (including detached refreshes) and invalidates pending session saves. */
   abortInFlight(): void {
     this.generation++;
     for (const controller of [...this.activeAborts]) {
@@ -259,10 +375,17 @@ export class ZarzSession {
     this.activeAborts.clear();
   }
 
+  /** Disposes this session, aborting any in-flight network requests and detached refreshes. */
+  dispose(): void {
+    this.abortInFlight();
+  }
+
   /** Drops the session by hand (user turned provider off): no `lost` event and `expired = false`. */
   forget(): void {
     this.abortInFlight();
     this._expired = false;
+    this.lastEarlyRenewAttemptMs = null;
+    this.lastBootstrapFailureMs = null;
     this.saveUnchecked(clearedRecord(this.record));
   }
 
@@ -275,10 +398,19 @@ export class ZarzSession {
     return this.withLock(async () => {
       if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       const url = `${this.baseUrl}/bootstrap?app_version=${urlEncoded(this.appVersion)}&install_id=${urlEncoded(this.record.install_id)}`;
-      const response = await this.send('GET', url, null, {}, signal);
+      const response = await this.sendWithRateLimit('GET', url, null, {}, {
+        foreground: true,
+        signal,
+        label: '/bootstrap',
+      });
       if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       if (response.status < 200 || response.status > 299) {
-        throw new ZarzError(`Verification service returned HTTP ${response.status}`, { status: response.status });
+        const parsedErr = parseJsonObject(response.text);
+        const safeCode = sanitizeErrorCode(strField(parsedErr, 'code'));
+        throw new ZarzError(formatZarzHttpError(response.status, '/bootstrap', parsedErr), {
+          status: response.status,
+          code: safeCode || undefined,
+        });
       }
       const body = parseJsonObject(response.text);
       if (!body) throw new ZarzError('Verification service returned invalid JSON');
@@ -328,10 +460,19 @@ export class ZarzSession {
         app_version: this.appVersion,
         platform: ZARZ_PLATFORM,
       });
-      const response = await this.send('POST', `${this.baseUrl}/session/exchange`, payload, {}, signal);
+      const response = await this.sendWithRateLimit('POST', `${this.baseUrl}/session/exchange`, payload, {}, {
+        foreground: true,
+        signal,
+        label: '/session/exchange',
+      });
       if (opGen !== this.generation || signal?.aborted) throw makeAbortError();
       if (response.status < 200 || response.status > 299) {
-        throw new ZarzError(`Verification was not accepted (HTTP ${response.status})`, { status: response.status });
+        const parsedErr = parseJsonObject(response.text);
+        const safeCode = sanitizeErrorCode(strField(parsedErr, 'code'));
+        throw new ZarzError(formatZarzHttpError(response.status, '/session/exchange', parsedErr), {
+          status: response.status,
+          code: safeCode || undefined,
+        });
       }
       const fields = parseJsonObject(response.text);
       const sessionId = strField(fields, 'session_id');
@@ -358,13 +499,44 @@ export class ZarzSession {
     path: string,
     body: Record<string, unknown>,
     extraHeaders: Record<string, string> = {},
+    opts?: ZarzCallOptions,
   ): Promise<Record<string, unknown>> {
-    return this.call('POST', path, JSON.stringify(body), extraHeaders);
+    return this.call('POST', path, JSON.stringify(body), extraHeaders, opts);
   }
 
   /** Signed GET to [path] under `/v2` (query string excluded from signature). */
-  async get(path: string): Promise<Record<string, unknown>> {
-    return this.call('GET', path, null, {});
+  async get(path: string, opts?: ZarzCallOptions): Promise<Record<string, unknown>> {
+    return this.call('GET', path, null, {}, opts);
+  }
+
+  private async sendWithRateLimit(
+    method: string,
+    url: string,
+    body: string | null,
+    headers: Record<string, string>,
+    opts: { foreground: boolean; signal?: AbortSignal; label: string },
+  ): Promise<RawReply> {
+    let rateLimitRetries = 0;
+    for (;;) {
+      await this.throttle.beforeRequest({ foreground: opts.foreground, signal: opts.signal });
+      const response = await this.send(method, url, body, headers, opts.signal);
+      if (response.status !== 429) return response;
+      const parsed = parseJsonObject(response.text);
+      const retryAfterMs = parseRetryAfterMs(response.retryAfterHeader, parsed, this.now());
+      if (await this.throttle.onRateLimited(retryAfterMs, rateLimitRetries, { foreground: opts.foreground, signal: opts.signal })) {
+        rateLimitRetries++;
+        continue;
+      }
+      const secs =
+        retryAfterMs !== null ? Math.ceil(retryAfterMs / 1_000) : Math.ceil(this.throttle.remainingMs() / 1_000);
+      const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
+      throw new ZarzError(formatZarzHttpError(429, opts.label, parsed), {
+        status: 429,
+        code: safeCode || 'RATE_LIMITED',
+        rateLimited: true,
+        retryAfterSeconds: secs > 0 ? secs : undefined,
+      });
+    }
   }
 
   private async call(
@@ -372,82 +544,322 @@ export class ZarzSession {
     path: string,
     text: string | null,
     extraHeaders: Record<string, string>,
+    opts?: ZarzCallOptions,
   ): Promise<Record<string, unknown>> {
-    await this.refresh(true);
+    const foreground = opts?.foreground ?? true;
+    const signal = opts?.signal;
+    await this.refresh(true, { foreground, signal });
+
     let providerRetries = 0;
+    let rateLimitRetries = 0;
+    let concurrentCredRetries = 0;
+    let recoveredOnce = false;
+    const cleanPath = path.split('?')[0] ?? path;
 
     for (;;) {
+      const opGen = this.generation;
       const current = this.record;
       if (!isUsable(current, this.now())) {
         await this.withLock(async () => this.lose(current));
         throw new VerificationRequiredError();
       }
-      const cleanPath = `/v2${path.split('?')[0] ?? path}`;
+      await this.throttle.beforeRequest({ foreground, signal });
+
       const signed = signedHeaders({
         sessionId: current.session_id,
         sessionSecret: current.session_secret,
         appVersion: this.appVersion,
         method,
-        path: cleanPath,
+        path: `/v2${cleanPath}`,
         body: text ?? '',
         nowMs: this.now(),
         nonce: this.randomHexImpl(12),
       });
-      const response = await this.send(method, `${this.baseUrl}${path}`, text, {
-        ...signed,
-        ...extraHeaders,
-      });
+      const response = await this.send(
+        method,
+        `${this.baseUrl}${path}`,
+        text,
+        {
+          ...signed,
+          ...extraHeaders,
+        },
+        signal,
+      );
       const parsed = parseJsonObject(response.text);
-      const code = strField(parsed, 'code').toUpperCase();
-      const origin = strField(parsed, 'origin').toLowerCase();
 
       if (response.status >= 200 && response.status <= 299) {
-        if (!parsed) throw new ZarzError(`Invalid JSON response for ${path.split('?')[0]}`);
+        if (!parsed) throw new ZarzError(`Invalid JSON response for ${cleanPath}`);
         return parsed;
       }
+
+      const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
+      const safeOrigin = sanitizeErrorOrigin(strField(parsed, 'origin'));
+      const retryAfterMs = parseRetryAfterMs(response.retryAfterHeader, parsed, this.now());
+
+      if (response.status === 429) {
+        if (await this.throttle.onRateLimited(retryAfterMs, rateLimitRetries, { foreground, signal })) {
+          rateLimitRetries++;
+          continue;
+        }
+        const secs =
+          retryAfterMs !== null ? Math.ceil(retryAfterMs / 1_000) : Math.ceil(this.throttle.remainingMs() / 1_000);
+        throw new ZarzError(formatZarzHttpError(429, cleanPath, parsed), {
+          status: 429,
+          code: safeCode || 'RATE_LIMITED',
+          rateLimited: true,
+          retryAfterSeconds: secs > 0 ? secs : undefined,
+        });
+      }
+
       if (
-        response.status === 503 &&
-        origin === 'provider' &&
-        code === 'PROVIDER_UNAVAILABLE' &&
+        canRetryProvider(response.status, safeCode, safeOrigin, parsed, retryAfterMs) &&
         providerRetries < MAX_PROVIDER_RETRIES
       ) {
         providerRetries++;
-        await this.sleep(this.providerRetryDelayMs);
+        await this.sleep(retryAfterMs !== null ? Math.max(0, retryAfterMs) : this.providerRetryDelayMs, signal);
         continue;
       }
-      if (
-        (response.status === 401 && code === 'SESSION_INVALID') ||
-        (response.status === 428 && code === 'VERIFY_REQUIRED')
-      ) {
+
+      if (rejectsSession(response.status, safeCode, safeOrigin)) {
+        const challenge = this.extractChallengeUrl(parsed);
+        if (challenge) {
+          await this.withLock(async () => this.lose(current));
+          throw new VerificationRequiredError(challenge);
+        }
+
+        // Fast-path: if a concurrent refresh already rotated credentials, re-sign & retry immediately.
+        const latest = this.record;
+        if (!sameCredentials(latest, current) && isUsable(latest, this.now()) && concurrentCredRetries < MAX_CONCURRENT_CRED_RETRIES) {
+          concurrentCredRetries++;
+          continue;
+        }
+
+        // Confirmed 2nd rejection after recovery -> drop session now.
+        if (recoveredOnce) {
+          await this.withLock(async () => this.lose(current));
+          throw new VerificationRequiredError();
+        }
+
+        // 1st rejection without challengeUrl: try forced refresh once, then silent /v2/bootstrap once.
+        const recovery = await this.recoverRejectedSession(current, opGen, foreground, signal);
+        if (recovery.kind === 'recovered') {
+          recoveredOnce = true;
+          continue;
+        }
+        if (recovery.kind === 'forgotten') {
+          throw new VerificationRequiredError();
+        }
+        if (recovery.kind === 'challenge') {
+          await this.withLock(async () => this.lose(current));
+          throw new VerificationRequiredError(recovery.url);
+        }
+        if (recovery.kind === 'transient') {
+          // Preserve stored session on transient recovery failure (429 / 5xx / network / timeout).
+          throw recovery.error;
+        }
         await this.withLock(async () => this.lose(current));
         throw new VerificationRequiredError();
       }
+
       // Never include raw upstream error body text in thrown exceptions.
-      const safeCode = SAFE_ERROR_CODE_RE.test(code) ? code : undefined;
-      throw new ZarzError(
-        `HTTP ${response.status} for ${path.split('?')[0]}${safeCode ? ` (${safeCode})` : ''}`,
-        { status: response.status, code: safeCode },
-      );
+      throw new ZarzError(formatZarzHttpError(response.status, cleanPath, parsed), {
+        status: response.status,
+        code: safeCode || undefined,
+      });
     }
   }
 
-  /** Refreshes within the last hour (or immediately when `onlyIfDue = false`); failures keep the old session. */
-  private async refresh(onlyIfDue: boolean, signal?: AbortSignal): Promise<boolean> {
-    const opGen = this.generation;
-    return this.withLock(async () => {
-      if (opGen !== this.generation || signal?.aborted) return false;
-      if (this.canPersist && !this.canPersist()) return false;
-      const nowMs = this.now();
-      const expiryMs = parseExpiryMs(this.record.expires_at);
-      if (expiryMs === null) return false;
-      if (!isUsable(this.record, nowMs)) return false;
-      if (onlyIfDue && expiryMs - nowMs > REFRESH_WINDOW_MS) return false;
+  private async recoverRejectedSession(
+    used: ZarzSessionRecord,
+    opGen: number,
+    foreground: boolean,
+    signal?: AbortSignal,
+  ): Promise<RecoveryOutcome> {
+    const refreshOutcome = await this.runSingleFlightRefresh({
+      onlyIfDue: false,
+      foreground,
+      callerSignal: signal,
+    });
+    if (refreshOutcome.kind === 'renewed') return { kind: 'recovered' };
+    if (refreshOutcome.kind === 'forgotten') return { kind: 'forgotten' };
+    if (refreshOutcome.kind === 'challenge') return { kind: 'challenge', url: refreshOutcome.url };
+    if (refreshOutcome.kind === 'transient') return { kind: 'transient', error: refreshOutcome.error };
 
-      const text = JSON.stringify({ install_id: this.record.install_id });
+    // Forced refresh was rejected/skipped without challenge -> attempt silent GET /v2/bootstrap once.
+    return this.trySilentBootstrap(used, opGen, foreground, signal);
+  }
+
+  private async trySilentBootstrap(
+    used: ZarzSessionRecord,
+    opGen: number,
+    foreground: boolean,
+    signal?: AbortSignal,
+  ): Promise<RecoveryOutcome> {
+    return this.withLock(async (): Promise<RecoveryOutcome> => {
+      if (opGen !== this.generation || (this.canPersist && !this.canPersist())) {
+        return { kind: 'forgotten' };
+      }
+      if (signal?.aborted) throw makeAbortError();
+
+      const nowMs = this.now();
+      if (!sameCredentials(this.record, used) && isUsable(this.record, nowMs)) {
+        return { kind: 'recovered' };
+      }
+      if (this.lastBootstrapFailureMs !== null && nowMs - this.lastBootstrapFailureMs < BOOTSTRAP_COOLDOWN_MS) {
+        return {
+          kind: 'transient',
+          error: new ZarzError('Silent bootstrap cooling down after recent transient failure', {
+            code: 'UPSTREAM_ERROR',
+          }),
+        };
+      }
+
+      const url = `${this.baseUrl}/bootstrap?app_version=${urlEncoded(this.appVersion)}&install_id=${urlEncoded(this.record.install_id)}`;
+      let response: RawReply;
       try {
+        await this.throttle.beforeRequest({ foreground, signal });
+        response = await this.send('GET', url, null, {}, signal);
+      } catch (error) {
+        if (error instanceof ZarzTimeoutError || error instanceof ZarzError) {
+          this.lastBootstrapFailureMs = this.now();
+          return { kind: 'transient', error };
+        }
+        if (isAbortError(error)) {
+          if (opGen !== this.generation) return { kind: 'forgotten' };
+          throw error;
+        }
+        this.lastBootstrapFailureMs = this.now();
+        return { kind: 'transient', error: toTransientError(error) };
+      }
+
+      if (opGen !== this.generation || (this.canPersist && !this.canPersist())) {
+        return { kind: 'forgotten' };
+      }
+
+      const parsed = parseJsonObject(response.text);
+      if (response.status === 429) {
+        const retryAfterMs = parseRetryAfterMs(response.retryAfterHeader, parsed, this.now());
+        const clamped = this.throttle.recordRateLimit(retryAfterMs ?? BROKER_RATE_LIMIT_BASE_MS);
+        this.lastBootstrapFailureMs = this.now();
+        const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
+        return {
+          kind: 'transient',
+          error: new ZarzError(formatZarzHttpError(429, '/bootstrap', parsed), {
+            status: 429,
+            code: safeCode || 'RATE_LIMITED',
+            rateLimited: true,
+            retryAfterSeconds: Math.ceil(clamped / 1_000),
+          }),
+        };
+      }
+      if (response.status >= 500 && response.status <= 599) {
+        this.lastBootstrapFailureMs = this.now();
+        const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
+        return {
+          kind: 'transient',
+          error: new ZarzError(formatZarzHttpError(response.status, '/bootstrap', parsed), {
+            status: response.status,
+            code: safeCode || undefined,
+          }),
+        };
+      }
+      if (response.status < 200 || response.status > 299) {
+        const challenge = this.extractChallengeUrl(parsed);
+        return challenge ? { kind: 'challenge', url: challenge } : { kind: 'rejected' };
+      }
+      if (!parsed) return { kind: 'rejected' };
+
+      const sessionId = strField(parsed, 'session_id');
+      const sessionSecret = strField(parsed, 'session_secret');
+      if (sessionId.trim() && sessionSecret.trim()) {
+        const saved = this.saveIfCurrent(
+          {
+            ...this.record,
+            session_id: sessionId,
+            session_secret: sessionSecret,
+            expires_at: strField(parsed, 'expires_at'),
+          },
+          opGen,
+        );
+        return saved ? { kind: 'recovered' } : { kind: 'forgotten' };
+      }
+
+      const challenge = this.extractChallengeUrl(parsed);
+      return challenge ? { kind: 'challenge', url: challenge } : { kind: 'rejected' };
+    });
+  }
+
+  /** Refreshes within the last hour (or immediately when `onlyIfDue = false`); failures keep the old session. */
+  private async refresh(onlyIfDue: boolean, opts?: ZarzCallOptions): Promise<boolean> {
+    const outcome = await this.runSingleFlightRefresh({
+      onlyIfDue,
+      foreground: opts?.foreground ?? false,
+      callerSignal: opts?.signal,
+    });
+    return outcome.kind === 'renewed';
+  }
+
+  /**
+   * Detached single-flight refresh: runs via `refreshInFlight` backed only by its own internal
+   * timeout `AbortController` (aborted on `forget()`/`dispose()`), so caller `AbortSignal`
+   * cancellation never aborts an in-flight token rotation & `safeStorage` persist while still
+   * strictly honoring `generation`/`canPersist`.
+   */
+  private runSingleFlightRefresh(opts: {
+    onlyIfDue: boolean;
+    foreground: boolean;
+    callerSignal?: AbortSignal;
+  }): Promise<RefreshOutcome> {
+    if (opts.callerSignal?.aborted) {
+      return Promise.reject(makeAbortError());
+    }
+
+    let run = this.refreshInFlight;
+    if (!run) {
+      if (this.canPersist && !this.canPersist()) {
+        return Promise.resolve({ kind: 'skipped' });
+      }
+      const nowMs = this.now();
+      if (!isUsable(this.record, nowMs)) {
+        return Promise.resolve({ kind: 'skipped' });
+      }
+      const expiryMs = parseExpiryMs(this.record.expires_at);
+      if (opts.onlyIfDue && (expiryMs === null || expiryMs - nowMs > REFRESH_WINDOW_MS)) {
+        return Promise.resolve({ kind: 'not_due' });
+      }
+
+      const created = this.performRefreshLocked(opts.onlyIfDue, opts.foreground).finally(() => {
+        if (this.refreshInFlight === created) {
+          this.refreshInFlight = null;
+        }
+      });
+      this.refreshInFlight = created;
+      run = created;
+    }
+
+    return awaitWithSignal(run, opts.callerSignal);
+  }
+
+  private performRefreshLocked(onlyIfDue: boolean, foreground: boolean): Promise<RefreshOutcome> {
+    const opGen = this.generation;
+    return this.withLock(async (): Promise<RefreshOutcome> => {
+      if (opGen !== this.generation) return { kind: 'forgotten' };
+      if (this.canPersist && !this.canPersist()) return { kind: 'skipped' };
+
+      const nowMs = this.now();
+      const snap = this.record;
+      if (!isUsable(snap, nowMs)) return { kind: 'skipped' };
+      const expiryMs = parseExpiryMs(snap.expires_at);
+      if (onlyIfDue && (expiryMs === null || expiryMs - nowMs > REFRESH_WINDOW_MS)) {
+        return { kind: 'not_due' };
+      }
+
+      const text = JSON.stringify({ install_id: snap.install_id });
+      try {
+        await this.throttle.beforeRequest({ foreground });
         const signed = signedHeaders({
-          sessionId: this.record.session_id,
-          sessionSecret: this.record.session_secret,
+          sessionId: snap.session_id,
+          sessionSecret: snap.session_secret,
           appVersion: this.appVersion,
           method: 'POST',
           path: '/v2/session/refresh',
@@ -455,31 +867,77 @@ export class ZarzSession {
           nowMs,
           nonce: this.randomHexImpl(12),
         });
-        const response = await this.send('POST', `${this.baseUrl}/session/refresh`, text, signed, signal);
-        if (opGen !== this.generation || signal?.aborted) return false;
-        if (response.status < 200 || response.status > 299) {
-          return false;
-        }
+        // Detached from caller AbortSignal: only internal callTimeoutMs & forget()/dispose() abort this call.
+        const response = await this.send('POST', `${this.baseUrl}/session/refresh`, text, signed);
+        if (opGen !== this.generation) return { kind: 'forgotten' };
+        if (this.canPersist && !this.canPersist()) return { kind: 'skipped' };
+
         const fields = parseJsonObject(response.text);
-        if (!fields) return false;
-        return this.saveIfCurrent(
-          {
-            ...this.record,
-            session_id: strField(fields, 'session_id').trim() || this.record.session_id,
-            session_secret: strField(fields, 'session_secret').trim() || this.record.session_secret,
-            expires_at: strField(fields, 'expires_at').trim() || this.record.expires_at,
-          },
-          opGen,
-          signal,
-        );
+        if (response.status >= 200 && response.status <= 299) {
+          if (!fields) return { kind: 'transient', error: new ZarzError('Invalid JSON from /session/refresh') };
+          const saved = this.saveIfCurrent(
+            {
+              ...snap,
+              session_id: strField(fields, 'session_id').trim() || snap.session_id,
+              session_secret: strField(fields, 'session_secret').trim() || snap.session_secret,
+              expires_at: strField(fields, 'expires_at').trim() || snap.expires_at,
+            },
+            opGen,
+          );
+          if (!saved) {
+            return opGen !== this.generation ? { kind: 'forgotten' } : { kind: 'skipped' };
+          }
+          return { kind: 'renewed' };
+        }
+
+        if (response.status === 429) {
+          const retryAfterMs = parseRetryAfterMs(response.retryAfterHeader, fields, this.now());
+          const clamped = this.throttle.recordRateLimit(retryAfterMs ?? BROKER_RATE_LIMIT_BASE_MS);
+          const safeCode = sanitizeErrorCode(strField(fields, 'code'));
+          return {
+            kind: 'transient',
+            error: new ZarzError(formatZarzHttpError(429, '/session/refresh', fields), {
+              status: 429,
+              code: safeCode || 'RATE_LIMITED',
+              rateLimited: true,
+              retryAfterSeconds: Math.ceil(clamped / 1_000),
+            }),
+          };
+        }
+        if (response.status >= 500 && response.status <= 599) {
+          const safeCode = sanitizeErrorCode(strField(fields, 'code'));
+          return {
+            kind: 'transient',
+            error: new ZarzError(formatZarzHttpError(response.status, '/session/refresh', fields), {
+              status: response.status,
+              code: safeCode || undefined,
+            }),
+          };
+        }
+
+        const challenge = this.extractChallengeUrl(fields);
+        return challenge ? { kind: 'challenge', url: challenge } : { kind: 'rejected' };
       } catch (error) {
         if (isAbortError(error)) {
-          if (opGen !== this.generation) return false;
-          throw error;
+          if (opGen !== this.generation) return { kind: 'forgotten' };
+          return { kind: 'transient', error: toTransientError(error) };
         }
-        return false;
+        return { kind: 'transient', error: toTransientError(error) };
       }
     });
+  }
+
+  private extractChallengeUrl(body: Record<string, unknown> | null): string {
+    if (!body) return '';
+    const challengeUrl = strField(body, 'challenge_url').trim();
+    if (challengeUrl) return challengeUrl;
+    const authUrl = strField(body, 'auth_url').trim();
+    if (authUrl) return authUrl;
+    const challengeId = strField(body, 'challenge_id').trim();
+    if (challengeId) {
+      return `${this.baseUrl}/challenge?id=${urlEncoded(challengeId)}&cb=${urlEncoded(`${ZARZ_CALLBACK}?cb_version=v2grant`)}`;
+    }
+    return '';
   }
 
   private async send(
@@ -488,7 +946,7 @@ export class ZarzSession {
     body: string | null,
     headers: Record<string, string>,
     externalSignal?: AbortSignal,
-  ): Promise<{ status: number; text: string }> {
+  ): Promise<RawReply> {
     if (externalSignal?.aborted) throw makeAbortError();
     const controller = new AbortController();
     this.activeAborts.add(controller);
@@ -516,7 +974,8 @@ export class ZarzSession {
         signal: controller.signal,
       });
       const text = await res.text();
-      return { status: res.status, text };
+      const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('Retry-After') : null;
+      return { status: res.status, text, retryAfterHeader };
     } catch (error) {
       // GRIFFIN: distinguish internal 30s timeout from external user cancellation so UI shows error + Retry (B9).
       if (timedOut && !externalSignal?.aborted) {

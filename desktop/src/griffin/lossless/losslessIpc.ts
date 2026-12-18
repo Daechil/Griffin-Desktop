@@ -31,6 +31,11 @@ function isAuthMode(value: unknown): value is LosslessAuthMode {
   return value === 'external' || value === 'in-app';
 }
 
+function parseForegroundOption(opts: unknown): boolean {
+  if (!opts || typeof opts !== 'object') return true;
+  return (opts as { foreground?: unknown }).foreground !== false;
+}
+
 /**
  * Extracts a `gr_*` grant strictly from the verified HTTP loopback callback URL bound to this
  * attempt (`http://127.0.0.1:<port>/session-grant/<attemptNonce>?grant=gr_...`) (B4).
@@ -143,25 +148,25 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
   });
 
   const electronFetch = (input: string, init: RequestInit) => net.fetch(input, init);
-  const userAgent = () => sanitizeUserAgent(process.env.GRIFFIN_LOSSLESS_UA) ?? ZARZ_DEFAULT_USER_AGENT;
+  // Catalogue APIs (`tidal.com`, `qobuz.com`) send `Mornye/5.5.1` (or env override);
+  // `ZarzSession` broker calls to `api.zarz.moe` send `Mornye/${appVersion}` by default.
+  const catalogueUserAgent = () => sanitizeUserAgent(process.env.GRIFFIN_LOSSLESS_UA) ?? ZARZ_DEFAULT_USER_AGENT;
 
   const tidalSession = new ZarzSession({
     appVersion: TIDAL_APP_VERSION,
     storage: store,
-    userAgent,
     fetchImpl: electronFetch,
     canPersist: () => store.providerConfig('tidal').enabled,
   });
   const qobuzSession = new ZarzSession({
     appVersion: QOBUZ_APP_VERSION,
     storage: store,
-    userAgent,
     fetchImpl: electronFetch,
     canPersist: () => store.providerConfig('qobuz').enabled,
   });
 
-  const tidal = new TidalProvider({ session: tidalSession, userAgent, fetchImpl: electronFetch });
-  const qobuz = new QobuzProvider({ session: qobuzSession, userAgent, fetchImpl: electronFetch });
+  const tidal = new TidalProvider({ session: tidalSession, userAgent: catalogueUserAgent, fetchImpl: electronFetch });
+  const qobuz = new QobuzProvider({ session: qobuzSession, userAgent: catalogueUserAgent, fetchImpl: electronFetch });
 
   manager = new LosslessManager({
     store,
@@ -256,15 +261,20 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
   ipcMain.handle('griffin-lossless:window-focus', (event) => {
     if (fromPage(event)) manager?.onWindowFocus();
   });
-  ipcMain.handle('griffin-lossless:search', (event, id: unknown, query: unknown, limit: unknown) => {
+  ipcMain.handle('griffin-lossless:search', (event, id: unknown, query: unknown, limit: unknown, opts: unknown) => {
     if (!fromPage(event) || !isProviderId(id) || typeof query !== 'string') return [];
     const safeLimit = typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.min(30, Math.trunc(limit))) : 10;
-    return manager?.search(id, query, safeLimit) ?? [];
+    return manager?.search(id, query, safeLimit, { foreground: parseForegroundOption(opts) }) ?? [];
   });
-  ipcMain.handle('griffin-lossless:stream', (event, id: unknown, trackId: unknown) => {
+  ipcMain.handle('griffin-lossless:stream', (event, id: unknown, trackId: unknown, opts: unknown) => {
     if (!fromPage(event) || !isProviderId(id) || typeof trackId !== 'string') return null;
-    return manager?.stream(id, trackId) ?? null;
+    return manager?.stream(id, trackId, { foreground: parseForegroundOption(opts) }) ?? null;
   });
+}
+
+/** Notifies the lossless manager when the main window gains focus (proactive 1h-throttled `renewEarly()` + auto-verify). */
+export function notifyLosslessWindowFocus(): void {
+  manager?.onWindowFocus();
 }
 
 /** Stops background timers, cancels active verifications, and cleans up resources on `before-quit`. */

@@ -5,7 +5,7 @@ import {
   sha256Hex,
   urlEncoded,
 } from './zarzProtocol';
-import type { ZarzFetch, ZarzSession } from './zarzSession';
+import type { ZarzCallOptions, ZarzFetch, ZarzSession } from './zarzSession';
 import type { LosslessProviderId } from './losslessStore';
 
 export interface LosslessTrack {
@@ -503,16 +503,31 @@ abstract class BaseLosslessProvider {
     this.catalogueTimeoutMs = options.catalogueTimeoutMs ?? CATALOGUE_TIMEOUT_MS;
   }
 
-  abstract search(query: string, limit?: number): Promise<LosslessTrack[]>;
-  abstract stream(trackId: string): Promise<LosslessStream | null>;
+  abstract search(query: string, limit?: number, opts?: ZarzCallOptions): Promise<LosslessTrack[]>;
+  abstract stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null>;
+
+  /** True while the shared `api.zarz.moe` broker rate-limit cooldown is active. */
+  isRateLimited(): boolean {
+    return this.session.isRateLimited();
+  }
+
+  /** Remaining milliseconds of the shared `api.zarz.moe` broker cooldown, or 0 when clear. */
+  rateLimitRemainingMs(): number {
+    return this.session.rateLimitRemainingMs();
+  }
 
   /** One-use download ticket bound to `${provider}:track:${resource.toLowerCase()}`. */
-  protected async ticket(provider: 'tid' | 'qbz', resource: string): Promise<string> {
-    const payload = await this.session.post('/tickets', {
-      capability: 'download_ticket',
-      provider,
-      resource_hash: sha256Hex(`${provider}:track:${resource.toLowerCase()}`),
-    });
+  protected async ticket(provider: 'tid' | 'qbz', resource: string, opts?: ZarzCallOptions): Promise<string> {
+    const payload = await this.session.post(
+      '/tickets',
+      {
+        capability: 'download_ticket',
+        provider,
+        resource_hash: sha256Hex(`${provider}:track:${resource.toLowerCase()}`),
+      },
+      {},
+      opts,
+    );
     const value = str(payload, 'ticket_id').trim() || str(payload, 'ticket').trim();
     if (!value) throw new ZarzError('Ticket response held no ticket');
     return value;
@@ -561,45 +576,45 @@ abstract class BaseLosslessProvider {
 export const TIDAL_APP_VERSION = 'tidal-web@1.2.5';
 export const QOBUZ_APP_VERSION = 'qobuz-web@1.2.21';
 
+export interface TidalTokenEntry {
+  readonly token: string;
+  readonly expiresAtMs: number;
+}
+
 /**
- * Built-in Tidal lossless provider (`tidal-web@1.2.5`).
- * Ported from Griffin-Desktop `LosslessProviders.kt` with inline Base64 DASH URI support for Shaka.
+ * Single-flight cache for Tidal's public client-credentials OAuth bearer token.
+ * `reject(used)` clears the cache ONLY when the current cached token object is strictly
+ * identical (`===`) to `used`, preventing a stale 401 from wiping a concurrently refreshed token.
  */
-export class TidalProvider extends BaseLosslessProvider {
-  readonly id: LosslessProviderId = 'tidal';
-  readonly label = 'Tidal';
-  readonly appVersion = TIDAL_APP_VERSION;
+export class TidalTokenCache {
+  private current: TidalTokenEntry | null = null;
+  private tokenInFlight: Promise<TidalTokenEntry> | null = null;
 
-  private static readonly API = 'https://tidal.com/v1';
-  private static readonly TOKEN_URL = 'https://auth.tidal.com/v1/oauth2/token';
-  private static readonly CLIENT_ID = 'txNoH4kkV41MfH25';
-  private static readonly CLIENT_KEY = 'dQjy0MinCEvxi1O4UmxvxWnDjt4cgHBPw8ll6nYBk98=';
+  constructor(private readonly now: () => number = () => Date.now()) {}
 
-  private token = '';
-  private tokenExpiresMs = 0;
-  private tokenInFlight: Promise<string> | null = null;
+  peek(): TidalTokenEntry | null {
+    return this.current;
+  }
 
-  private async accessToken(): Promise<string> {
-    if (this.token && this.now() < this.tokenExpiresMs) return this.token;
+  async get(fetchToken: () => Promise<{ token: string; lifetimeSec: number }>): Promise<TidalTokenEntry> {
+    const cached = this.current;
+    if (cached && cached.token && this.now() < cached.expiresAtMs) return cached;
     if (this.tokenInFlight) return this.tokenInFlight;
 
     this.tokenInFlight = (async () => {
       try {
-        if (this.token && this.now() < this.tokenExpiresMs) return this.token;
-        const form = `client_id=${TidalProvider.CLIENT_ID}&client_secret=${urlEncoded(TidalProvider.CLIENT_KEY)}&grant_type=client_credentials`;
-        const { status, json } = await this.httpJson(TidalProvider.TOKEN_URL, {
-          method: 'POST',
-          body: form,
-          contentType: 'application/x-www-form-urlencoded',
-        });
-        if (!json) throw new ZarzError(`Tidal token request failed (HTTP ${status})`);
-        const accessToken = str(json, 'access_token').trim();
-        if (!accessToken) throw new ZarzError('Tidal gave no access token');
-        const lifetimeSec = intOrNull(json.expires_in) ?? 3600;
+        const rechecked = this.current;
+        if (rechecked && rechecked.token && this.now() < rechecked.expiresAtMs) return rechecked;
+        const { token, lifetimeSec } = await fetchToken();
+        const trimmed = token.trim();
+        if (!trimmed) throw new ZarzError('Tidal gave no access token');
         const ttlSec = Math.max(60, lifetimeSec - 60);
-        this.token = accessToken;
-        this.tokenExpiresMs = this.now() + ttlSec * 1000;
-        return this.token;
+        const entry: TidalTokenEntry = {
+          token: trimmed,
+          expiresAtMs: this.now() + ttlSec * 1000,
+        };
+        this.current = entry;
+        return entry;
       } finally {
         this.tokenInFlight = null;
       }
@@ -608,20 +623,71 @@ export class TidalProvider extends BaseLosslessProvider {
     return this.tokenInFlight;
   }
 
-  async search(query: string, limit = 10): Promise<LosslessTrack[]> {
-    const token = await this.accessToken();
+  /** Invalidates the cached token only if the currently cached entry is the exact [used] object. */
+  reject(used: TidalTokenEntry): void {
+    if (this.current === used) {
+      this.current = null;
+    }
+  }
+
+  clear(): void {
+    this.current = null;
+  }
+}
+
+export interface TidalProviderOptions extends LosslessProviderOptions {
+  tokenCache?: TidalTokenCache;
+}
+
+/**
+ * Built-in Tidal lossless provider (`tidal-web@1.2.5`).
+ * Ported from Griffin-Desktop `LosslessProviders.kt` with inline Base64 DASH URI support for Shaka.
+ */
+export class TidalProvider extends BaseLosslessProvider {
+  readonly id: LosslessProviderId = 'tidal';
+  readonly label = 'Tidal';
+  readonly appVersion = TIDAL_APP_VERSION;
+  readonly tokenCache: TidalTokenCache;
+
+  private static readonly API = 'https://tidal.com/v1';
+  private static readonly TOKEN_URL = 'https://auth.tidal.com/v1/oauth2/token';
+  private static readonly CLIENT_ID = 'txNoH4kkV41MfH25';
+  private static readonly CLIENT_KEY = 'dQjy0MinCEvxi1O4UmxvxWnDjt4cgHBPw8ll6nYBk98=';
+
+  constructor(options: TidalProviderOptions) {
+    super(options);
+    this.tokenCache = options.tokenCache ?? new TidalTokenCache(this.now);
+  }
+
+  private async accessToken(): Promise<TidalTokenEntry> {
+    return this.tokenCache.get(async () => {
+      const form = `client_id=${TidalProvider.CLIENT_ID}&client_secret=${urlEncoded(TidalProvider.CLIENT_KEY)}&grant_type=client_credentials`;
+      const { status, json } = await this.httpJson(TidalProvider.TOKEN_URL, {
+        method: 'POST',
+        body: form,
+        contentType: 'application/x-www-form-urlencoded',
+      });
+      if (!json) throw new ZarzError(`Tidal token request failed (HTTP ${status})`, { status });
+      const accessToken = str(json, 'access_token').trim();
+      if (!accessToken) throw new ZarzError('Tidal gave no access token');
+      const lifetimeSec = intOrNull(json.expires_in) ?? 3600;
+      return { token: accessToken, lifetimeSec };
+    });
+  }
+
+  async search(query: string, limit = 10, _opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
+    const used = await this.accessToken();
     const url =
       `${TidalProvider.API}/search/tracks?query=${urlEncoded(query)}&limit=${limit}&offset=0` +
       '&countryCode=US&locale=en_US&deviceType=BROWSER';
     const { status, json } = await this.httpJson(url, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${used.token}` },
     });
     if (status === 401) {
-      this.token = '';
-      this.tokenExpiresMs = 0;
+      this.tokenCache.reject(used);
     }
     const items = json && Array.isArray(json.items) ? json.items : null;
-    if (!items) throw new ZarzError(`Tidal search failed (HTTP ${status})`);
+    if (!items) throw new ZarzError(`Tidal search failed (HTTP ${status})`, { status });
 
     const tracks: LosslessTrack[] = [];
     for (const element of items) {
@@ -659,12 +725,13 @@ export class TidalProvider extends BaseLosslessProvider {
     return tracks;
   }
 
-  async stream(trackId: string): Promise<LosslessStream | null> {
-    const ticket = await this.ticket('tid', trackId);
+  async stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
+    const ticket = await this.ticket('tid', trackId, opts);
     const payload = await this.session.post(
       '/dl/tid',
       { id: trackId, quality: 'LOSSLESS' },
       { 'X-Zarz-Ticket': ticket },
+      opts,
     );
     const data = asObj(payload.data);
     if (!data) return null;
@@ -732,19 +799,30 @@ export class QobuzProvider extends BaseLosslessProvider {
   private static readonly WIDGET_APP_ID = '735532640';
   private static readonly APP_ID = '798273057';
 
-  async search(query: string, limit = 10): Promise<LosslessTrack[]> {
+  async search(query: string, limit = 10, opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
     const params = `query=${urlEncoded(query)}&limit=${limit}&offset=0`;
     let body: JsonObj | null = null;
 
     try {
-      body = await this.session.get(`/qbz/track/search?${params}&app_id=${QobuzProvider.APP_ID}`);
+      body = await this.session.get(`/qbz/track/search?${params}&app_id=${QobuzProvider.APP_ID}`, opts);
     } catch (error) {
       // Never swallow VerificationRequiredError — propagate so session expiry is surfaced.
       if (error instanceof VerificationRequiredError) throw error;
+      // Skip Qobuz public API fallback during an active broker rate-limit cooldown.
+      if ((error instanceof ZarzError && error.rateLimited) || this.isRateLimited()) throw error;
       body = null;
     }
 
     if (!body) {
+      if (this.isRateLimited()) {
+        const secs = Math.ceil(this.rateLimitRemainingMs() / 1_000);
+        throw new ZarzError(`Broker rate-limited (retry after ${secs}s)`, {
+          status: 429,
+          code: 'RATE_LIMITED',
+          rateLimited: true,
+          retryAfterSeconds: secs > 0 ? secs : undefined,
+        });
+      }
       const fallback = await this.httpJson(`https://www.qobuz.com/api.json/0.2/track/search?${params}`, {
         headers: { 'X-App-Id': QobuzProvider.WIDGET_APP_ID },
       });
@@ -787,10 +865,10 @@ export class QobuzProvider extends BaseLosslessProvider {
     return tracks;
   }
 
-  async stream(trackId: string): Promise<LosslessStream | null> {
+  async stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
     const trackUrl = `https://open.qobuz.com/track/${trackId}`;
     // Qobuz tickets hash the full open.qobuz.com track URL, not the bare numeric id.
-    const ticket = await this.ticket('qbz', trackUrl);
+    const ticket = await this.ticket('qbz', trackUrl, opts);
     const payload = await this.session.post(
       '/dl/qbz',
       {
@@ -801,6 +879,7 @@ export class QobuzProvider extends BaseLosslessProvider {
         url: trackUrl,
       },
       { 'X-Zarz-Ticket': ticket },
+      opts,
     );
 
     const nested = asObj(payload.data);

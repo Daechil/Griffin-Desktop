@@ -1,9 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
-import { QobuzProvider, TidalProvider, isValidUnencryptedDashXml } from './losslessProviders';
-import { VerificationRequiredError, sha256Hex } from './zarzProtocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QobuzProvider, TidalProvider, TidalTokenCache, isValidUnencryptedDashXml } from './losslessProviders';
+import { BrokerThrottle, VerificationRequiredError, ZarzError, sha256Hex, sharedBrokerThrottle } from './zarzProtocol';
 import { ZarzSession, type ZarzFetch, type ZarzSessionStorage } from './zarzSession';
 
-function verifiedSession(appVersion: string, fetchImpl: ZarzFetch, now = () => Date.parse('2026-12-17T10:00:00.000Z')) {
+function verifiedSession(
+  appVersion: string,
+  fetchImpl: ZarzFetch,
+  now = () => Date.parse('2026-12-17T10:00:00.000Z'),
+  throttle?: BrokerThrottle,
+) {
   const storage: ZarzSessionStorage = {
     read: () =>
       JSON.stringify({
@@ -14,13 +19,13 @@ function verifiedSession(appVersion: string, fetchImpl: ZarzFetch, now = () => D
       }),
     write: () => {},
   };
-  return new ZarzSession({ appVersion, storage, fetchImpl, now, sleep: async () => {} });
+  return new ZarzSession({ appVersion, storage, fetchImpl, now, sleep: async () => {}, throttle });
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
   });
 }
 
@@ -353,9 +358,11 @@ describe('QobuzProvider', () => {
     expect(fallbackRows[0]?.explicit).toBeNull();
 
     signedMode = 'expired';
+    const beforeExpired = seenUrls.length;
     await expect(qobuz.search('Should Propagate', 5)).rejects.toBeInstanceOf(VerificationRequiredError);
     // Must NOT fall back to widget API when VerificationRequiredError is thrown
-    expect(seenUrls[seenUrls.length - 1]).toContain('/v2/qbz/track/search');
+    expect(seenUrls.slice(beforeExpired).some((u) => u.includes('www.qobuz.com'))).toBe(false);
+    expect(seenUrls.slice(beforeExpired)[0]).toContain('/v2/qbz/track/search');
   });
 
   it('hashes full open.qobuz.com track URL for ticket and normalizes kHz sample rates to Hz', async () => {
@@ -440,5 +447,128 @@ describe('QobuzProvider', () => {
       { id: '2', explicit: false },
       { id: '3', explicit: null },
     ]);
+  });
+
+  afterEach(() => {
+    sharedBrokerThrottle.reset(true);
+  });
+
+  it('sends Mornye/$appVersion to api.zarz.moe broker and Mornye/5.5.1 to Tidal/Qobuz catalogue APIs', async () => {
+    const observed: Array<{ url: string; ua: string }> = [];
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      observed.push({ url, ua: (init.headers as Record<string, string>)['User-Agent'] ?? '' });
+      if (url === 'https://auth.tidal.com/v1/oauth2/token') {
+        return jsonResponse({ access_token: 'tok_ua', expires_in: 3600 });
+      }
+      if (url.startsWith('https://tidal.com/v1/search/tracks')) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.endsWith('/tickets')) {
+        return jsonResponse({ ticket_id: 'tk_ua' });
+      }
+      if (url.endsWith('/dl/tid')) {
+        return jsonResponse({
+          data: {
+            assetPresentation: 'FULL',
+            manifest: Buffer.from(JSON.stringify({ urls: ['https://cdn.tidal/a.flac'] })).toString('base64'),
+          },
+        });
+      }
+      if (url.includes('/v2/qbz/track/search')) {
+        return jsonResponse({ error: 'force fallback' }, 500);
+      }
+      if (url.startsWith('https://www.qobuz.com/api.json/0.2/track/search')) {
+        return jsonResponse({ tracks: { items: [] } });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const now = () => Date.parse('2026-12-18T10:00:00.000Z');
+    const throttle = new BrokerThrottle({ nowMs: now });
+    const tidal = new TidalProvider({ session: verifiedSession('tidal-web@1.2.5', fetchMock, now, throttle), fetchImpl: fetchMock, now });
+    const qobuz = new QobuzProvider({ session: verifiedSession('qobuz-web@1.2.21', fetchMock, now, throttle), fetchImpl: fetchMock, now });
+
+    await tidal.search('test', 5);
+    await tidal.stream('123');
+    await qobuz.search('test', 5);
+
+    const byHost = (substr: string) => observed.filter((o) => o.url.includes(substr)).map((o) => o.ua);
+    expect(byHost('auth.tidal.com')).toEqual(['Mornye/5.5.1']);
+    expect(byHost('tidal.com/v1/search')).toEqual(['Mornye/5.5.1']);
+    expect(byHost('www.qobuz.com')).toEqual(['Mornye/5.5.1']);
+    expect(byHost('/v2/tickets')).toEqual(['Mornye/tidal-web@1.2.5']);
+    expect(byHost('/v2/dl/tid')).toEqual(['Mornye/tidal-web@1.2.5']);
+    expect(byHost('/v2/qbz/track/search')).toEqual(['Mornye/qobuz-web@1.2.21']);
+  });
+
+  it('exposes isRateLimited()/rateLimitRemainingMs() and skips Qobuz public API fallback during broker 429 cooldown', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const throttle = new BrokerThrottle({ nowMs: () => nowMs });
+    const publicFallbackCalled = vi.fn();
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+      if (url.startsWith('https://www.qobuz.com/')) {
+        publicFallbackCalled();
+        return jsonResponse({ tracks: { items: [] } });
+      }
+      if (url.includes('/v2/qbz/track/search')) {
+        return jsonResponse({ code: 'RATE_LIMITED' }, 429, { 'Retry-After': '60' });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('qobuz-web@1.2.21', fetchMock, () => nowMs, throttle);
+    const qobuz = new QobuzProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+    expect(qobuz.isRateLimited()).toBe(false);
+    expect(qobuz.rateLimitRemainingMs()).toBe(0);
+
+    await expect(qobuz.search('rate limited', 5)).rejects.toMatchObject({
+      name: 'ZarzError',
+      status: 429,
+      rateLimited: true,
+    });
+    expect(publicFallbackCalled).not.toHaveBeenCalled();
+    expect(qobuz.isRateLimited()).toBe(true);
+    expect(qobuz.rateLimitRemainingMs()).toBe(60_000);
+  });
+
+  it('TidalTokenCache.reject(used) only invalidates exact matching token object and preserves single-flight', async () => {
+    let nowMs = 1_000_000;
+    const cache = new TidalTokenCache(() => nowMs);
+
+    // Single-flight deduplicates concurrent fetches
+    let fetchCount = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const fetchToken = async () => {
+      fetchCount++;
+      const n = fetchCount;
+      if (n === 1) await firstGate;
+      return { token: `tok_${n}`, lifetimeSec: 3600 };
+    };
+
+    const p1 = cache.get(fetchToken);
+    const p2 = cache.get(fetchToken);
+    releaseFirst();
+    const [entry1, entry2] = await Promise.all([p1, p2]);
+    expect(fetchCount).toBe(1);
+    expect(entry1).toBe(entry2);
+
+    // Simulate token expiry and refresh to a newer token entry
+    nowMs += 4_000_000;
+    const newer = await cache.get(fetchToken);
+    expect(fetchCount).toBe(2);
+    expect(newer).not.toBe(entry1);
+
+    // Late 401 from entry1 MUST NOT wipe newer cached token object!
+    cache.reject(entry1);
+    expect(cache.peek()).toBe(newer);
+
+    // Rejecting the exact current token object clears cache
+    cache.reject(newer);
+    expect(cache.peek()).toBeNull();
   });
 });

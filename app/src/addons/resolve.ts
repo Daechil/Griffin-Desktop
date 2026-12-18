@@ -19,7 +19,7 @@ import {
   clearLosslessLookups,
   isLosslessKey,
   losslessConfigId,
-  matchAndStreamLossless,
+  resolveBuiltInLosslessSequential,
   searchBuiltInLossless,
   streamLosslessForKey,
   warmLosslessSearch,
@@ -357,24 +357,16 @@ export async function addonStreamFor(
     const allowed = await Promise.all(sources.map((source) => downloadPermitted(source)));
     sources = sources.filter((_, i) => allowed[i]);
   }
-  // GRIFFIN: include verified built-in Tidal & Qobuz providers with same-recording Hi-Res peer selection
+  // GRIFFIN: query verified built-in Tidal & Qobuz providers sequentially in priority order (never Promise.all against api.zarz.moe)
   const builtIn = activeLosslessProviders().filter((provider) => losslessConfigId(provider.id) !== exclude);
   if (!sources.length && !builtIn.length) return null;
   const builtInRun: Promise<ResolvedAddonStream | null> | null = builtIn.length
-    ? Promise.all(
-        builtIn.map((provider) =>
-          matchAndStreamLossless(provider.id, target, signal, { forDownload, requireLossless }).catch(() => null),
-        ),
-      ).then((results) => {
-        const valid = results.filter((r): r is ResolvedAddonStream => r !== null);
-        if (!valid.length) return null;
-        const scored = valid.flatMap((stream) => (stream.match ? [{ match: stream.match, stream }] : []));
-        if (scored.length) {
-          const picked = selectBestAvailable(scored);
-          if (picked) return picked.stream;
-        }
-        return valid.reduce((best, next) => (isBetter(next.format, best.format) ? next : best));
-      })
+    ? resolveBuiltInLosslessSequential(
+        builtIn.map((provider) => provider.id),
+        target,
+        signal,
+        { forDownload, requireLossless },
+      )
     : null;
   const customRuns = sources.map((source) => matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null));
   const runs = builtInRun ? [builtInRun, ...customRuns] : customRuns;

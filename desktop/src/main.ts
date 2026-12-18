@@ -37,7 +37,7 @@ import {
 import { serveConnect } from './connect/ipc';
 import { serveUpdates } from './updates';
 // GRIFFIN: built-in Tidal & Qobuz lossless engine IPC and cleanup
-import { disposeLossless, serveLossless } from './griffin/lossless/losslessIpc';
+import { disposeLossless, notifyLosslessWindowFocus, serveLossless } from './griffin/lossless/losslessIpc';
 // GRIFFIN: Main-process Claude AI lyrics security proxy IPC and cleanup
 import { disposeClaude, serveClaude } from './griffin/claude/claudeIpc';
 // GRIFFIN: dev-mode packaged guard and main-frame IPC verification helpers (P2-1)
@@ -367,6 +367,8 @@ function createMainWindow(): void {
   mainWindow.on('leave-full-screen', broadcastWindowState);
   mainWindow.on('maximize', broadcastWindowState);
   mainWindow.on('unmaximize', broadcastWindowState);
+  // GRIFFIN: proactively renew verified lossless sessions (1h per-provider throttle) and check auto-verify on focus.
+  mainWindow.on('focus', () => notifyLosslessWindowFocus());
 
   // Sign-ins open in the app's own browser; every other link in the system's.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

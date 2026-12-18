@@ -178,8 +178,10 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     copyRelayUrl: () => ipcRenderer.invoke('griffin-lossless:copy-relay-url'),
     renewNow: (id: string) => ipcRenderer.invoke('griffin-lossless:renew-now', id),
     notifyWindowFocus: () => ipcRenderer.invoke('griffin-lossless:window-focus'),
-    search: (id: string, query: string, limit?: number) => ipcRenderer.invoke('griffin-lossless:search', id, query, limit),
-    stream: (id: string, trackId: string) => ipcRenderer.invoke('griffin-lossless:stream', id, trackId),
+    search: (id: string, query: string, limit?: number, opts?: { foreground?: boolean }) =>
+      ipcRenderer.invoke('griffin-lossless:search', id, query, limit, opts),
+    stream: (id: string, trackId: string, opts?: { foreground?: boolean }) =>
+      ipcRenderer.invoke('griffin-lossless:stream', id, trackId, opts),
     onChange: (callback: (snapshot: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('griffin-lossless:change', handler);

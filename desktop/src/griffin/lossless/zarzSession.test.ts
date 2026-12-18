@@ -1,12 +1,24 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LosslessManager } from './losslessManager';
 import { QobuzProvider, TidalProvider } from './losslessProviders';
 import { LosslessConfigStore, type SafeStorageLike } from './losslessStore';
-import { VerificationRequiredError, ZarzError, ZarzTimeoutError } from './zarzProtocol';
-import { ZarzSession, type ZarzFetch, type ZarzSessionStorage } from './zarzSession';
+import {
+  BrokerThrottle,
+  VerificationRequiredError,
+  ZarzError,
+  ZarzTimeoutError,
+  sharedBrokerThrottle,
+} from './zarzProtocol';
+import {
+  BOOTSTRAP_COOLDOWN_MS,
+  EARLY_RENEW_INTERVAL_MS,
+  ZarzSession,
+  type ZarzFetch,
+  type ZarzSessionStorage,
+} from './zarzSession';
 
 function memoryStorage(initial: Record<string, string> = {}): ZarzSessionStorage & { data: Record<string, string | null> } {
   const data: Record<string, string | null> = { ...initial };
@@ -19,10 +31,10 @@ function memoryStorage(initial: Record<string, string> = {}): ZarzSessionStorage
   };
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
   });
 }
 
@@ -35,6 +47,9 @@ const makeRecord = (expiresAt: string, installId = 'inst_keep_123') =>
   });
 
 describe('ZarzSession', () => {
+  afterEach(() => {
+    sharedBrokerThrottle.reset(true);
+  });
   it('skips refresh when >1h remains and auto-refreshes within 1h of expiry', async () => {
     let nowMs = Date.parse('2026-12-17T10:00:00.000Z');
     const storage = memoryStorage({
@@ -442,6 +457,538 @@ describe('ZarzSession', () => {
       expect(failedSnap.pending).not.toBeNull();
       expect(failedSnap.pending?.error).toBeTruthy();
       expect(failedSnap.pending?.hasRelayUrl).toBe(false);
+      mgr.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sends Mornye/$appVersion as the default broker User-Agent', async () => {
+    const seenUa: string[] = [];
+    const fetchMock = vi.fn<ZarzFetch>(async (_url, init) => {
+      seenUa.push((init.headers as Record<string, string>)['User-Agent'] ?? '');
+      return jsonResponse({ ok: true });
+    });
+    const tidal = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage: memoryStorage({ 'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+      fetchImpl: fetchMock,
+      now: () => Date.parse('2026-12-18T10:00:00.000Z'),
+    });
+    const qobuz = new ZarzSession({
+      appVersion: 'qobuz-web@1.2.21',
+      storage: memoryStorage({ 'zarz_session_qobuz-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+      fetchImpl: fetchMock,
+      now: () => Date.parse('2026-12-18T10:00:00.000Z'),
+    });
+
+    await tidal.post('/tickets', { capability: 'download_ticket' });
+    await qobuz.get('/qbz/track/search?query=test');
+    expect(seenUa).toEqual(['Mornye/tidal-web@1.2.5', 'Mornye/qobuz-web@1.2.21']);
+  });
+
+  it('retries short <=10s 429s up to 2 times and Fails-Fast >10s 429s across shared Tidal+Qobuz throttle', async () => {
+    let nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const sleeps: number[] = [];
+    const throttle = new BrokerThrottle({
+      nowMs: () => nowMs,
+      sleepMs: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+    });
+
+    // 1) Short 429 (<=10s) retries twice and succeeds on 3rd attempt
+    let shortCalls = 0;
+    const shortFetch = vi.fn<ZarzFetch>(async () => {
+      shortCalls++;
+      if (shortCalls <= 2) {
+        return jsonResponse({ code: 'RATE_LIMITED', retry_after_seconds: 2 }, 429);
+      }
+      return jsonResponse({ ticket_id: 'tk_after_retry' });
+    });
+    const tidal = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage: memoryStorage({ 'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+      fetchImpl: shortFetch,
+      now: () => nowMs,
+      throttle,
+    });
+    const ok = await tidal.post('/tickets', { capability: 'download_ticket' });
+    expect(ok.ticket_id).toBe('tk_after_retry');
+    expect(shortCalls).toBe(3);
+    expect(sleeps).toEqual([2_000, 2_000]);
+
+    // 2) Long 429 (>10s) Fails-Fast on Tidal AND immediately blocks Qobuz via shared throttle
+    sleeps.length = 0;
+    const longTidalFetch = vi.fn<ZarzFetch>(async () =>
+      jsonResponse({ code: 'TOO_MANY_REQUESTS' }, 429, { 'Retry-After': '45' }),
+    );
+    const qobuzFetch = vi.fn<ZarzFetch>(async () => jsonResponse({ tracks: { items: [] } }));
+    const tidal2 = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage: memoryStorage({ 'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+      fetchImpl: longTidalFetch,
+      now: () => nowMs,
+      throttle,
+    });
+    const qobuz = new ZarzSession({
+      appVersion: 'qobuz-web@1.2.21',
+      storage: memoryStorage({ 'zarz_session_qobuz-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+      fetchImpl: qobuzFetch,
+      now: () => nowMs,
+      throttle,
+    });
+
+    await expect(tidal2.post('/dl/tid', { id: '1' })).rejects.toMatchObject({
+      name: 'ZarzError',
+      status: 429,
+      rateLimited: true,
+      retryAfterSeconds: 45,
+    });
+    expect(sleeps).toEqual([]);
+
+    // Qobuz shares the exact same throttle -> Fails-Fast without touching network
+    await expect(qobuz.get('/qbz/track/search?query=a')).rejects.toMatchObject({
+      name: 'ZarzError',
+      status: 429,
+      rateLimited: true,
+    });
+    expect(qobuzFetch).not.toHaveBeenCalled();
+
+    // Advance into the final 4s tail: background (foreground: false) skips immediately, foreground waits
+    nowMs += 41_000;
+    await expect(qobuz.get('/qbz/track/search?query=bg', { foreground: false })).rejects.toMatchObject({
+      status: 429,
+      rateLimited: true,
+    });
+    expect(qobuzFetch).not.toHaveBeenCalled();
+
+    const fgRes = await qobuz.get('/qbz/track/search?query=fg', { foreground: true });
+    expect(fgRes).toEqual({ tracks: { items: [] } });
+    expect(sleeps).toEqual([4_000]);
+    expect(qobuzFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces origin filter (provider does not drop session) and drops immediately when challengeUrl is present', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z'),
+    });
+    let mode: 'provider401' | 'gatewayChallenge' = 'provider401';
+    const fetchMock = vi.fn<ZarzFetch>(async () => {
+      if (mode === 'provider401') {
+        return jsonResponse({ origin: 'provider', code: 'SESSION_INVALID' }, 401);
+      }
+      return jsonResponse(
+        {
+          origin: 'gateway',
+          code: 'VERIFY_REQUIRED',
+          challenge_url: 'https://api.zarz.moe/v2/challenge?id=ch_now',
+        },
+        428,
+      );
+    });
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+    const lostSpy = vi.fn();
+    session.onLost(lostSpy);
+
+    // origin=provider must throw ZarzError and NOT drop session
+    await expect(session.post('/dl/tid', { id: '1' })).rejects.toBeInstanceOf(ZarzError);
+    expect(session.verified).toBe(true);
+    expect(lostSpy).not.toHaveBeenCalled();
+
+    // gateway rejection with challenge_url drops session immediately without attempting refresh/bootstrap
+    mode = 'gatewayChallenge';
+    const callsBefore = fetchMock.mock.calls.length;
+    await expect(session.post('/dl/tid', { id: '1' })).rejects.toMatchObject({
+      name: 'VerificationRequiredError',
+      url: 'https://api.zarz.moe/v2/challenge?id=ch_now',
+    });
+    expect(fetchMock.mock.calls.length - callsBefore).toBe(1);
+    expect(session.verified).toBe(false);
+    expect(lostSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers 1st rejection (403 REQUEST_AUTH_INVALID) via forced refresh and drops on confirmed 2nd rejection', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z'),
+    });
+    let callCount = 0;
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      const sessHeader = (init.headers as Record<string, string>)['X-Zarz-Session'];
+      if (url.endsWith('/session/refresh')) {
+        return jsonResponse({
+          session_id: 'sess_rotated',
+          session_secret: 'sec_rotated',
+          expires_at: '2099-06-01T00:00:00.000Z',
+        });
+      }
+      callCount++;
+      if (sessHeader === 'sess_1') {
+        return jsonResponse({ origin: 'gateway', code: 'REQUEST_AUTH_INVALID' }, 403);
+      }
+      return jsonResponse({ data: { recovered: true } });
+    });
+
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+    const lostSpy = vi.fn();
+    session.onLost(lostSpy);
+
+    const res = await session.post('/dl/tid', { id: '55' });
+    expect(res).toEqual({ data: { recovered: true } });
+    expect(callCount).toBe(2);
+    expect(session.verified).toBe(true);
+    expect(lostSpy).not.toHaveBeenCalled();
+
+    // Confirmed 2nd rejection even after refresh rotates -> drops session
+    const alwaysRejectFetch = vi.fn<ZarzFetch>(async (url) => {
+      if (url.endsWith('/session/refresh')) {
+        return jsonResponse({
+          session_id: 'sess_rot2',
+          session_secret: 'sec_rot2',
+          expires_at: '2099-06-01T00:00:00.000Z',
+        });
+      }
+      return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+    });
+    const session2 = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage: memoryStorage({ 'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+      fetchImpl: alwaysRejectFetch,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+    const lostSpy2 = vi.fn();
+    session2.onLost(lostSpy2);
+
+    await expect(session2.post('/dl/tid', { id: '55' })).rejects.toBeInstanceOf(VerificationRequiredError);
+    expect(lostSpy2).toHaveBeenCalledTimes(1);
+    expect(session2.verified).toBe(false);
+  });
+
+  it('uses concurrent credential rotation fast-path without triggering extra refresh/bootstrap', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z'),
+    });
+    let refreshCalls = 0;
+    let releaseCallA!: () => void;
+    const callAGate = new Promise<void>((r) => {
+      releaseCallA = r;
+    });
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      const sessHeader = (init.headers as Record<string, string>)['X-Zarz-Session'];
+      if (url.endsWith('/session/refresh')) {
+        refreshCalls++;
+        return jsonResponse({
+          session_id: 'sess_concurrent_new',
+          session_secret: 'sec_concurrent_new',
+          expires_at: '2099-06-01T00:00:00.000Z',
+        });
+      }
+      if (sessHeader === 'sess_1') {
+        await callAGate;
+        return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+      }
+      return jsonResponse({ ok: true, used: sessHeader });
+    });
+
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+
+    // Start call with old credentials, then concurrently rotate credentials via renewNow()
+    const inFlightCall = session.post('/dl/tid', { id: '77' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await session.renewNow()).toBe(Date.parse('2099-06-01T00:00:00.000Z'));
+    expect(refreshCalls).toBe(1);
+
+    // Release old call's 401 -> must see credentials already rotated and retry directly without another refresh
+    releaseCallA();
+    const res = await inFlightCall;
+    expect(res).toEqual({ ok: true, used: 'sess_concurrent_new' });
+    expect(refreshCalls).toBe(1);
+  });
+
+  it('falls back to silent /v2/bootstrap on rejected refresh, preserves session on transient error, and enforces 2s bootstrap cooldown', async () => {
+    let nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_qobuz-web': makeRecord('2099-01-01T00:00:00.000Z'),
+    });
+    let bootstrapMode: 'transient500' | 'recover' = 'transient500';
+    let bootstrapCalls = 0;
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      const sessHeader = (init.headers as Record<string, string>)['X-Zarz-Session'];
+      if (url.endsWith('/session/refresh')) {
+        return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+      }
+      if (url.includes('/bootstrap?')) {
+        bootstrapCalls++;
+        if (bootstrapMode === 'transient500') {
+          return jsonResponse({ code: 'INTERNAL_ERROR' }, 500);
+        }
+        return jsonResponse({
+          session_id: 'sess_bootstrapped',
+          session_secret: 'sec_bootstrapped',
+          expires_at: '2099-09-01T00:00:00.000Z',
+        });
+      }
+      if (sessHeader === 'sess_bootstrapped') {
+        return jsonResponse({ tracks: { items: [{ id: '1' }] } });
+      }
+      return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+    });
+
+    const session = new ZarzSession({
+      appVersion: 'qobuz-web@1.2.21',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+    const lostSpy = vi.fn();
+    session.onLost(lostSpy);
+
+    // 1) Transient 500 on silent /bootstrap -> preserves stored session (does NOT call lose())
+    await expect(session.get('/qbz/track/search?query=a')).rejects.toBeInstanceOf(ZarzError);
+    expect(bootstrapCalls).toBe(1);
+    expect(session.verified).toBe(true);
+    expect(lostSpy).not.toHaveBeenCalled();
+
+    // 2) Within 2s cooldown -> blocks repeated /bootstrap call and still preserves session
+    nowMs += BOOTSTRAP_COOLDOWN_MS - 500;
+    await expect(session.get('/qbz/track/search?query=b')).rejects.toBeInstanceOf(ZarzError);
+    expect(bootstrapCalls).toBe(1);
+    expect(session.verified).toBe(true);
+
+    // 3) After 2s cooldown expires -> silent /bootstrap runs and recovers cleanly
+    nowMs += 600;
+    bootstrapMode = 'recover';
+    const recovered = await session.get('/qbz/track/search?query=c');
+    expect(bootstrapCalls).toBe(2);
+    expect(recovered).toEqual({ tracks: { items: [{ id: '1' }] } });
+    expect(session.verified).toBe(true);
+    expect(lostSpy).not.toHaveBeenCalled();
+  });
+
+  it('never resurrects a session if forget() runs during in-flight silent bootstrap recovery', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z'),
+    });
+    let releaseBootstrap!: () => void;
+    const bootstrapGate = new Promise<void>((r) => {
+      releaseBootstrap = r;
+    });
+    const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+      if (url.endsWith('/session/refresh')) {
+        return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+      }
+      if (url.includes('/bootstrap?')) {
+        await bootstrapGate;
+        return jsonResponse({
+          session_id: 'sess_zombie',
+          session_secret: 'sec_zombie',
+          expires_at: '2099-01-01T00:00:00.000Z',
+        });
+      }
+      return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+    });
+
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+
+    const pendingCall = session.post('/dl/tid', { id: '1' });
+    await new Promise((r) => setTimeout(r, 15));
+
+    session.forget();
+    releaseBootstrap();
+    await expect(pendingCall).rejects.toBeInstanceOf(VerificationRequiredError);
+    expect(session.verified).toBe(false);
+    const persisted = JSON.parse(storage.data['zarz_session_tidal-web']!) as Record<string, string>;
+    expect(persisted.session_id).toBe('');
+  });
+
+  it('Fails-Fast immediately on 503 PROVIDER_UNAVAILABLE with Retry-After > 3s, retryable=false, or non-same_operation retry_mode', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const cases: Array<{ body: Record<string, unknown>; headers?: Record<string, string> }> = [
+      { body: { origin: 'provider', code: 'PROVIDER_UNAVAILABLE' }, headers: { 'Retry-After': '4' } },
+      { body: { origin: 'provider', code: 'PROVIDER_UNAVAILABLE', retryable: false } },
+      { body: { origin: 'provider', code: 'PROVIDER_UNAVAILABLE', retry_mode: 'rebootstrap' } },
+    ];
+    for (const c of cases) {
+      const sleepSpy = vi.fn(async () => {});
+      const fetchMock = vi.fn<ZarzFetch>(async () => jsonResponse(c.body, 503, c.headers ?? {}));
+      const session = new ZarzSession({
+        appVersion: 'tidal-web@1.2.5',
+        storage: memoryStorage({ 'zarz_session_tidal-web': makeRecord('2099-01-01T00:00:00.000Z') }),
+        fetchImpl: fetchMock,
+        now: () => nowMs,
+        sleep: sleepSpy,
+        throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+      });
+      await expect(session.post('/dl/tid', { id: '1' })).rejects.toBeInstanceOf(ZarzError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(sleepSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('detaches single-flight refresh() from caller AbortSignal so token rotation persists, while forget() still aborts it', async () => {
+    const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_tidal-web': makeRecord('2026-12-18T10:30:00.000Z'),
+    });
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((r) => {
+      releaseRefresh = r;
+    });
+    let refreshSignal: AbortSignal | undefined;
+    let refreshCalls = 0;
+
+    const fetchMock = vi.fn<ZarzFetch>(async (_url, init) => {
+      refreshCalls++;
+      refreshSignal = init.signal as AbortSignal | undefined;
+      await refreshGate;
+      return jsonResponse({
+        session_id: 'sess_detached_ok',
+        session_secret: 'sec_detached_ok',
+        expires_at: '2026-12-18T18:00:00.000Z',
+      });
+    });
+
+    const session = new ZarzSession({
+      appVersion: 'tidal-web@1.2.5',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      throttle: new BrokerThrottle({ nowMs: () => nowMs }),
+    });
+
+    const callerAbort = new AbortController();
+    const p1 = session.renewNow(callerAbort.signal);
+    const p2 = session.renewNow(); // joins single-flight refreshInFlight
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Caller cancels -> p1 rejects with AbortError, but fetch's internal signal is NOT aborted!
+    callerAbort.abort();
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+    expect(refreshSignal?.aborted).toBe(false);
+    expect(refreshCalls).toBe(1);
+
+    // Release fetch -> detached rotation completes and persists to storage!
+    releaseRefresh();
+    expect(await p2).toBe(Date.parse('2026-12-18T18:00:00.000Z'));
+    expect(session.expiresAtMs).toBe(Date.parse('2026-12-18T18:00:00.000Z'));
+    const persisted = JSON.parse(storage.data['zarz_session_tidal-web']!) as Record<string, string>;
+    expect(persisted.session_id).toBe('sess_detached_ok');
+  });
+
+  it('enforces 1-hour per-provider throttle on renewEarly(), swallows transient errors, and wires LosslessManager startup/focus hooks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-renew-early-'));
+    try {
+      let nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+      const throttle = new BrokerThrottle({ nowMs: () => nowMs });
+      const store = new LosslessConfigStore({
+        filePath: join(dir, 'lossless.json'),
+        crypto: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s) => Buffer.from(s, 'utf8'),
+          decryptString: (b) => b.toString('utf8'),
+        },
+      });
+      store.setProviderEnabled('tidal', true);
+      store.setProviderEnabled('qobuz', true);
+      store.write('zarz_session_tidal-web', makeRecord('2026-12-18T20:00:00.000Z'));
+      store.write('zarz_session_qobuz-web', makeRecord('2026-12-18T20:00:00.000Z'));
+
+      let tidalRefreshes = 0;
+      let qobuzRefreshes = 0;
+      const tidalSession = new ZarzSession({
+        appVersion: 'tidal-web@1.2.5',
+        storage: store,
+        now: () => nowMs,
+        throttle,
+        canPersist: () => store.providerConfig('tidal').enabled,
+        fetchImpl: async () => {
+          tidalRefreshes++;
+          return jsonResponse({
+            session_id: `sess_t_${tidalRefreshes}`,
+            session_secret: `sec_t_${tidalRefreshes}`,
+            expires_at: new Date(nowMs + 12 * 3_600_000).toISOString(),
+          });
+        },
+      });
+      const qobuzSession = new ZarzSession({
+        appVersion: 'qobuz-web@1.2.21',
+        storage: store,
+        now: () => nowMs,
+        throttle,
+        canPersist: () => store.providerConfig('qobuz').enabled,
+        fetchImpl: async () => {
+          qobuzRefreshes++;
+          // Simulate transient 503 error -> renewEarly must swallow and preserve session
+          return jsonResponse({ code: 'INTERNAL_ERROR' }, 503);
+        },
+      });
+
+      const mgr = new LosslessManager({
+        store,
+        tidal: new TidalProvider({ session: tidalSession }),
+        qobuz: new QobuzProvider({ session: qobuzSession }),
+        verifyRunner: async () => ({ silent: true }),
+        openExternal: async () => {},
+        copyText: () => true,
+        now: () => nowMs,
+        checkIntervalMs: 60 * 60_000,
+      });
+
+      // start() triggers renewEarlyAll() once per provider
+      mgr.start();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(tidalRefreshes).toBe(1);
+      expect(qobuzRefreshes).toBe(1);
+      // Qobuz transient error preserved session intact
+      expect(qobuzSession.verified).toBe(true);
+
+      // Repeated focus events within 1 hour produce ZERO redundant broker calls (even with autoVerify=false)
+      mgr.onWindowFocus();
+      mgr.onWindowFocus();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(tidalRefreshes).toBe(1);
+      expect(qobuzRefreshes).toBe(1);
+
+      // After 1 hour elapses, window focus triggers renewEarly() again
+      nowMs += EARLY_RENEW_INTERVAL_MS;
+      mgr.onWindowFocus();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(tidalRefreshes).toBe(2);
+      expect(qobuzRefreshes).toBe(2);
+
       mgr.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });

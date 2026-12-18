@@ -8,6 +8,7 @@ import {
 import type { LosslessProvider, LosslessStream, LosslessTrack } from './losslessProviders';
 import type { LosslessAuthMode, LosslessConfigStore, LosslessProviderId } from './losslessStore';
 import { VerificationRequiredError, ZarzError, ZarzTimeoutError } from './zarzProtocol';
+import type { ZarzCallOptions } from './zarzSession';
 
 export interface LosslessProviderSnapshot {
   id: LosslessProviderId;
@@ -152,6 +153,9 @@ export class LosslessManager {
       this.scheduleRemindersFor(id);
     }
 
+    // Proactively renew enabled & verified sessions on startup (per-provider 1-hour throttle).
+    void this.renewEarlyAll();
+
     // 5-minute background renewOrCheck loop (enabled providers only).
     this.checkTimer = setInterval(() => {
       if (this.disposed) return;
@@ -173,7 +177,7 @@ export class LosslessManager {
     }
     for (const id of ALL_IDS) {
       this.providerGen[id]++;
-      this.providers[id].session.abortInFlight();
+      this.providers[id].session.dispose();
       this.clearRemindersFor(id);
     }
     for (const unsub of this.unsubs.splice(0)) unsub();
@@ -413,9 +417,29 @@ export class LosslessManager {
     }
   }
 
-  /** Called when the main window gains focus: auto-verifies enabled unverified unsuppressed providers. */
+  /**
+   * Proactively renews all enabled & verified providers sequentially (each governed by its own
+   * 1-hour `renewEarly()` throttle, guaranteeing zero redundant broker calls).
+   */
+  async renewEarlyAll(): Promise<void> {
+    if (this.disposed) return;
+    for (const id of ALL_IDS) {
+      if (this.disposed) return;
+      if (!this.store.providerConfig(id).enabled) continue;
+      const provider = this.providers[id];
+      if (!provider.session.verified) continue;
+      await provider.session.renewEarly().catch(() => false);
+    }
+  }
+
+  /**
+   * Called when the main window gains focus: proactively renews verified sessions (1h throttle)
+   * and auto-verifies enabled unverified unsuppressed providers when `autoVerify` is enabled.
+   */
   onWindowFocus(): void {
-    if (this.disposed || !this.store.autoVerify || this.pending !== null) return;
+    if (this.disposed) return;
+    void this.renewEarlyAll();
+    if (!this.store.autoVerify || this.pending !== null) return;
     const next = ALL_IDS.find(
       (id) =>
         this.store.providerConfig(id).enabled &&
@@ -445,25 +469,25 @@ export class LosslessManager {
     return untilMs;
   }
 
-  async search(id: LosslessProviderId, query: string, limit = 10): Promise<LosslessTrack[]> {
+  async search(id: LosslessProviderId, query: string, limit = 10, opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
     const provider = this.providers[id];
     if (!this.store.providerConfig(id).enabled || !provider.session.verified || !query.trim()) {
       return [];
     }
     try {
-      return await provider.search(query, limit);
+      return await provider.search(query, limit, opts);
     } catch (error) {
       throw new Error(sanitizeIpcErrorCode(error));
     }
   }
 
-  async stream(id: LosslessProviderId, trackId: string): Promise<LosslessStream | null> {
+  async stream(id: LosslessProviderId, trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
     const provider = this.providers[id];
     if (!this.store.providerConfig(id).enabled || !provider.session.verified || !trackId.trim()) {
       return null;
     }
     try {
-      return await provider.stream(trackId);
+      return await provider.stream(trackId, opts);
     } catch (error) {
       throw new Error(sanitizeIpcErrorCode(error));
     }
@@ -663,6 +687,7 @@ function sanitizeIpcErrorCode(error: unknown): string {
     if (typeof error.status === 'number' && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) {
       return `HTTP_${error.status}`;
     }
+    if (error.rateLimited) return 'HTTP_429';
     const statusMatch = /\bHTTP\s+(\d{3})\b/.exec(error.message);
     if (statusMatch) return `HTTP_${statusMatch[1]}`;
     return 'UPSTREAM_ERROR';

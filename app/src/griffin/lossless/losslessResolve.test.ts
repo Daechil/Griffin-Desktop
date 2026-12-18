@@ -12,9 +12,11 @@ import {
   matchAndStreamLossless,
   ownsLosslessKey,
   parseLosslessKey,
+  resolveBuiltInLosslessSequential,
   searchBuiltInLossless,
   streamLosslessForKey,
   validateBuiltInLosslessUrl,
+  warmLosslessSearch,
   type LosslessResolveTransport,
 } from './losslessResolve';
 import { useGriffinLossless } from './losslessStore';
@@ -325,6 +327,121 @@ describe('losslessResolve', () => {
       expect(rows[0]!.row.isHiRes).toBe(false);
       expect(rows[0]!.row.audioQuality).toBe('');
       expect(rows[0]!.row.explicit).toBe(true);
+    } finally {
+      useGriffinLossless.setState({ snapshot: prevSnapshot });
+    }
+  });
+
+  it('evaluates Tidal and Qobuz sequentially in priority order without concurrent fan-out and still picks Hi-Res peer', async () => {
+    const events: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: async (id) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        events.push(`search-start:${id}`);
+        await new Promise((r) => setTimeout(r, 10));
+        events.push(`search-end:${id}`);
+        inFlight--;
+        return [makeTrack({ id: `${id}-1`, title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 })];
+      },
+      stream: async (id) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        events.push(`stream-start:${id}`);
+        await new Promise((r) => setTimeout(r, 10));
+        events.push(`stream-end:${id}`);
+        inFlight--;
+        if (id === 'tidal') {
+          return {
+            url: SAMPLE_DASH_DATA_URI,
+            format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+            transport: 'dash',
+          };
+        }
+        return {
+          url: 'https://cdn.qobuz.example/q1.flac',
+          format: { codec: 'flac', kbps: null, sampleRateHz: 96000, bitDepth: 24 },
+          transport: null,
+        };
+      },
+    };
+
+    const picked = await resolveBuiltInLosslessSequential(
+      ['tidal', 'qobuz'],
+      { title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 },
+      undefined,
+      { transport, lengthSlackSec: 5 },
+    );
+
+    expect(maxInFlight).toBe(1);
+    expect(events).toEqual([
+      'search-start:tidal',
+      'search-end:tidal',
+      'stream-start:tidal',
+      'stream-end:tidal',
+      'search-start:qobuz',
+      'search-end:qobuz',
+      'stream-start:qobuz',
+      'stream-end:qobuz',
+    ]);
+    expect(picked?.configId).toBe('lossless:qobuz');
+    expect(picked?.format.bitDepth).toBe(24);
+  });
+
+  it('runs searchBuiltInLossless and warmLosslessSearch sequentially and forwards foreground:false on prefetch', async () => {
+    const prevSnapshot = useGriffinLossless.getState().snapshot;
+    useGriffinLossless.setState({
+      snapshot: {
+        autoVerify: false,
+        authMode: 'external',
+        lastPersistError: null,
+        pending: null,
+        providers: {
+          tidal: { id: 'tidal', label: 'Tidal', enabled: true, priority: 0, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+          qobuz: { id: 'qobuz', label: 'Qobuz', enabled: true, priority: 1, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+        },
+      },
+    });
+    try {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const seenCalls: Array<{ id: string; foreground?: boolean }> = [];
+
+      const transport: LosslessResolveTransport = {
+        isVerified: () => true,
+        search: async (id, _query, _limit, opts) => {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          seenCalls.push({ id, foreground: opts?.foreground });
+          await new Promise((r) => setTimeout(r, 10));
+          inFlight--;
+          return [makeTrack({ id: `${id}-row`, title: 'Night', artist: 'IU' })];
+        },
+        stream: async () => null,
+      };
+
+      const rows = await searchBuiltInLossless('Night', 10, transport);
+      expect(rows).toHaveLength(2);
+      expect(maxInFlight).toBe(1);
+      expect(seenCalls).toEqual([
+        { id: 'tidal', foreground: undefined },
+        { id: 'qobuz', foreground: undefined },
+      ]);
+
+      clearLosslessLookups();
+      seenCalls.length = 0;
+      maxInFlight = 0;
+
+      await warmLosslessSearch({ title: 'Through the Night', artist: 'IU', durationSec: 253, album: null }, transport);
+      expect(maxInFlight).toBe(1);
+      expect(seenCalls).toEqual([
+        { id: 'tidal', foreground: false },
+        { id: 'qobuz', foreground: false },
+      ]);
     } finally {
       useGriffinLossless.setState({ snapshot: prevSnapshot });
     }

@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BrokerThrottle,
+  ZARZ_DEFAULT_USER_AGENT,
+  ZARZ_UNRECOGNIZED,
   ZARZ_WINDOW_SECONDS,
+  ZarzError,
+  brokerUserAgent,
+  canRetryProvider,
+  formatZarzHttpError,
   grantFrom,
+  parseRetryAfterMs,
+  rejectsSession,
+  sanitizeErrorAction,
+  sanitizeErrorCode,
+  sanitizeErrorOrigin,
   sha256Hex,
   signedHeaders,
   withCallback,
@@ -100,5 +112,126 @@ describe('zarzProtocol (ZARZ-HMAC-V1)', () => {
     );
     expect(withCallback('not a url', 'http://127.0.0.1:1/x')).toBe('not a url');
     expect(withCallback('javascript:alert(1)', 'http://127.0.0.1:1/x')).toBe('javascript:alert(1)');
+  });
+
+  it('separates broker User-Agent (Mornye/$appVersion) from catalogue default (Mornye/5.5.1)', () => {
+    expect(ZARZ_DEFAULT_USER_AGENT).toBe('Mornye/5.5.1');
+    expect(brokerUserAgent('tidal-web@1.2.5')).toBe('Mornye/tidal-web@1.2.5');
+    expect(brokerUserAgent('qobuz-web@1.2.21')).toBe('Mornye/qobuz-web@1.2.21');
+  });
+
+  it('parses Retry-After integer, HTTP dates (IMF-fixdate, RFC 850, asctime), and JSON fields capped at 900s', () => {
+    const nowMs = Date.UTC(2026, 11, 18, 12, 0, 0); // 2026-12-18T12:00:00Z
+
+    // Integer & decimal seconds
+    expect(parseRetryAfterMs('5', null, nowMs)).toBe(5_000);
+    expect(parseRetryAfterMs('0', null, nowMs)).toBe(0);
+    expect(parseRetryAfterMs('-3', null, nowMs)).toBe(0);
+    expect(parseRetryAfterMs('1.5', null, nowMs)).toBe(1_500);
+    expect(parseRetryAfterMs('3600', null, nowMs)).toBe(900_000); // clamped to 15 min
+
+    // IMF-fixdate (RFC 1123): +45s
+    expect(parseRetryAfterMs('Fri, 18 Dec 2026 12:00:45 GMT', null, nowMs)).toBe(45_000);
+    // IMF-fixdate past -> 0
+    expect(parseRetryAfterMs('Fri, 18 Dec 2026 11:59:00 GMT', null, nowMs)).toBe(0);
+    // IMF-fixdate far future -> clamped to 900s
+    expect(parseRetryAfterMs('Fri, 18 Dec 2026 13:00:00 GMT', null, nowMs)).toBe(900_000);
+
+    // RFC 850 (2-digit year & 4-digit year): +30s
+    expect(parseRetryAfterMs('Friday, 18-Dec-26 12:00:30 GMT', null, nowMs)).toBe(30_000);
+    // RFC 850 2-digit year pivot (>50 years in future means 1994, in the past -> 0)
+    expect(parseRetryAfterMs('Sunday, 06-Nov-94 08:49:37 GMT', null, nowMs)).toBe(0);
+
+    // ANSI C asctime() with double-space single-digit day: +20s
+    const novNowMs = Date.UTC(2026, 10, 6, 8, 49, 17);
+    expect(parseRetryAfterMs('Fri Nov  6 08:49:37 2026', null, novNowMs)).toBe(20_000);
+
+    // JSON body fallbacks (retry_after_seconds, retry_after) & header precedence
+    expect(parseRetryAfterMs(null, { retry_after_seconds: 12 }, nowMs)).toBe(12_000);
+    expect(parseRetryAfterMs(null, { retry_after: '7' }, nowMs)).toBe(7_000);
+    expect(parseRetryAfterMs(null, { retry_after_seconds: 1500 }, nowMs)).toBe(900_000);
+    expect(parseRetryAfterMs('4', { retry_after_seconds: 99 }, nowMs)).toBe(4_000);
+    expect(parseRetryAfterMs('not-a-date', null, nowMs)).toBeNull();
+  });
+
+  it('enforces BrokerThrottle <=10s retry vs >10s Fail-Fast and background tail skip', async () => {
+    let nowMs = 1_000_000;
+    const sleeps: number[] = [];
+    const throttle = new BrokerThrottle({
+      nowMs: () => nowMs,
+      sleepMs: async (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+      },
+    });
+
+    // Short cooldown (<= 10s): default 1200ms base backoff retries up to 2 times
+    expect(await throttle.onRateLimited(null, 0, { foreground: true })).toBe(true);
+    expect(await throttle.onRateLimited(null, 1, { foreground: true })).toBe(true);
+    expect(await throttle.onRateLimited(null, 2, { foreground: true })).toBe(false);
+    expect(sleeps).toEqual([1_200, 2_400]);
+
+    // Long cooldown (> 10s): Fail-Fast immediately with no sleep
+    throttle.reset();
+    sleeps.length = 0;
+    expect(await throttle.onRateLimited(30_000, 0, { foreground: true })).toBe(false);
+    expect(sleeps).toEqual([]);
+    expect(throttle.isRateLimited()).toBe(true);
+    expect(throttle.remainingMs()).toBe(30_000);
+
+    // Foreground Fails-Fast while >10s remains
+    await expect(throttle.beforeRequest({ foreground: true })).rejects.toMatchObject({
+      name: 'ZarzError',
+      status: 429,
+      rateLimited: true,
+      retryAfterSeconds: 30,
+    });
+
+    // Advance into final 5s tail of the long cooldown:
+    // background (foreground: false) still Fails-Fast without waiting, while foreground waits.
+    nowMs += 25_000;
+    expect(throttle.remainingMs()).toBe(5_000);
+    await expect(throttle.beforeRequest({ foreground: false })).rejects.toBeInstanceOf(ZarzError);
+    expect(sleeps).toEqual([]);
+
+    await throttle.beforeRequest({ foreground: true });
+    expect(sleeps).toEqual([5_000]);
+    expect(throttle.isRateLimited()).toBe(false);
+  });
+
+  it('enforces origin filter on rejectsSession, strict 503 canRetryProvider, and allowlist sanitization', () => {
+    // Session rejection accepts empty or gateway origin only
+    expect(rejectsSession(401, 'SESSION_INVALID', '')).toBe(true);
+    expect(rejectsSession(401, 'SESSION_INVALID', 'gateway')).toBe(true);
+    expect(rejectsSession(403, 'REQUEST_AUTH_INVALID', 'gateway')).toBe(true);
+    expect(rejectsSession(403, 'REQUEST_AUTH_INVALID', '')).toBe(true);
+    expect(rejectsSession(428, 'VERIFY_REQUIRED', 'gateway')).toBe(true);
+    expect(rejectsSession(401, 'SESSION_INVALID', 'provider')).toBe(false);
+    expect(rejectsSession(403, 'REQUEST_AUTH_INVALID', 'provider')).toBe(false);
+    expect(rejectsSession(428, 'VERIFY_REQUIRED', 'provider')).toBe(false);
+
+    // Strict 503 retry gate
+    expect(canRetryProvider(503, 'PROVIDER_UNAVAILABLE', 'provider', {}, null)).toBe(true);
+    expect(canRetryProvider(503, 'PROVIDER_UNAVAILABLE', 'provider', { retryable: true, retry_mode: 'same_operation' }, 3_000)).toBe(true);
+    expect(canRetryProvider(503, 'PROVIDER_UNAVAILABLE', 'provider', { retryable: false }, 1_000)).toBe(false);
+    expect(canRetryProvider(503, 'PROVIDER_UNAVAILABLE', 'provider', { retry_mode: 'rebootstrap' }, 1_000)).toBe(false);
+    expect(canRetryProvider(503, 'PROVIDER_UNAVAILABLE', 'provider', {}, 3_001)).toBe(false);
+    expect(canRetryProvider(503, 'PROVIDER_UNAVAILABLE', 'gateway', {}, 1_000)).toBe(false);
+
+    // Upstream allowlist sanitization
+    expect(sanitizeErrorCode('request_auth_invalid')).toBe('REQUEST_AUTH_INVALID');
+    expect(sanitizeErrorCode('CUSTOM_LEAKED_CODE')).toBe(ZARZ_UNRECOGNIZED);
+    expect(sanitizeErrorOrigin('gateway')).toBe('gateway');
+    expect(sanitizeErrorOrigin('evil-origin')).toBe(ZARZ_UNRECOGNIZED);
+    expect(sanitizeErrorAction('reverify')).toBe('reverify');
+    expect(sanitizeErrorAction('drop_table')).toBe(ZARZ_UNRECOGNIZED);
+    expect(
+      formatZarzHttpError(502, '/dl/tid', {
+        code: 'SECRET_CUSTOM_CODE',
+        origin: 'unknown_host',
+        action: 'weird_action',
+        error: 'raw sensitive text',
+      }),
+    ).toBe('HTTP 502 for /dl/tid [code=<unrecognized>, origin=<unrecognized>, action=<unrecognized>]');
   });
 });
