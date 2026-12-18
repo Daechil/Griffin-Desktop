@@ -20,8 +20,58 @@ import {
 import { desktop } from '@/desktop';
 import { FALLBACK_LENGTH_SEC, forCrossCatalogue } from '@/griffin/originalNames';
 import { trackLog } from '@/playback/trackLog';
+import { isAllowedHttpsUrl, MUZO_LABEL } from '@bitchord/shared/griffin/muzo';
 import { activeLosslessProviders, useGriffinLossless } from './losslessStore';
-import type { LosslessCallOptions, LosslessProviderId, LosslessStreamPayload, LosslessTrack } from './types';
+import {
+  clearAllLosslessMisses,
+  clearAllSessionFailures,
+  clearLosslessMiss,
+  clearSessionFailuresForSource,
+  clearSessionFailuresForTrack,
+  exceedsSubstituteDurationLimit,
+  formatLosslessMissReason,
+  getLosslessMiss,
+  getSessionFailedSources,
+  MAX_SESSION_FAILED_TRACKS,
+  MAX_SUBSTITUTE_DURATION_SEC,
+  noteLosslessMiss,
+  noteSessionSourceFailed,
+  sanitizeLosslessMissText,
+  sessionFailureCacheSize,
+  sessionFailureTrackKey,
+  useLosslessMiss,
+  type LosslessMissReason,
+  type SessionFailureTarget,
+} from './losslessState';
+import type {
+  LosslessCallOptions,
+  LosslessProviderId,
+  LosslessStreamPayload,
+  LosslessTrack,
+  MuzoResolveResult,
+} from './types';
+
+export {
+  clearAllLosslessMisses,
+  clearAllSessionFailures,
+  clearLosslessMiss,
+  clearSessionFailuresForSource,
+  clearSessionFailuresForTrack,
+  exceedsSubstituteDurationLimit,
+  formatLosslessMissReason,
+  getLosslessMiss,
+  getSessionFailedSources,
+  MAX_SESSION_FAILED_TRACKS,
+  MAX_SUBSTITUTE_DURATION_SEC,
+  noteLosslessMiss,
+  noteSessionSourceFailed,
+  sanitizeLosslessMissText,
+  sessionFailureCacheSize,
+  sessionFailureTrackKey,
+  useLosslessMiss,
+  type LosslessMissReason,
+  type SessionFailureTarget,
+};
 
 export const LOSSLESS_KEY_PREFIX = 'lossless:';
 export const DASH_DATA_URI_PREFIX = 'data:application/dash+xml;base64,';
@@ -222,8 +272,127 @@ export interface MatchLosslessOptions {
   forDownload?: boolean;
   requireLossless?: boolean;
   foreground?: boolean;
+  allowLongTrack?: boolean;
   transport?: LosslessResolveTransport;
   lengthSlackSec?: number;
+}
+
+export interface MuzoResolveTransport {
+  resolveStream(
+    configId: string,
+    videoId: string,
+    opts?: { expectedDurationSec?: number | null; lengthSlackSec?: number },
+  ): Promise<MuzoResolveResult | null>;
+}
+
+const defaultMuzoTransport: MuzoResolveTransport = {
+  resolveStream: async (configId, videoId, opts) =>
+    (await desktop?.griffinLossless?.muzoResolveStream?.(configId, videoId, opts)) ?? null,
+};
+
+/**
+ * Resolves a YouTube `videoId` directly against a keyed Muzo addon via Electron Main
+ * (where the encrypted API key lives, HTTPS + `redirect: 'manual'` is enforced, and
+ * 42-byte FLAC `STREAMINFO` + CDN mirror failover runs).
+ */
+export async function resolveMuzoStream(
+  source: Pick<AddonConfig, 'id' | 'label'>,
+  target: MatchTarget,
+  opts: {
+    allowLongTrack?: boolean;
+    lengthSlackSec?: number;
+    transport?: MuzoResolveTransport;
+  } = {},
+): Promise<ResolvedAddonStream | null> {
+  if (!opts.allowLongTrack && exceedsSubstituteDurationLimit(target.durationSec)) {
+    noteLosslessMiss(target.videoId, { kind: 'duration_too_long', durationSec: target.durationSec });
+    return null;
+  }
+  const videoId = target.videoId?.trim() ?? '';
+  if (!videoId || videoId.startsWith('src:') || videoId.startsWith('lossless:') || videoId.startsWith('disk:')) {
+    return null;
+  }
+  const sourceName = source.label.trim() || MUZO_LABEL;
+  const transport = opts.transport ?? defaultMuzoTransport;
+  const slack = opts.lengthSlackSec ?? lengthSlackSec();
+
+  let result: MuzoResolveResult | null;
+  try {
+    result = await transport.resolveStream(source.id, videoId, {
+      expectedDurationSec: target.durationSec,
+      lengthSlackSec: slack,
+    });
+  } catch {
+    noteLosslessMiss(videoId, { kind: 'source_error', sourceName, detail: 'UPSTREAM_ERROR' });
+    return null;
+  }
+
+  if (!result) return null;
+  if (!result.ok) {
+    if (result.kind === 'rate_limited') {
+      noteLosslessMiss(videoId, { kind: 'rate_limited', sourceName });
+    } else if (
+      result.kind === 'duration_mismatch' &&
+      typeof result.actualDurationSec === 'number' &&
+      typeof result.expectedDurationSec === 'number'
+    ) {
+      noteLosslessMiss(videoId, {
+        kind: 'duration_mismatch',
+        sourceName,
+        actualSec: result.actualDurationSec,
+        expectedSec: result.expectedDurationSec,
+      });
+    } else if (
+      result.kind === 'key_refused' ||
+      result.kind === 'redirect_blocked' ||
+      result.kind === 'source_error' ||
+      result.kind === 'unreachable'
+    ) {
+      noteLosslessMiss(videoId, {
+        kind: 'source_error',
+        sourceName,
+        detail: result.errorCode ?? result.reason ?? null,
+      });
+    }
+    return null;
+  }
+
+  if (!isAllowedHttpsUrl(result.stream.url)) {
+    noteLosslessMiss(videoId, { kind: 'source_error', sourceName, detail: 'https_required' });
+    return null;
+  }
+
+  const verifiedMirrors = (result.stream.mirrors ?? []).filter((u) => isAllowedHttpsUrl(u));
+  const candidate: MatchCandidate = {
+    title: target.title,
+    artist: target.artist ?? '',
+    durationSec: result.stream.durationSec,
+    album: target.album ?? null,
+    explicit: target.isExplicit ?? null,
+  };
+  const syntheticMatch: ScoredMatch<MatchCandidate> = {
+    candidate,
+    score: 1_000_000,
+    identityTier: 'EXACT_ALL',
+    albumEligible: true,
+    closeDuration: true,
+    metadataBonus: 0,
+  };
+
+  clearLosslessMiss(videoId);
+  trackLog.d(`${sourceName} resolved videoId ${videoId} (${result.stream.durationSec}s) → ${summary(result.stream.format)}`);
+  return {
+    url: result.stream.url,
+    mirrors: verifiedMirrors,
+    transport: null,
+    format: result.stream.format,
+    durationSec: result.stream.durationSec,
+    configId: source.id,
+    sourceName,
+    trackId: videoId,
+    belowRequest: false,
+    match: syntheticMatch,
+  };
 }
 
 /**
@@ -238,6 +407,11 @@ export async function matchAndStreamLossless(
   opts: MatchLosslessOptions = {},
 ): Promise<ResolvedAddonStream | null> {
   if (!target.title.trim() || target.isVideo || isUnnamed(target.artist)) return null;
+  if (!opts.allowLongTrack && exceedsSubstituteDurationLimit(target.durationSec)) {
+    trackLog.d(`skipping built-in lossless for '${target.title}' (${target.durationSec}s > ${MAX_SUBSTITUTE_DURATION_SEC}s)`);
+    noteLosslessMiss(target.videoId, { kind: 'duration_too_long', durationSec: target.durationSec });
+    return null;
+  }
   const transport = opts.transport ?? defaultTransport;
   if (!transport.isVerified(providerId)) return null;
 
@@ -261,7 +435,13 @@ export async function matchAndStreamLossless(
         found = await cachedSearch(providerId, query, MATCH_CANDIDATES, transport, callOpts);
       } catch (error) {
         failed = true;
-        trackLog.w(`${label}: search failed (${safeLosslessErrorCode(error)})`);
+        const code = safeLosslessErrorCode(error);
+        trackLog.w(`${label}: search failed (${code})`);
+        if (code === 'HTTP_429') {
+          noteLosslessMiss(target.videoId, { kind: 'rate_limited', sourceName: label });
+        } else {
+          noteLosslessMiss(target.videoId, { kind: 'source_error', sourceName: label, detail: code });
+        }
         return [];
       }
       const usable = found.filter((r) => r.id && r.title).slice(0, MATCH_CANDIDATES);
@@ -271,7 +451,16 @@ export async function matchAndStreamLossless(
         asked,
       );
       if (strict) {
+        const outside = matches.filter((m) => !withinSeconds(m.candidate, target, lengthLimit));
         matches = matches.filter((m) => withinSeconds(m.candidate, target, lengthLimit));
+        if (!matches.length && outside.length && outside[0]?.candidate.durationSec != null && target.durationSec != null) {
+          noteLosslessMiss(target.videoId, {
+            kind: 'duration_mismatch',
+            sourceName: label,
+            actualSec: outside[0].candidate.durationSec,
+            expectedSec: target.durationSec,
+          });
+        }
       }
       if (requireTargetArtist) {
         matches = matches.filter((m) => sharesArtist(target.artist ?? '', m.candidate.artist));
@@ -330,7 +519,13 @@ export async function matchAndStreamLossless(
     try {
       payload = await transport.stream(providerId, row.id, callOpts);
     } catch (error) {
-      trackLog.w(`${label}: stream failed for ${row.id} (${safeLosslessErrorCode(error)})`);
+      const code = safeLosslessErrorCode(error);
+      trackLog.w(`${label}: stream failed for ${row.id} (${code})`);
+      if (code === 'HTTP_429') {
+        noteLosslessMiss(target.videoId, { kind: 'rate_limited', sourceName: label });
+      } else {
+        noteLosslessMiss(target.videoId, { kind: 'source_error', sourceName: label, detail: code });
+      }
       continue;
     }
     if (!payload) continue;
@@ -346,6 +541,7 @@ export async function matchAndStreamLossless(
       match: { ...entry, candidate: toCandidate(row) },
     };
     if (isLossless(stream.format) === true || statesNothingLossy(stream.format)) {
+      clearLosslessMiss(target.videoId);
       trackLog.d(`${label} matched '${row.title}' by '${row.artist}' (${row.durationSec ?? '?'}s) → ${summary(stream.format)}`);
       return withMatch;
     }
@@ -421,13 +617,27 @@ export async function resolveBuiltInLosslessSequential(
   signal?: AbortSignal,
   opts: MatchLosslessOptions = {},
 ): Promise<ResolvedAddonStream | null> {
+  if (!opts.allowLongTrack && exceedsSubstituteDurationLimit(target.durationSec)) {
+    noteLosslessMiss(target.videoId, { kind: 'duration_too_long', durationSec: target.durationSec });
+    return null;
+  }
+  const failedSources = getSessionFailedSources(target);
+  const eligible = providerIds.filter((id) => !failedSources.has(losslessConfigId(id)));
+  if (!eligible.length) {
+    if (providerIds.length > 0 && failedSources.size > 0) {
+      const skipped = providerIds.map((id) => PROVIDER_LABELS[id]).join(', ');
+      noteLosslessMiss(target.videoId, { kind: 'source_skipped', sourceName: skipped });
+    }
+    return null;
+  }
   const valid: ResolvedAddonStream[] = [];
-  for (const id of providerIds) {
+  for (const id of eligible) {
     if (signal?.aborted) break;
     const res = await matchAndStreamLossless(id, target, signal, opts).catch(() => null);
     if (res) valid.push(res);
   }
   if (!valid.length) return null;
+  clearLosslessMiss(target.videoId);
   const scored = valid.flatMap((stream) => (stream.match ? [{ match: stream.match, stream }] : []));
   if (scored.length) {
     const picked = selectBestAvailable(scored);
@@ -475,7 +685,7 @@ export async function warmLosslessSearch(
   target: MatchTarget,
   transport: LosslessResolveTransport = defaultTransport,
 ): Promise<void> {
-  if (isUnnamed(target.artist)) return;
+  if (isUnnamed(target.artist) || exceedsSubstituteDurationLimit(target.durationSec)) return;
   const query = queries(target)[0];
   if (!query) return;
   for (const provider of activeLosslessProviders()) {

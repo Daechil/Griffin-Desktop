@@ -1,7 +1,11 @@
 import { create } from 'zustand';
 import { config } from '@/config';
+import { desktop } from '@/desktop';
 import { getBridge } from '@/extension/bridge';
+import { clearSessionFailuresForSource } from '@/griffin/lossless/losslessState';
+import { t as i18nT } from '@/i18n';
 import { trackLog } from '@/playback/trackLog';
+import { isMuzoUrl, MUZO_ENDPOINT, MUZO_LABEL, normalizeMuzoUrl } from '@bitchord/shared/griffin/muzo';
 import { AddonClient, AddonNotFound, AddonRejected, AddonUnavailable, endpoint, manifestUrl, normalizeBase, redact } from './client';
 import {
   displayNameOf,
@@ -12,6 +16,8 @@ import {
   type AddonManifest,
   type AddonQualityOption,
 } from './models';
+
+export const isMuzoAddon = (source: Pick<AddonConfig, 'baseUrl'>): boolean => isMuzoUrl(source.baseUrl);
 
 /**
  * The user's addons (SourceRegistry.kt, addons only: the desktop app's other
@@ -203,22 +209,43 @@ function publish(next: AddonConfig[]): void {
 
 export const addonsEditor = {
   add(source: AddonConfig) {
-    publish([...useAddons.getState().sources, source]);
+    const current = useAddons.getState().sources;
+    // GRIFFIN: newly saved Muzo addon is placed at top priority; subsequent manual ordering & toggles are preserved.
+    if (isMuzoUrl(source.baseUrl)) {
+      const normalized: AddonConfig = {
+        ...source,
+        label: source.label.trim() || MUZO_LABEL,
+        baseUrl: MUZO_ENDPOINT,
+        qualityOptions: [],
+        pickedQuality: null,
+        bitchordAuth: false,
+      };
+      delete normalized.userAgent;
+      publish([normalized, ...current]);
+      return;
+    }
+    publish([...current, source]);
   },
   update(source: AddonConfig) {
+    clearSessionFailuresForSource(source.id);
     publish(useAddons.getState().sources.map((s) => (s.id === source.id ? source : s)));
   },
   remove(id: string) {
+    clearSessionFailuresForSource(id);
+    void desktop?.griffinLossless?.muzoDeleteKey?.(id);
     publish(useAddons.getState().sources.filter((s) => s.id !== id));
   },
   setEnabled(id: string, enabled: boolean) {
+    clearSessionFailuresForSource(id);
     publish(useAddons.getState().sources.map((s) => (s.id === id ? { ...s, enabled } : s)));
   },
   setPickedQuality(id: string, picked: string | null) {
+    clearSessionFailuresForSource(id);
     publish(useAddons.getState().sources.map((s) => (s.id === id ? { ...s, pickedQuality: picked } : s)));
   },
   // GRIFFIN: update optional per-addon custom User-Agent (trimmed & sanitized; omitted when empty)
   setUserAgent(id: string, rawUserAgent: string | null | undefined) {
+    clearSessionFailuresForSource(id);
     const userAgent = sanitizeUserAgent(rawUserAgent);
     publish(
       useAddons.getState().sources.map((s) => {
@@ -329,6 +356,8 @@ export async function identifyAddon(raw: string, existing?: AddonConfig, rawUser
  */
 export function duplicateOf(raw: string, exceptId?: string): AddonConfig | null {
   const canonical = (value: string) => {
+    const muzo = normalizeMuzoUrl(value);
+    if (muzo) return muzo;
     try {
       const u = new URL(normalizeBase(value));
       return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
@@ -346,6 +375,35 @@ export function duplicateOf(raw: string, exceptId?: string): AddonConfig | null 
  * verified. An addon with no manifest is healthy once its search answers.
  */
 export async function checkHealth(source: AddonConfig): Promise<AddonHealth> {
+  // GRIFFIN: Muzo uses quota-free Main-process `/api/v1/user/me` verification (no manifest or /search).
+  if (isMuzoUrl(source.baseUrl)) {
+    const result = await desktop?.griffinLossless?.muzoTestKey?.(source.id);
+    if (!result) {
+      return { kind: 'unreachable', reason: i18nT('settingsAddons.muzoNetworkError') };
+    }
+    if (result.ok) {
+      return { kind: 'ok', detail: null };
+    }
+    if (result.kind === 'rate_limited') {
+      return { kind: 'unreachable', reason: i18nT('settingsAddons.muzoRateLimited') };
+    }
+    if (result.errorCode === 'key_required') {
+      return { kind: 'rejected', reason: i18nT('settingsAddons.muzoKeyRequired') };
+    }
+    if (result.errorCode === 'redirect_blocked') {
+      return { kind: 'rejected', reason: i18nT('settingsAddons.muzoRedirectBlocked') };
+    }
+    if (result.kind === 'rejected') {
+      return {
+        kind: 'rejected',
+        reason: result.reason ? i18nT('settingsAddons.muzoKeyRefusedDetail', { detail: result.reason }) : i18nT('settingsAddons.muzoKeyRefused'),
+      };
+    }
+    return {
+      kind: 'unreachable',
+      reason: result.reason ?? i18nT('settingsAddons.muzoNetworkError'),
+    };
+  }
   const client = clientFor(source);
   try {
     const manifest = await client.manifest();

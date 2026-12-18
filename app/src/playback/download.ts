@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { proxied } from '@/addons/media';
 import { addonStreamFor, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { isLossless } from '@/addons/format';
+import { noteSessionSourceFailed } from '@/griffin/lossless/losslessResolve';
 import { fetchTrackLinks } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
@@ -328,28 +329,38 @@ async function fetchAddonAudio(
     const ext = probeAudioExtension(assembled.bytes, assembled.ext);
     return { bytes: assembled.bytes, ext };
   }
-  const response = await fetch(proxied(stream.url), { signal, credentials: 'omit' });
-  if (!response.ok || !response.body) throw new Error(`addon file HTTP ${response.status}`);
-  const total = Number(response.headers.get('content-length')) || 0;
-  const reader = response.body.getReader();
-  const parts: Uint8Array[] = [];
-  let read = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    read += value.byteLength;
-    if (read > ADDON_FILE_LIMIT) throw new Error('the addon file is too large');
-    if (total) onProgress(read / total);
+  const urls = [stream.url, ...(stream.mirrors ?? [])];
+  let lastError: unknown = null;
+  for (const candidateUrl of urls) {
+    try {
+      const response = await fetch(proxied(candidateUrl), { signal, credentials: 'omit' });
+      if (!response.ok || !response.body) throw new Error(`addon file HTTP ${response.status}`);
+      const total = Number(response.headers.get('content-length')) || 0;
+      const reader = response.body.getReader();
+      const parts: Uint8Array[] = [];
+      let read = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        read += value.byteLength;
+        if (read > ADDON_FILE_LIMIT) throw new Error('the addon file is too large');
+        if (total) onProgress(read / total);
+      }
+      const bytes = new Uint8Array(read);
+      let at = 0;
+      for (const part of parts) {
+        bytes.set(part, at);
+        at += part.byteLength;
+      }
+      const ext = probeAudioExtension(bytes, extensionFor(response.headers.get('content-type'), stream.format.codec));
+      return { bytes, ext };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      lastError = error;
+    }
   }
-  const bytes = new Uint8Array(read);
-  let at = 0;
-  for (const part of parts) {
-    bytes.set(part, at);
-    at += part.byteLength;
-  }
-  const ext = probeAudioExtension(bytes, extensionFor(response.headers.get('content-type'), stream.format.codec));
-  return { bytes, ext };
+  throw lastError instanceof Error ? lastError : new Error('addon download failed');
 }
 
 const DOWNLOADABLE_SEGMENTED_CODECS = new Set(['flac', 'alac', 'aac', 'he-aac', 'm4a', 'mp4']);
@@ -658,16 +669,24 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
 
   try {
     let file: { bytes: Uint8Array; ext: string } | null = null;
-    const stream = await addonCopy(track, quality, abort.signal).catch((error: unknown) => {
-      if (abort.signal.aborted || isAddonKey(id)) throw error;
-      trackLog.w(`download: addon lookup failed: ${String(error)}`, id);
-      return null;
-    });
-    if (stream) {
+    const failoverTarget = {
+      title: track.title,
+      artist: initialArtists,
+      videoId: track.videoId,
+    };
+    const maxAddonDownloadAttempts = isAddonKey(id) ? 1 : 4;
+    for (let attempt = 0; attempt < maxAddonDownloadAttempts && !file; attempt++) {
+      const stream = await addonCopy(track, quality, abort.signal).catch((error: unknown) => {
+        if (abort.signal.aborted || isAddonKey(id)) throw error;
+        trackLog.w(`download: addon lookup failed: ${String(error)}`, id);
+        return null;
+      });
+      if (!stream) break;
       trackLog.i(`download: from ${stream.sourceName}`, id);
       file = await fetchAddonAudio(stream, abort.signal, (f) => setProgress(id, f)).catch((error: unknown) => {
         if (abort.signal.aborted || isAddonKey(id)) throw error;
-        trackLog.w(`download: ${stream.sourceName} transfer failed, falling back to YouTube: ${String(error)}`, id);
+        noteSessionSourceFailed(failoverTarget, stream.configId);
+        trackLog.w(`download: ${stream.sourceName} transfer failed, trying next lossless source: ${String(error)}`, id);
         return null;
       });
     }

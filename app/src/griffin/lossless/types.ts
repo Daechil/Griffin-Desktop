@@ -73,6 +73,82 @@ export interface LosslessCallOptions {
   foreground?: boolean;
 }
 
+/** Renderer-safe Muzo key status returned from Main (never contains raw API keys). */
+export interface MuzoKeyStatus {
+  hasKey: boolean;
+  maskedHint: string | null;
+  cooldownUntilMs: number;
+  lastPersistError: string | null;
+}
+
+export type MuzoKeySaveError =
+  | 'empty_or_invalid'
+  | 'too_long'
+  | 'storage_unavailable'
+  | 'encrypt_failed'
+  | 'write_failed'
+  | 'unauthorized';
+
+export interface MuzoKeySaveResult {
+  ok: boolean;
+  error?: MuzoKeySaveError;
+  status: MuzoKeyStatus;
+}
+
+export type MuzoTestErrorCode =
+  | 'key_required'
+  | 'invalid_key'
+  | 'redirect_blocked'
+  | 'key_refused'
+  | 'no_account_endpoint'
+  | 'rate_limited'
+  | 'server_error'
+  | 'http_error'
+  | 'https_required'
+  | 'network_error';
+
+export interface MuzoTestResult {
+  ok: boolean;
+  kind: 'ok' | 'rejected' | 'rate_limited' | 'unreachable';
+  statusCode?: number;
+  errorCode?: MuzoTestErrorCode;
+  reason?: string;
+  cooldownUntilMs?: number;
+}
+
+export interface MuzoResolvedStream {
+  url: string;
+  mirrors: string[];
+  durationSec: number;
+  format: {
+    codec: 'flac';
+    bitDepth: number | null;
+    sampleRateHz: number | null;
+    kbps: number | null;
+  };
+}
+
+export type MuzoResolveResult =
+  | { ok: true; stream: MuzoResolvedStream }
+  | {
+      ok: false;
+      kind:
+        | 'no_key'
+        | 'rate_limited'
+        | 'not_found'
+        | 'duration_mismatch'
+        | 'key_refused'
+        | 'redirect_blocked'
+        | 'source_error'
+        | 'unreachable';
+      statusCode?: number;
+      errorCode?: string;
+      reason?: string;
+      cooldownUntilMs?: number;
+      actualDurationSec?: number;
+      expectedDurationSec?: number;
+    };
+
 export interface GriffinLosslessApi {
   snapshot(): Promise<LosslessSnapshot | null>;
   setEnabled(id: LosslessProviderId, enabled: boolean): Promise<LosslessSnapshot | null>;
@@ -88,6 +164,15 @@ export interface GriffinLosslessApi {
   notifyWindowFocus(): Promise<void>;
   search(id: LosslessProviderId, query: string, limit?: number, opts?: LosslessCallOptions): Promise<LosslessTrack[]>;
   stream(id: LosslessProviderId, trackId: string, opts?: LosslessCallOptions): Promise<LosslessStreamPayload | null>;
+  muzoKeyStatus?(configId: string): Promise<MuzoKeyStatus | null>;
+  muzoSetKey?(configId: string, apiKey: string): Promise<MuzoKeySaveResult | null>;
+  muzoDeleteKey?(configId: string): Promise<boolean>;
+  muzoTestKey?(configId: string, opts?: { apiKey?: string }): Promise<MuzoTestResult | null>;
+  muzoResolveStream?(
+    configId: string,
+    videoId: string,
+    opts?: { expectedDurationSec?: number | null; lengthSlackSec?: number },
+  ): Promise<MuzoResolveResult | null>;
   onChange(callback: (snapshot: LosslessSnapshot) => void): () => void;
   onNotice(callback: (notice: LosslessNotice) => void): () => void;
 }

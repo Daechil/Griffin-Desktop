@@ -14,17 +14,24 @@ import {
 } from '@/data/match/trackMatcher';
 // GRIFFIN: multilingual OriginalNames fallback (Tier 1 YT hl=en, Tier 2 Apple Music US ±3s, offline Tier 3)
 import { FALLBACK_LENGTH_SEC, forCrossCatalogue } from '@/griffin/originalNames';
-// GRIFFIN: built-in Tidal & Qobuz lossless resolver & store
+// GRIFFIN: built-in Tidal & Qobuz lossless resolver, Muzo direct resolver, session failure LRU, 15m cutoff, and miss reasons
 import {
   clearLosslessLookups,
+  clearLosslessMiss,
+  exceedsSubstituteDurationLimit,
+  getSessionFailedSources,
   isLosslessKey,
   losslessConfigId,
+  MAX_SUBSTITUTE_DURATION_SEC,
+  noteLosslessMiss,
   resolveBuiltInLosslessSequential,
+  resolveMuzoStream,
   searchBuiltInLossless,
   streamLosslessForKey,
   warmLosslessSearch,
 } from '@/griffin/lossless/losslessResolve';
 import { activeLosslessProviders, ensureLosslessLoaded } from '@/griffin/lossless/losslessStore';
+import { isMuzoUrl } from '@bitchord/shared/griffin/muzo';
 import { trackLog } from '@/playback/trackLog';
 import { AddonNotFound } from './client';
 import { formatOf, isBetter, isLossless, qualityTier, statesNothingLossy, summary, unplayable, type StreamFormat } from './format';
@@ -44,6 +51,8 @@ import { selectBestAvailable } from './upgrade';
 /** An addon stream, ready for the player. */
 export interface ResolvedAddonStream {
   url: string;
+  /** Verified HTTPS CDN mirror fallbacks (e.g. Muzo multi-CDN mirrors). */
+  mirrors?: string[];
   transport: 'hls' | 'dash' | null;
   format: StreamFormat;
   /** The addon row's runtime, to catch a preview served under a full-length row. */
@@ -242,7 +251,13 @@ async function matchAndStream(
         found = await client.search(query, asked.title, asked.artist ?? '');
       } catch (error) {
         failed = true;
-        trackLog.w(`${name}: search failed: ${describe(error)}`);
+        const msg = describe(error);
+        trackLog.w(`${name}: search failed: ${msg}`);
+        if (/rate limit|429/i.test(msg)) {
+          noteLosslessMiss(target.videoId, { kind: 'rate_limited', sourceName: name });
+        } else {
+          noteLosslessMiss(target.videoId, { kind: 'source_error', sourceName: name });
+        }
         return [];
       }
       const usable = found.filter((r) => r.id && r.title).slice(0, MATCH_CANDIDATES);
@@ -258,6 +273,14 @@ async function matchAndStream(
           trackLog.d(`${name}: ${outside.length} match(es) for '${asked.title}' outside ±${lengthLimit}s of ${target.durationSec}s`);
         }
         matches = matches.filter((m) => withinSeconds(m.candidate, target, lengthLimit));
+        if (!matches.length && outside.length && outside[0]?.candidate.durationSec != null && target.durationSec != null) {
+          noteLosslessMiss(target.videoId, {
+            kind: 'duration_mismatch',
+            sourceName: name,
+            actualSec: outside[0].candidate.durationSec,
+            expectedSec: target.durationSec,
+          });
+        }
       }
       // GRIFFIN: enforce original target artist agreement when required, including timed fallbacks (P1-7)
       if (requireTargetArtist) {
@@ -345,49 +368,102 @@ export async function addonStreamFor(
     exclude = null,
     forDownload = false,
     requireLossless = false,
-  }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean } = {},
+    allowLongTrack = false,
+  }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean; allowLongTrack?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
   // GRIFFIN: ensure built-in lossless snapshot is loaded alongside custom addons
   await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
   // GRIFFIN: skip all addon matching when target artist is unnamed
   if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo || isUnnamed(target.artist)) return null;
-  let sources = activeAddons().filter((source) => source.id !== exclude);
+  // GRIFFIN: 15-minute (900s) automatic lossless substitution cutoff
+  if (!allowLongTrack && exceedsSubstituteDurationLimit(target.durationSec)) {
+    trackLog.d(`skipping automatic lossless lookup for '${target.title}' (${target.durationSec}s > ${MAX_SUBSTITUTE_DURATION_SEC}s)`);
+    noteLosslessMiss(target.videoId, { kind: 'duration_too_long', durationSec: target.durationSec });
+    return null;
+  }
+
+  clearLosslessMiss(target.videoId);
+  const failedSources = getSessionFailedSources(target);
+
+  const allActiveCustom = activeAddons().filter((source) => source.id !== exclude);
+  const allActiveBuiltIn = activeLosslessProviders().filter((provider) => losslessConfigId(provider.id) !== exclude);
+
+  let sources = allActiveCustom.filter((source) => !failedSources.has(source.id));
+  const builtIn = allActiveBuiltIn.filter((provider) => !failedSources.has(losslessConfigId(provider.id)));
+
   // An addon that does not allow downloads is never asked for a copy to save.
   if (forDownload && sources.length) {
-    const allowed = await Promise.all(sources.map((source) => downloadPermitted(source)));
+    const allowed = await Promise.all(
+      sources.map((source) => (isMuzoUrl(source.baseUrl) ? Promise.resolve(source.downloadsAllowed !== false) : downloadPermitted(source))),
+    );
     sources = sources.filter((_, i) => allowed[i]);
   }
+
+  if (!sources.length && !builtIn.length) {
+    if ((allActiveCustom.length > 0 || allActiveBuiltIn.length > 0) && failedSources.size > 0) {
+      const skippedNames = [
+        ...allActiveCustom.filter((s) => failedSources.has(s.id)).map((s) => addonName(s)),
+        ...allActiveBuiltIn.filter((p) => failedSources.has(losslessConfigId(p.id))).map((p) => p.label),
+      ].join(', ');
+      if (skippedNames) {
+        noteLosslessMiss(target.videoId, { kind: 'source_skipped', sourceName: skippedNames });
+      }
+    }
+    return null;
+  }
+
+  const runCustom = (source: AddonConfig): Promise<ResolvedAddonStream | null> =>
+    isMuzoUrl(source.baseUrl)
+      ? resolveMuzoStream(source, target, { allowLongTrack }).catch(() => null)
+      : matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null);
+
   // GRIFFIN: query verified built-in Tidal & Qobuz providers sequentially in priority order (never Promise.all against api.zarz.moe)
-  const builtIn = activeLosslessProviders().filter((provider) => losslessConfigId(provider.id) !== exclude);
-  if (!sources.length && !builtIn.length) return null;
   const builtInRun: Promise<ResolvedAddonStream | null> | null = builtIn.length
     ? resolveBuiltInLosslessSequential(
         builtIn.map((provider) => provider.id),
         target,
         signal,
-        { forDownload, requireLossless },
+        { forDownload, requireLossless, allowLongTrack },
       )
     : null;
-  const customRuns = sources.map((source) => matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null));
-  const runs = builtInRun ? [builtInRun, ...customRuns] : customRuns;
+
+  // GRIFFIN: keep newly added Muzo (and any addons the user placed above it) ahead of built-in Tidal/Qobuz.
+  let lastMuzoIdx = -1;
+  for (let i = 0; i < sources.length; i++) {
+    if (isMuzoUrl(sources[i]!.baseUrl)) lastMuzoIdx = i;
+  }
+  const beforeBuiltIn = lastMuzoIdx >= 0 ? sources.slice(0, lastMuzoIdx + 1).map(runCustom) : [];
+  const afterBuiltIn = (lastMuzoIdx >= 0 ? sources.slice(lastMuzoIdx + 1) : sources).map(runCustom);
+  const runs = [...beforeBuiltIn, ...(builtInRun ? [builtInRun] : []), ...afterBuiltIn];
   const answers: (ResolvedAddonStream | null | undefined)[] = runs.map(() => undefined);
   return new Promise((resolve) => {
+    let resolved = false;
+    const finish = (value: ResolvedAddonStream | null) => {
+      if (resolved) return;
+      resolved = true;
+      if (value) {
+        clearLosslessMiss(target.videoId);
+      } else {
+        noteLosslessMiss(target.videoId, { kind: 'not_found' });
+      }
+      resolve(value);
+    };
     const settle = () => {
       // The highest-ranked acceptable answer, once everything ranked above it has answered.
       for (let i = 0; i < answers.length; i++) {
         const answer = answers[i];
         if (answer === undefined) return;
-        if (answer && !answer.belowRequest) return resolve(answer);
+        if (answer && !answer.belowRequest) return finish(answer);
       }
       // GRIFFIN: compare quality across addons only among same-recording peers
       const scored = answers.flatMap((answer) => (answer?.match ? [{ match: answer.match, stream: answer }] : []));
       if (scored.length) {
         const picked = selectBestAvailable(scored);
-        if (picked) return resolve(picked.stream);
+        if (picked) return finish(picked.stream);
       }
       let best: ResolvedAddonStream | null = null;
       for (const answer of answers) if (answer && (!best || isBetter(answer.format, best.format))) best = answer;
-      resolve(best);
+      finish(best);
     };
     runs.forEach((run, i) =>
       void run.then((answer) => {
@@ -420,7 +496,7 @@ export async function streamForKey(key: string, opts: { fresh?: boolean; forDown
 export async function searchAddons(query: string): Promise<{ key: string; row: AddonTrack; source: AddonConfig }[]> {
   // GRIFFIN: include verified built-in Tidal & Qobuz rows alongside custom addons
   await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
-  const sources = activeAddons();
+  const sources = activeAddons().filter((source) => !isMuzoUrl(source.baseUrl));
   const [builtInAnswers, customAnswers] = await Promise.all([
     searchBuiltInLossless(query),
     Promise.all(
@@ -449,13 +525,16 @@ export async function searchAddons(query: string): Promise<{ key: string; row: A
  */
 export async function warmAddonSearch(target: MatchTarget): Promise<void> {
   await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
-  // GRIFFIN: do not pre-warm addon searches for unnamed artists
-  if (!useAddons.getState().playFromAddons || isUnnamed(target.artist)) return;
+  // GRIFFIN: do not pre-warm addon searches for unnamed artists or >15m tracks
+  if (!useAddons.getState().playFromAddons || isUnnamed(target.artist) || exceedsSubstituteDurationLimit(target.durationSec)) return;
   const query = queries(target)[0];
   if (!query) return;
   // GRIFFIN: warm built-in lossless search cache alongside custom addons
   warmLosslessSearch(target);
-  for (const source of activeAddons()) void clientFor(source).search(query, target.title, target.artist ?? '').catch(() => {});
+  for (const source of activeAddons()) {
+    if (isMuzoUrl(source.baseUrl)) continue;
+    void clientFor(source).search(query, target.title, target.artist ?? '').catch(() => {});
+  }
 }
 
 /** Forgets completed lookups so an explicit retry asks the addons again. */

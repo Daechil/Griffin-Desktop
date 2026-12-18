@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, ipcMain, net, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
-import { sanitizeUserAgent } from '@bitchord/shared/griffin/addonUserAgent';
+import { defaultGriffinUserAgent, sanitizeUserAgent } from '@bitchord/shared/griffin/addonUserAgent';
 import { desktopT } from '../../i18n';
 import { settingsNow } from '../../tray';
 import {
@@ -13,6 +13,7 @@ import {
 import { LosslessManager } from './losslessManager';
 import { QOBUZ_APP_VERSION, QobuzProvider, TIDAL_APP_VERSION, TidalProvider } from './losslessProviders';
 import { LosslessConfigStore, type LosslessAuthMode, type LosslessProviderId } from './losslessStore';
+import { MuzoClient } from './muzoClient';
 import { ZARZ_DEFAULT_USER_AGENT } from './zarzProtocol';
 import { ZarzSession } from './zarzSession';
 
@@ -21,6 +22,7 @@ type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.W
 const ZARZ_PARTITION = 'persist:griffin-zarz';
 
 let manager: LosslessManager | null = null;
+let muzoClient: MuzoClient | null = null;
 let unsubBroadcast: Array<() => void> = [];
 
 function isProviderId(value: unknown): value is LosslessProviderId {
@@ -151,6 +153,14 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
   // Catalogue APIs (`tidal.com`, `qobuz.com`) send `Mornye/5.5.1` (or env override);
   // `ZarzSession` broker calls to `api.zarz.moe` send `Mornye/${appVersion}` by default.
   const catalogueUserAgent = () => sanitizeUserAgent(process.env.GRIFFIN_LOSSLESS_UA) ?? ZARZ_DEFAULT_USER_AGENT;
+  const muzoUserAgent = () =>
+    defaultGriffinUserAgent(typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0', process.platform);
+
+  muzoClient = new MuzoClient({
+    store,
+    fetchImpl: electronFetch,
+    userAgent: muzoUserAgent,
+  });
 
   const tidalSession = new ZarzSession({
     appVersion: TIDAL_APP_VERSION,
@@ -270,6 +280,47 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
     if (!fromPage(event) || !isProviderId(id) || typeof trackId !== 'string') return null;
     return manager?.stream(id, trackId, { foreground: parseForegroundOption(opts) }) ?? null;
   });
+
+  // GRIFFIN: Main-process Muzo (`data.kouzu.in`) personal API key & stream IPC (all gated by `fromPage(event)`).
+  ipcMain.handle('griffin-lossless:muzo-key-status', (event, configId: unknown) => {
+    if (!fromPage(event) || typeof configId !== 'string') return null;
+    return muzoClient?.getStatus(configId) ?? null;
+  });
+  ipcMain.handle('griffin-lossless:muzo-set-key', (event, configId: unknown, apiKey: unknown) => {
+    const emptyStatus = { hasKey: false, maskedHint: null, cooldownUntilMs: 0, lastPersistError: null };
+    if (!fromPage(event)) {
+      return { ok: false, error: 'unauthorized' as const, status: emptyStatus };
+    }
+    if (typeof configId !== 'string' || typeof apiKey !== 'string') {
+      return { ok: false, error: 'empty_or_invalid' as const, status: emptyStatus };
+    }
+    return muzoClient?.setKey(configId, apiKey) ?? { ok: false, error: 'storage_unavailable' as const, status: emptyStatus };
+  });
+  ipcMain.handle('griffin-lossless:muzo-delete-key', (event, configId: unknown) => {
+    if (!fromPage(event) || typeof configId !== 'string') return false;
+    return muzoClient?.deleteKey(configId) ?? false;
+  });
+  ipcMain.handle('griffin-lossless:muzo-test-key', (event, configId: unknown, opts: unknown) => {
+    if (!fromPage(event) || typeof configId !== 'string') return null;
+    const overrideKey =
+      opts && typeof opts === 'object' && typeof (opts as { apiKey?: unknown }).apiKey === 'string'
+        ? (opts as { apiKey: string }).apiKey
+        : undefined;
+    return muzoClient?.testKey(configId, overrideKey) ?? null;
+  });
+  ipcMain.handle('griffin-lossless:muzo-resolve-stream', (event, configId: unknown, videoId: unknown, opts: unknown) => {
+    if (!fromPage(event) || typeof configId !== 'string' || typeof videoId !== 'string') return null;
+    const rawOpts = opts && typeof opts === 'object' ? (opts as { expectedDurationSec?: unknown; lengthSlackSec?: unknown }) : {};
+    const expectedDurationSec =
+      typeof rawOpts.expectedDurationSec === 'number' && Number.isFinite(rawOpts.expectedDurationSec)
+        ? rawOpts.expectedDurationSec
+        : null;
+    const lengthSlackSec =
+      typeof rawOpts.lengthSlackSec === 'number' && Number.isFinite(rawOpts.lengthSlackSec)
+        ? rawOpts.lengthSlackSec
+        : undefined;
+    return muzoClient?.resolveStream(configId, videoId, { expectedDurationSec, lengthSlackSec }) ?? null;
+  });
 }
 
 /** Notifies the lossless manager when the main window gains focus (proactive 1h-throttled `renewEarly()` + auto-verify). */
@@ -282,4 +333,5 @@ export function disposeLossless(): void {
   for (const unsub of unsubBroadcast.splice(0)) unsub();
   manager?.dispose();
   manager = null;
+  muzoClient = null;
 }

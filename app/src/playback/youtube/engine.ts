@@ -23,7 +23,14 @@ import { isLossless, summary } from '@/addons/format';
 import { mimeTypeFor, MEDIA_SCHEME, proxied } from '@/addons/media';
 import { addonStreamFor, clearAddonLookups, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { activeAddons, ensureAddonsLoaded, lengthSlackSec, useAddons } from '@/addons/store';
-// GRIFFIN: built-in Tidal & Qobuz lossless active check for secondLook
+// GRIFFIN: built-in Tidal & Qobuz lossless active check, session failure LRU, 15m cutoff, and miss reasons
+import {
+  clearLosslessMiss,
+  clearSessionFailuresForTrack,
+  exceedsSubstituteDurationLimit,
+  noteLosslessMiss,
+  noteSessionSourceFailed,
+} from '@/griffin/lossless/losslessResolve';
 import { ensureLosslessLoaded, hasActiveLosslessProviders } from '@/griffin/lossless/losslessStore';
 import {
   allowUpgrades,
@@ -190,7 +197,13 @@ export class YouTubeEngine {
   /** An addon stream is loaded: Shaka's requests go through bitchord-media:// (addons/media.ts). */
   private proxyMedia = false;
   /** The addon stream playing, for recovering from its failure. */
-  private addonPlaying: { key: string; meta: TrackMeta | null; retried: boolean } | null = null;
+  private addonPlaying: {
+    key: string;
+    configId: string;
+    sourceName: string;
+    meta: TrackMeta | null;
+    retried: boolean;
+  } | null = null;
   /** A YouTube Music track playing YouTube's own copy: what a second look searches with, and the bitrate it has to beat. */
   private onYouTube: { videoId: string; meta: TrackMeta; kbps: number | null } | null = null;
   /** A local downloaded audio file is attached directly to this.audio (Shaka detached). */
@@ -620,7 +633,10 @@ export class YouTubeEngine {
     void this.secondLook(pending.videoId, pending.meta, pending.kbps, pending.inFlight, false);
   }
 
-  /** The addon's copy, played; null when it wouldn't play, so YouTube does (and no second look tries it again). */
+  /**
+   * The addon's copy, played; fails over across verified CDN mirrors and remaining un-failed
+   * lossless sources (Muzo -> Tidal -> Qobuz -> ...) before falling back to YouTube.
+   */
   private async playAddon(
     player: shaka.Player,
     videoId: string,
@@ -631,16 +647,41 @@ export class YouTubeEngine {
     generation: number,
     started: number,
   ): Promise<LoadedTrack | null> {
-    try {
-      const track = await this.startAddonStream(player, videoId, resolved, meta, startSec, autoplay, generation);
-      trackLog.i(`playing from ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`, videoId);
-      return track;
-    } catch (error) {
-      if (error instanceof SupersededError) throw error;
-      trackLog.w(`${resolved.sourceName} wouldn't play (${describe(error)}); playing from YouTube`, videoId);
-      refuseUpgrades(videoId);
-      return null;
+    const target = targetOf(meta, videoId);
+    let candidate: ResolvedAddonStream | null = resolved;
+    const maxFailovers = 5;
+    for (let attempt = 0; attempt < maxFailovers && candidate; attempt++) {
+      const urlsToTry = [candidate.url, ...(candidate.mirrors ?? [])];
+      let lastErr: unknown = null;
+      for (const candidateUrl of urlsToTry) {
+        try {
+          const track = await this.startAddonStream(
+            player,
+            videoId,
+            candidateUrl === candidate.url ? candidate : { ...candidate, url: candidateUrl },
+            meta,
+            startSec,
+            autoplay,
+            generation,
+          );
+          clearLosslessMiss(videoId);
+          trackLog.i(`playing from ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`, videoId);
+          return track;
+        } catch (error) {
+          if (error instanceof SupersededError) throw error;
+          lastErr = error;
+        }
+      }
+      trackLog.w(`${candidate.sourceName} wouldn't play (${describe(lastErr)}); trying next lossless source`, videoId);
+      noteSessionSourceFailed(target, candidate.configId);
+      noteLosslessMiss(videoId, { kind: 'source_error', sourceName: candidate.sourceName });
+      if (this.trackAbort?.signal.aborted || generation !== this.generation) return null;
+      candidate = await addonStreamFor(target, this.trackAbort?.signal).catch(() => null);
+      this.checkCurrent(generation);
     }
+    trackLog.w(`all lossless sources failed for '${meta.title}'; playing from YouTube`, videoId);
+    refuseUpgrades(videoId);
+    return null;
   }
 
   /**
@@ -666,6 +707,11 @@ export class YouTubeEngine {
     if (!byHand && upgradesRefused(videoId)) return false;
     // GRIFFIN: unnamed artist guard — keep YouTube original
     if (!isUpgradeAllowedForArtist(meta.artist)) return false;
+    // GRIFFIN: 15-minute (900s) automatic lossless substitution cutoff
+    if (!byHand && exceedsSubstituteDurationLimit(meta.durationSec)) {
+      noteLosslessMiss(videoId, { kind: 'duration_too_long', durationSec: meta.durationSec });
+      return false;
+    }
     // GRIFFIN: include built-in Tidal/Qobuz providers in secondLook active guard
     await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
     if (!useAddons.getState().playFromAddons || (!activeAddons().length && !hasActiveLosslessProviders())) return false;
@@ -676,7 +722,7 @@ export class YouTubeEngine {
     let swapped = false;
     try {
       for (let pass = 0; pass < 2; pass++) {
-        const found = await this.findBetter(videoId, meta, floor, pass === 0 ? inFlight : null, abort.signal);
+        const found = await this.findBetter(videoId, meta, floor, pass === 0 ? inFlight : null, abort.signal, byHand);
         if (!found || abort.signal.aborted || generation !== this.generation) return swapped;
         const result = await this.swapIn(videoId, meta, found);
         if (result === 'stopped') return swapped;
@@ -701,13 +747,26 @@ export class YouTubeEngine {
     floor: { kbps: number | null; servedBy: string | null },
     inFlight: Promise<ResolvedAddonStream | null> | null,
     signal: AbortSignal,
+    byHand = false,
   ): Promise<ResolvedAddonStream | null> {
     const dur = this.durationSec();
     const playingSec = dur > 0 ? Math.round(dur) : null;
     const durationSec = targetDuration(meta.durationSec, playingSec);
+    if (!byHand && exceedsSubstituteDurationLimit(durationSec)) {
+      noteLosslessMiss(videoId, { kind: 'duration_too_long', durationSec });
+      return null;
+    }
     const slack = lengthSlackSec();
     const refusal = (candidate: ResolvedAddonStream): string | null => {
       if (!sameRecording(candidate.durationSec, durationSec, slack)) {
+        if (candidate.durationSec != null && durationSec != null) {
+          noteLosslessMiss(videoId, {
+            kind: 'duration_mismatch',
+            sourceName: candidate.sourceName,
+            actualSec: candidate.durationSec,
+            expectedSec: durationSec,
+          });
+        }
         return `runs ${candidate.durationSec ?? '?'}s against ${durationSec ?? '?'}s playing, outside ±${slack}s`;
       }
       if (!worthSwapping(candidate.format, floor.kbps)) return `isn't enough better than ${floor.kbps ?? '?'} kbps`;
@@ -724,7 +783,10 @@ export class YouTubeEngine {
       trackLog.d(`${late.sourceName}'s ${summary(late.format)} ${why}; asking the others`, videoId);
       exclude = late.configId;
     }
-    const fresh = await addonStreamFor({ ...targetOf(meta, videoId), durationSec }, signal, { exclude });
+    const fresh = await addonStreamFor({ ...targetOf(meta, videoId), durationSec }, signal, {
+      exclude,
+      allowLongTrack: byHand,
+    });
     if (signal.aborted) return null;
     if (!fresh) {
       trackLog.d(`no better copy of '${meta.title}' on the addons`, videoId);
@@ -798,7 +860,7 @@ export class YouTubeEngine {
       this.current = null;
       this.direct = null;
       this.onYouTube = null;
-      this.addonPlaying = { key, meta, retried: false };
+      this.addonPlaying = { key, configId: stream.configId, sourceName: stream.sourceName, meta, retried: false };
 
       const nativeState = exclusive.state;
       const durationSec = meta?.durationSec ?? stream.durationSec ?? Math.round(nativeState.durationSec || 0);
@@ -861,6 +923,12 @@ export class YouTubeEngine {
       }
       if (merged === 'cancelled') return 'stopped';
       if (merged === 'failed') {
+        noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
+        noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
+        const fallback = await addonStreamFor(targetOf(meta, videoId), this.trackAbort?.signal).catch(() => null);
+        if (fallback) {
+          return this.swapIn(videoId, meta, fallback);
+        }
         refuseUpgrades(videoId);
         return 'stopped';
       }
@@ -872,12 +940,46 @@ export class YouTubeEngine {
     this.loading = true;
     trackLog.i(`upgrading to ${summary(stream.format)} from ${stream.sourceName} at ${at.toFixed(1)}s`, videoId);
     try {
-      const track = await this.startAddonStream(await this.ensurePlayer(), videoId, stream, meta, at, wasPlaying, generation);
-      this.onRecovered(track);
-      return 'swapped';
+      const urlsToTry = [stream.url, ...(stream.mirrors ?? [])];
+      let lastErr: unknown = null;
+      for (const candidateUrl of urlsToTry) {
+        try {
+          const track = await this.startAddonStream(
+            await this.ensurePlayer(),
+            videoId,
+            candidateUrl === stream.url ? stream : { ...stream, url: candidateUrl },
+            meta,
+            at,
+            wasPlaying,
+            generation,
+          );
+          clearLosslessMiss(videoId);
+          this.onRecovered(track);
+          return 'swapped';
+        } catch (err) {
+          if (err instanceof SupersededError) return 'stopped';
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('upgrade stream failed');
     } catch (error) {
       if (error instanceof SupersededError) return 'stopped';
-      trackLog.w(`the upgrade to ${stream.sourceName} wouldn't play (${describe(error)}); back to YouTube`, videoId);
+      trackLog.w(`the upgrade to ${stream.sourceName} wouldn't play (${describe(error)}); checking next lossless source`, videoId);
+      noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
+      noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
+      const next = await addonStreamFor(targetOf(meta, videoId), this.trackAbort?.signal).catch(() => null);
+      if (next && generation === this.generation) {
+        try {
+          const track = await this.startAddonStream(await this.ensurePlayer(), videoId, next, meta, at, wasPlaying, generation);
+          clearLosslessMiss(videoId);
+          this.onRecovered(track);
+          return 'swapped';
+        } catch (fallbackErr) {
+          if (fallbackErr instanceof SupersededError) return 'stopped';
+          noteSessionSourceFailed(targetOf(meta, videoId), next.configId);
+          noteLosslessMiss(videoId, { kind: 'source_error', sourceName: next.sourceName });
+        }
+      }
       refuseUpgrades(videoId);
       this.resumeOnYouTube(videoId, meta, at, wasPlaying);
       return 'stopped';
@@ -909,6 +1011,8 @@ export class YouTubeEngine {
     if (!on || this.loading || useUpgrades.getState().upgrading.includes(on.videoId)) return null;
     unpin(on.videoId);
     allowUpgrades(on.videoId);
+    clearSessionFailuresForTrack(targetOf(on.meta, on.videoId));
+    clearLosslessMiss(on.videoId);
     clearAddonLookups();
     trackLog.i('upgrade asked for by hand', on.videoId);
     const swapped = await this.secondLook(on.videoId, on.meta, on.kbps, null, true);
@@ -962,7 +1066,13 @@ export class YouTubeEngine {
     }
     this.proxyMedia = true;
     this.onYouTube = null;
-    this.addonPlaying = { key, meta, retried: this.addonPlaying?.key === key ? this.addonPlaying.retried : false };
+    this.addonPlaying = {
+      key,
+      configId: resolved.configId,
+      sourceName: resolved.sourceName,
+      meta,
+      retried: this.addonPlaying?.key === key && this.addonPlaying.configId === resolved.configId ? this.addonPlaying.retried : false,
+    };
     // Keep preloaded/paused decks muted during MSE/Shaka attach & seek so buffer init cannot click on startup.
     this.audio.muted = !autoplay;
 
@@ -1111,15 +1221,45 @@ export class YouTubeEngine {
       return;
     }
     this.addonPlaying = picked ? { ...playing, retried: true } : null;
-    // A substitute that broke isn't offered again this launch (refuseUpgrades).
-    if (!picked) refuseUpgrades(playing.key);
+    if (!picked) {
+      // Remember the broken source for this session so retries advance to the next lossless source before YouTube.
+      noteSessionSourceFailed(playing.meta ? targetOf(playing.meta, playing.key) : { videoId: playing.key }, playing.configId);
+      noteLosslessMiss(playing.key, { kind: 'source_error', sourceName: playing.sourceName });
+    }
     const reload: Promise<LoadedTrack> = picked
       ? streamForKey(playing.key, { fresh: true }).then(async (resolved) => {
           if (!resolved) throw new UnplayableError('The addon has no stream for this track');
           const generation = ++this.generation;
           return this.startAddonStream(await this.ensurePlayer(), playing.key, resolved, playing.meta, resumeAt, wasPlaying, generation);
         })
-      : this.load(playing.key, { startSec: resumeAt, autoplay: wasPlaying, meta: playing.meta, youtubeOnly: true });
+      : (async () => {
+          if (playing.meta) {
+            const target = targetOf(playing.meta, playing.key);
+            const next = await addonStreamFor(target).catch(() => null);
+            if (next) {
+              try {
+                const generation = ++this.generation;
+                const track = await this.startAddonStream(
+                  await this.ensurePlayer(),
+                  playing.key,
+                  next,
+                  playing.meta,
+                  resumeAt,
+                  wasPlaying,
+                  generation,
+                );
+                clearLosslessMiss(playing.key);
+                return track;
+              } catch (failoverErr) {
+                if (failoverErr instanceof SupersededError) throw failoverErr;
+                noteSessionSourceFailed(target, next.configId);
+                noteLosslessMiss(playing.key, { kind: 'source_error', sourceName: next.sourceName });
+              }
+            }
+          }
+          refuseUpgrades(playing.key);
+          return this.load(playing.key, { startSec: resumeAt, autoplay: wasPlaying, meta: playing.meta, youtubeOnly: true });
+        })();
     reload
       .then((track) => this.onRecovered(track))
       .catch((failure: unknown) => {

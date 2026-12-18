@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { maskMuzoKeyHint, validateMuzoApiKey } from '@bitchord/shared/griffin/muzo';
 import type { ZarzSessionStorage } from './zarzSession';
 
 export type LosslessProviderId = 'tidal' | 'qobuz';
@@ -21,6 +22,30 @@ export interface LosslessStoreFile {
   autoVerify: boolean;
   authMode: LosslessAuthMode;
   providers: Record<LosslessProviderId, LosslessProviderPersisted>;
+  /** Encrypted Muzo personal API keys indexed by addon configId (`safeStorage` ONLY). */
+  muzoKeys?: Record<string, Sealed>;
+}
+
+/** Renderer-safe Muzo key status; raw API keys are NEVER exposed outside Main. */
+export interface MuzoKeyStatus {
+  hasKey: boolean;
+  maskedHint: string | null;
+  cooldownUntilMs: number;
+  lastPersistError: string | null;
+}
+
+export type MuzoKeySaveError =
+  | 'empty_or_invalid'
+  | 'too_long'
+  | 'storage_unavailable'
+  | 'encrypt_failed'
+  | 'write_failed'
+  | 'unauthorized';
+
+export interface MuzoKeySaveResult {
+  ok: boolean;
+  error?: MuzoKeySaveError;
+  status: MuzoKeyStatus;
 }
 
 export interface SafeStorageLike {
@@ -71,6 +96,22 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
     };
   };
 
+  const muzoKeys: Record<string, Sealed> = {};
+  if (obj.muzoKeys && typeof obj.muzoKeys === 'object' && !Array.isArray(obj.muzoKeys)) {
+    for (const [keyId, entry] of Object.entries(obj.muzoKeys)) {
+      if (
+        keyId.trim() &&
+        entry &&
+        typeof entry === 'object' &&
+        entry.sealed === true &&
+        typeof entry.data === 'string' &&
+        entry.data.length > 0
+      ) {
+        muzoKeys[keyId] = { sealed: true, data: entry.data };
+      }
+    }
+  }
+
   return {
     version: 1,
     autoVerify: obj.autoVerify === true,
@@ -79,6 +120,7 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
       tidal: readProvider('tidal', 0),
       qobuz: readProvider('qobuz', 1),
     },
+    ...(Object.keys(muzoKeys).length > 0 ? { muzoKeys } : {}),
   };
 }
 
@@ -223,6 +265,105 @@ export class LosslessConfigStore implements ZarzSessionStorage {
     this.flushToDisk();
   }
 
+  /** True when an encrypted Muzo API key blob is persisted for [configId] (even if keychain temporarily fails). */
+  hasMuzoKey(configId: string): boolean {
+    const id = configId.trim();
+    if (!id) return false;
+    const entry = this.data.muzoKeys?.[id];
+    return Boolean(entry && entry.sealed === true && entry.data.length > 0);
+  }
+
+  /**
+   * Decrypts a persisted Muzo API key inside Main process ONLY.
+   * Non-clobber: temporary keychain/decryption failures return null without deleting or overwriting disk state.
+   */
+  readMuzoKey(configId: string): string | null {
+    const id = configId.trim();
+    if (!id) return null;
+    const sealed = this.data.muzoKeys?.[id];
+    if (!sealed || sealed.sealed !== true || !sealed.data) return null;
+    if (!this.crypto.isEncryptionAvailable()) return null;
+    try {
+      const decrypted = this.crypto.decryptString(Buffer.from(sealed.data, 'base64')).trim();
+      return decrypted || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Renderer-safe Muzo key status snapshot containing ZERO raw secret material. */
+  getMuzoKeyStatus(configId: string, cooldownUntilMs = 0): MuzoKeyStatus {
+    const hasKey = this.hasMuzoKey(configId);
+    const decrypted = hasKey ? this.readMuzoKey(configId) : null;
+    return {
+      hasKey,
+      maskedHint: decrypted ? maskMuzoKeyHint(decrypted) : null,
+      cooldownUntilMs: Number.isFinite(cooldownUntilMs) && cooldownUntilMs > 0 ? cooldownUntilMs : 0,
+      lastPersistError: this._lastPersistError,
+    };
+  }
+
+  /**
+   * Encrypts and atomically persists a Muzo personal API key via `safeStorage`.
+   * Fail-closed & non-clobber: refuses plaintext storage and preserves any previously stored key on error.
+   */
+  saveMuzoKey(configId: string, rawKey: string): MuzoKeySaveResult {
+    const id = configId.trim();
+    if (!id || id.length > 128) {
+      return { ok: false, error: 'empty_or_invalid', status: this.getMuzoKeyStatus(id) };
+    }
+    const validation = validateMuzoApiKey(rawKey);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error, status: this.getMuzoKeyStatus(id) };
+    }
+    if (!this.crypto.isEncryptionAvailable()) {
+      this.setPersistError('OS secure storage unavailable for Muzo API key; existing key preserved');
+      return { ok: false, error: 'storage_unavailable', status: this.getMuzoKeyStatus(id) };
+    }
+    let encryptedBase64: string;
+    try {
+      encryptedBase64 = this.crypto.encryptString(validation.key).toString('base64');
+    } catch {
+      this.setPersistError('Failed to encrypt Muzo API key; existing key preserved');
+      return { ok: false, error: 'encrypt_failed', status: this.getMuzoKeyStatus(id) };
+    }
+
+    const nextData: LosslessStoreFile = {
+      ...this.data,
+      muzoKeys: {
+        ...(this.data.muzoKeys ?? {}),
+        [id]: { sealed: true, data: encryptedBase64 },
+      },
+    };
+    if (!this.writeDataToDisk(nextData)) {
+      return { ok: false, error: 'write_failed', status: this.getMuzoKeyStatus(id) };
+    }
+    this.data = nextData;
+    this.setPersistError(null);
+    return { ok: true, status: this.getMuzoKeyStatus(id) };
+  }
+
+  /** Removes a stored Muzo API key for [configId]; preserves existing state if disk write fails. */
+  deleteMuzoKey(configId: string): boolean {
+    const id = configId.trim();
+    if (!id || !this.data.muzoKeys?.[id]) return true;
+    const nextMuzoKeys = { ...this.data.muzoKeys };
+    delete nextMuzoKeys[id];
+    const nextData: LosslessStoreFile = {
+      version: this.data.version,
+      autoVerify: this.data.autoVerify,
+      authMode: this.data.authMode,
+      providers: this.data.providers,
+      ...(Object.keys(nextMuzoKeys).length > 0 ? { muzoKeys: nextMuzoKeys } : {}),
+    };
+    if (!this.writeDataToDisk(nextData)) {
+      return false;
+    }
+    this.data = nextData;
+    this.setPersistError(null);
+    return true;
+  }
+
   private setPersistError(message: string | null): void {
     if (this._lastPersistError === message) return;
     this._lastPersistError = message;
@@ -245,13 +386,19 @@ export class LosslessConfigStore implements ZarzSessionStorage {
   }
 
   private flushToDisk(): void {
+    this.writeDataToDisk(this.data);
+  }
+
+  private writeDataToDisk(nextData: LosslessStoreFile): boolean {
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const tmpPath = `${this.filePath}.tmp`;
-      writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+      writeFileSync(tmpPath, JSON.stringify(nextData, null, 2), { mode: 0o600 });
       renameSync(tmpPath, this.filePath);
+      return true;
     } catch {
       this.setPersistError('Failed to write lossless settings file to disk');
+      return false;
     }
   }
 }

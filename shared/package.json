@@ -9,6 +9,7 @@
     "./griffin": "./src/griffin/brand.ts",
     "./griffin/addonUserAgent": "./src/griffin/addonUserAgent.ts",
     "./griffin/claudeKey": "./src/griffin/claudeKey.ts",
+    "./griffin/muzo": "./src/griffin/muzo.ts",
     "./i18n": "./src/i18n/index.ts"
   },
   "scripts": {

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { desktop } from '@/desktop';
+import { clearSessionFailuresForSource } from './losslessState';
 import type {
   LosslessAuthMode,
   LosslessNotice,
@@ -41,7 +42,10 @@ export const useGriffinLossless = create<GriffinLosslessState>()((set) => {
   return {
     loaded: !api(),
     snapshot: null,
-    setEnabled: async (id, enabled) => apply((await api()?.setEnabled(id, enabled)) ?? null),
+    setEnabled: async (id, enabled) => {
+      clearSessionFailuresForSource(`lossless:${id}`);
+      apply((await api()?.setEnabled(id, enabled)) ?? null);
+    },
     setAutoVerify: async (on) => apply((await api()?.setAutoVerify(on)) ?? null),
     setAuthMode: async (mode) => apply((await api()?.setAuthMode(mode)) ?? null),
     verify: async (id) => apply((await api()?.verify(id)) ?? null),

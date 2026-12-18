@@ -182,6 +182,16 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       ipcRenderer.invoke('griffin-lossless:search', id, query, limit, opts),
     stream: (id: string, trackId: string, opts?: { foreground?: boolean }) =>
       ipcRenderer.invoke('griffin-lossless:stream', id, trackId, opts),
+    muzoKeyStatus: (configId: string) => ipcRenderer.invoke('griffin-lossless:muzo-key-status', configId),
+    muzoSetKey: (configId: string, apiKey: string) => ipcRenderer.invoke('griffin-lossless:muzo-set-key', configId, apiKey),
+    muzoDeleteKey: (configId: string) => ipcRenderer.invoke('griffin-lossless:muzo-delete-key', configId),
+    muzoTestKey: (configId: string, opts?: { apiKey?: string }) =>
+      ipcRenderer.invoke('griffin-lossless:muzo-test-key', configId, opts),
+    muzoResolveStream: (
+      configId: string,
+      videoId: string,
+      opts?: { expectedDurationSec?: number | null; lengthSlackSec?: number },
+    ) => ipcRenderer.invoke('griffin-lossless:muzo-resolve-stream', configId, videoId, opts),
     onChange: (callback: (snapshot: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('griffin-lossless:change', handler);

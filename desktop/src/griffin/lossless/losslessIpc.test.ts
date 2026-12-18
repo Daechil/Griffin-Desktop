@@ -211,6 +211,43 @@ describe('losslessIpc hardening (P1-6, P2-2)', () => {
       // Untrusted sender is still blocked by fromPage()
       fromPage.mockReturnValueOnce(false);
       expect(await searchHandler!({ sender: {} }, 'qobuz', 'hello', 5, { foreground: false })).toEqual([]);
+
+      // GRIFFIN: All 5 Muzo IPC handlers MUST enforce fromPage(event)
+      const muzoStatusHandler = state.ipcHandlers.get('griffin-lossless:muzo-key-status')!;
+      const muzoSetHandler = state.ipcHandlers.get('griffin-lossless:muzo-set-key')!;
+      const muzoDeleteHandler = state.ipcHandlers.get('griffin-lossless:muzo-delete-key')!;
+      const muzoTestHandler = state.ipcHandlers.get('griffin-lossless:muzo-test-key')!;
+      const muzoResolveHandler = state.ipcHandlers.get('griffin-lossless:muzo-resolve-stream')!;
+      expect(muzoStatusHandler).toBeDefined();
+      expect(muzoSetHandler).toBeDefined();
+      expect(muzoDeleteHandler).toBeDefined();
+      expect(muzoTestHandler).toBeDefined();
+      expect(muzoResolveHandler).toBeDefined();
+
+      fromPage.mockReturnValue(false);
+      expect(await muzoStatusHandler({ sender: {} }, 'muzo-1')).toBeNull();
+      expect(await muzoSetHandler({ sender: {} }, 'muzo-1', 'mz_secret_123456')).toMatchObject({
+        ok: false,
+        error: 'unauthorized',
+      });
+      expect(await muzoDeleteHandler({ sender: {} }, 'muzo-1')).toBe(false);
+      expect(await muzoTestHandler({ sender: {} }, 'muzo-1')).toBeNull();
+      expect(await muzoResolveHandler({ sender: {} }, 'muzo-1', 'vid123')).toBeNull();
+
+      // Trusted sender saves key and gets renderer-safe status (never raw key)
+      fromPage.mockReturnValue(true);
+      const setRes = (await muzoSetHandler({ sender: {} }, 'muzo-1', 'mz_ipc_secret_9876')) as {
+        ok: boolean;
+        status: { hasKey: boolean; maskedHint: string | null };
+      };
+      expect(setRes.ok).toBe(true);
+      expect(setRes.status.hasKey).toBe(true);
+      expect(setRes.status.maskedHint).toBe('••••9876');
+      expect(JSON.stringify(setRes)).not.toContain('mz_ipc_secret_9876');
+
+      const statusRes = await muzoStatusHandler({ sender: {} }, 'muzo-1');
+      expect(JSON.stringify(statusRes)).not.toContain('mz_ipc_secret_9876');
+      expect(await muzoDeleteHandler({ sender: {} }, 'muzo-1')).toBe(true);
     } finally {
       disposeLossless();
       rmSync(dir, { recursive: true, force: true });

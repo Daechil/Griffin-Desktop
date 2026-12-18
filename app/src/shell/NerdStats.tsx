@@ -6,8 +6,9 @@ import type { AutoDJSnapshot } from '@/playback/automix';
 import type { analyzer as Analyzer } from '@/playback/automix/analysis/analyzer';
 import type { NowPlaying } from '@/state/player';
 import { usePlayer } from '@/state/player';
-// GRIFFIN: i18n
-import { t as i18nT, useT } from '@/i18n';
+// GRIFFIN: lossless miss reason display & i18n
+import { formatLosslessMissReason, useLosslessMiss } from '@/griffin/lossless/losslessResolve';
+import { t as i18nT, useLocale, useT } from '@/i18n';
 
 /**
  * Stats for nerds, under the artist in the full-screen player (the phone's
@@ -16,6 +17,7 @@ import { t as i18nT, useT } from '@/i18n';
  */
 export function NerdStats() {
   const t = useT();
+  useLocale((s) => s.locale);
   const show = usePlayer((s) => s.showNerdStats);
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const automix = usePlayer((s) => s.automix);
@@ -23,8 +25,11 @@ export function NerdStats() {
   const desktopSettings = useDesktopSettings();
   const bitPerfectPref = Boolean(desktopSettings.data?.bitPerfectAudio);
   const upgrading = useUpgrades((s) => !!nowPlaying && s.upgrading.includes(nowPlaying.videoId));
+  const missReason = useLosslessMiss((s) => (nowPlaying ? (s.byVideoId[nowPlaying.videoId] ?? null) : null));
   if (!show || !nowPlaying) return null;
   const stream = describeStream(nowPlaying);
+  const losslessNotApplied = !upgrading && nowPlaying.stream !== null && nowPlaying.stream.mode !== 'addon' && nowPlaying.stream.mode !== 'local';
+  const missLine = losslessNotApplied && missReason ? t('stats.losslessMissPrefix', { reason: formatLosslessMissReason(missReason) }) : null;
   const exclusiveLine = exclusive?.active
     ? [
         'Bit-Perfect WASAPI',
@@ -44,6 +49,11 @@ export function NerdStats() {
         {/* The phone's "Upgrading Quality": a second look is running on the addons. */}
         {upgrading && (bitPerfectPref ? t('stats.upgradingBitPerfect') : t('stats.upgradingQuality'))}
       </span>
+      {missLine && (
+        <span className="truncate text-tertiary" data-testid="nerd-stats-lossless-miss">
+          {missLine}
+        </span>
+      )}
       {exclusiveLine && <span className="truncate text-emerald-300/85">{exclusiveLine}</span>}
       {automix && <AutomixLine videoId={nowPlaying.videoId} />}
     </div>
