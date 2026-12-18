@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type DetailedHTMLProps, type HTMLAttributes, type ReactNode } from 'react';
+import { desktop } from '@/desktop';
 import { LyricClock } from '@/lyrics/clock';
 import { endMs, isGap, type LyricLine, type LyricWord } from '@/lyrics/model';
 import { adjustedLyricsPositionMs, adjustedLyricsSeekTargetSec, useLyricsSettings } from '@/lyrics/settings';
@@ -30,6 +31,10 @@ export interface GriffinLyricsViewProps {
   onRetranslate?: () => void;
   /** Optional seek callback override (primarily for tests); defaults to `usePlayer.getState().seek`. */
   onSeek?: (sec: number) => void;
+  /** Clears top window controls + hover provider picker in non-macOS side panels. */
+  avoidWindowControls?: boolean;
+  /** Video overlay dark glass mode raises the floating capsule, requiring extra bottom room. */
+  darkSurface?: boolean;
 }
 
 interface WordSpanRef {
@@ -124,6 +129,10 @@ const READING_SIZE_CLASSES: Record<SubLineSize, string> = {
   2: 'text-[14.5px] leading-[1.4]',
 };
 
+/** Top/bottom edge fade mask for full-screen lyrics, matching AmLyricsHost's smooth scroll edges. */
+const FULL_LYRICS_FADE_MASK_CLASS =
+  '[mask-image:linear-gradient(180deg,transparent_0px,#000_48px,#000_calc(100%-88px),transparent_100%)] [-webkit-mask-image:linear-gradient(180deg,transparent_0px,#000_48px,#000_calc(100%-88px),transparent_100%)]';
+
 /**
  * Option B Hybrid React lyrics renderer:
  * Reuses upstream `LyricsResult.lines` + `LyricClock` + `offsetMs` with an
@@ -143,6 +152,8 @@ export function GriffinLyricsView({
   loading = false,
   onRetranslate,
   onSeek,
+  avoidWindowControls,
+  darkSurface = false,
 }: GriffinLyricsViewProps) {
   const t = useT();
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -387,6 +398,11 @@ export function GriffinLyricsView({
     ? 'text-[#6e6e73]'
     : 'text-white/55';
 
+  const hasWindowControlsClearance =
+    !full && (avoidWindowControls ?? Boolean(desktop?.windowControls && desktop.platform !== 'darwin'));
+  const topPaddingClass = hasWindowControlsClearance ? 'pt-24' : 'pt-14';
+  const bottomPaddingClass = darkSurface ? 'pb-32' : 'pb-24';
+
   return (
     <div
       ref={scrollerRef}
@@ -394,7 +410,7 @@ export function GriffinLyricsView({
       data-light={isLightPanel ? '' : undefined}
       data-full={full ? '' : undefined}
       data-no-blur={noBlur ? '' : undefined}
-      className={`griffin-lyrics-view relative flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pt-14 pb-24 ${surfaceTone}`}
+      className={`griffin-lyrics-view relative flex min-h-0 flex-1 flex-col overflow-y-auto px-5 ${topPaddingClass} ${bottomPaddingClass} ${surfaceTone}${full ? ` ${FULL_LYRICS_FADE_MASK_CLASS}` : ''}`}
       style={{ fontFamily: "'BitChord SF Pro Display', 'Pretendard', 'DM Sans', system-ui, sans-serif" }}
       onWheel={() => {
         manualScrollUntilRef.current = performance.now() + 4_000;

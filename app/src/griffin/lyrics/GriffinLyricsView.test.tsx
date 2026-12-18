@@ -1,26 +1,31 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { line, type LyricLine } from '@/lyrics/model';
 import { useLyricsSettings } from '@/lyrics/settings';
+import { setKaraokeOn, useKaraoke } from '@/playback/karaoke/store';
+import { usePlayer } from '@/state/player';
 import { GriffinLyricsView } from './GriffinLyricsView';
 import type { GriffinLineOverlay } from './types';
 
 // Mock @uimaxbai/am-lyrics side-effect import so happy-dom doesn't load Lit web component bundle
 vi.mock('@uimaxbai/am-lyrics/am-lyrics.js', () => ({}));
 
-const { mockTranslate, mockReading, mockGetStatus, mockFurigana, mockExplainSong } = vi.hoisted(() => ({
-  mockTranslate: vi.fn(),
-  mockReading: vi.fn(),
-  mockGetStatus: vi.fn(),
-  mockFurigana: vi.fn(),
-  mockExplainSong: vi.fn(),
-}));
-
-vi.mock('@/desktop', () => ({
-  desktop: {
+const { mockTranslate, mockReading, mockGetStatus, mockFurigana, mockExplainSong, mockDesktop } = vi.hoisted(() => {
+  const mockTranslate = vi.fn();
+  const mockReading = vi.fn();
+  const mockGetStatus = vi.fn();
+  const mockFurigana = vi.fn();
+  const mockExplainSong = vi.fn();
+  const mockDesktop: {
+    platform: string;
+    windowControls?: { minimize: () => void; maximize: () => void; close: () => void };
+    griffinClaude: Record<string, unknown>;
+  } = {
     platform: 'win32',
+    windowControls: undefined,
     griffinClaude: {
       getStatus: (...args: unknown[]) => mockGetStatus(...args),
       setEnabled: vi.fn().mockResolvedValue(true),
@@ -42,14 +47,19 @@ vi.mock('@/desktop', () => ({
       getStoredBackground: vi.fn(),
       nativeName: vi.fn(),
     },
-  },
+  };
+  return { mockTranslate, mockReading, mockGetStatus, mockFurigana, mockExplainSong, mockDesktop };
+});
+
+vi.mock('@/desktop', () => ({
+  desktop: mockDesktop,
 }));
 
 vi.mock('@/lib/usePageTint', () => ({
   useIsDarkTheme: () => true,
 }));
 
-import { LyricsView } from '@/shell/LyricsPanel';
+import { LyricsPanel, LyricsView } from '@/shell/LyricsPanel';
 import { useGriffinTranslationSettings } from './translationSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,8 +69,13 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
+  mockDesktop.platform = 'win32';
+  mockDesktop.windowControls = undefined;
   useLyricsSettings.setState({ offsetMs: 0 });
   useGriffinTranslationSettings.getState().reset();
+  setKaraokeOn(false);
+  useKaraoke.setState({ on: false, status: 'off', singable: null });
+  usePlayer.setState({ nowPlaying: null, status: 'idle', automix: false, crossfadeSec: 0 });
   mockGetStatus.mockReset();
   mockTranslate.mockReset();
   mockReading.mockReset().mockResolvedValue({ ok: false });
@@ -584,5 +599,257 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(mockExplainSong).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears Windows/Linux side-panel window controls + ProviderPicker and offsets KaraokeNote (D-1)', async () => {
+    const winControls = { minimize: vi.fn(), maximize: vi.fn(), close: vi.fn() };
+    mockDesktop.platform = 'win32';
+    mockDesktop.windowControls = winControls;
+
+    // 1. Windows side panel (!full): GriffinLyricsView uses pt-24 so status banner & Retranslate button stay below ProviderPicker
+    act(() => {
+      root.render(
+        <GriffinLyricsView
+          lines={sampleLines}
+          overlays={sampleOverlays}
+          trackId="d1-win"
+          full={false}
+          paused={true}
+          isLightPanel={false}
+          subLineSize={1}
+          statusMessage="한국어 번역"
+          onRetranslate={vi.fn()}
+        />,
+      );
+    });
+    const winView = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement;
+    expect(winView.className).toContain('pt-24');
+    expect(winView.className).not.toContain('pt-14');
+
+    // 2. macOS side panel: no top-11 window controls -> keeps pt-14
+    mockDesktop.platform = 'darwin';
+    act(() => {
+      root.render(
+        <GriffinLyricsView
+          lines={sampleLines}
+          overlays={sampleOverlays}
+          trackId="d1-mac"
+          full={false}
+          paused={true}
+          isLightPanel={false}
+          subLineSize={1}
+        />,
+      );
+    });
+    const macView = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement;
+    expect(macView.className).toContain('pt-14');
+    expect(macView.className).not.toContain('pt-24');
+
+    // 3. Full-screen mode on Windows keeps pt-14 (ProviderPicker is in-flow above lyrics)
+    mockDesktop.platform = 'win32';
+    act(() => {
+      root.render(
+        <GriffinLyricsView
+          lines={sampleLines}
+          overlays={sampleOverlays}
+          trackId="d1-full"
+          full={true}
+          paused={true}
+          isLightPanel={false}
+          subLineSize={1}
+        />,
+      );
+    });
+    const fullView = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement;
+    expect(fullView.className).toContain('pt-14');
+    expect(fullView.className).not.toContain('pt-24');
+
+    // 4. KaraokeNote inside LyricsPanel gets mt-11 in Windows side panel, and no mt-11 in full mode or on macOS
+    if (!('fonts' in document) || !document.fonts) {
+      Object.defineProperty(document, 'fonts', {
+        configurable: true,
+        value: { load: vi.fn().mockResolvedValue([]) },
+      });
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const lyricsSettings = useLyricsSettings.getState();
+    const order = lyricsSettings.order.filter((id) => !lyricsSettings.disabled.includes(id)).join(',');
+    const wordSyncedTtml =
+      '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.0" end="3.0"><span begin="1.0" end="2.0">抜錨</span> <span begin="2.0" end="3.0">を見て</span></p></div></body></tt>';
+    qc.setQueryData(
+      ['lyrics', 'karaoke-1', '抜錨', 'ナナホシ管弦楽団', null, null, order, lyricsSettings.preferSyllables],
+      {
+        source: 'apple',
+        ttml: wordSyncedTtml,
+        lines: sampleLines,
+      },
+    );
+    usePlayer.setState({
+      nowPlaying: {
+        videoId: 'karaoke-1',
+        title: '抜錨',
+        artist: 'ナナホシ管弦楽団',
+        artworkUrl: null,
+        durationSec: 200,
+        streamInfo: null,
+        stream: null,
+      },
+      status: 'playing',
+      automix: true,
+      crossfadeSec: 0,
+    });
+    useKaraoke.setState({ on: true, status: 'failed', singable: 'karaoke-1' });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <LyricsPanel variant="panel" paused={true} />
+        </QueryClientProvider>,
+      );
+    });
+    const winNote = host.querySelector('p[role="status"]') as HTMLElement | null;
+    expect(winNote).not.toBeNull();
+    expect(winNote!.className).toContain('mt-11');
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <LyricsPanel variant="full" paused={true} />
+        </QueryClientProvider>,
+      );
+    });
+    const fullNote = host.querySelector('p[role="status"]') as HTMLElement | null;
+    expect(fullNote).not.toBeNull();
+    expect(fullNote!.className).not.toContain('mt-11');
+
+    mockDesktop.platform = 'darwin';
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <LyricsPanel variant="panel" paused={true} />
+        </QueryClientProvider>,
+      );
+    });
+    const macNote = host.querySelector('p[role="status"]') as HTMLElement | null;
+    expect(macNote).not.toBeNull();
+    expect(macNote!.className).not.toContain('mt-11');
+  });
+
+  it('lifts the floating AI capsule to bottom-16 only in darkSurface video overlay without affecting normal layouts (D-2)', async () => {
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    mockGetStatus.mockResolvedValue({ hasKey: true, keyRejected: false, modelGone: false, persistError: null });
+    mockTranslate.mockResolvedValue({
+      ok: true,
+      texts: ['닻을 올리는 걸 봐', '지금 당장', '바람을 타자'],
+      sourceLanguage: 'ja',
+      fromCache: false,
+    });
+
+    // Normal side panel keeps bottom-4 & pb-24
+    act(() => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          darkSurface={false}
+          trackId="d2-panel"
+          paused={true}
+        />,
+      );
+    });
+    const panelCapsule = host.querySelector('[data-lyrics-capsule]') as HTMLElement;
+    expect(panelCapsule.className).toContain('bottom-4');
+    expect(panelCapsule.className).not.toContain('bottom-16');
+
+    // Normal full-screen keeps bottom-4
+    act(() => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={true}
+          darkSurface={false}
+          trackId="d2-full"
+          paused={true}
+        />,
+      );
+    });
+    const fullCapsule = host.querySelector('[data-lyrics-capsule]') as HTMLElement;
+    expect(fullCapsule.className).toContain('bottom-4');
+    expect(fullCapsule.className).not.toContain('bottom-16');
+
+    // Full-screen video overlay (darkSurface) lifts capsule to bottom-16 & expands GriffinLyricsView bottom padding to pb-32
+    mockDesktop.platform = 'win32';
+    mockDesktop.windowControls = { minimize: vi.fn(), maximize: vi.fn(), close: vi.fn() };
+    act(() => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          darkSurface={true}
+          trackId="d2-video"
+          paused={true}
+        />,
+      );
+    });
+    const videoCapsule = host.querySelector('[data-lyrics-capsule]') as HTMLElement;
+    expect(videoCapsule.className).toContain('bottom-16');
+    expect(videoCapsule.className).not.toContain('bottom-4');
+
+    const translateBtn = host.querySelector('button[aria-label="번역"]') as HTMLButtonElement;
+    await act(async () => {
+      translateBtn.click();
+    });
+    await vi.waitFor(() => {
+      const view = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement | null;
+      expect(view).not.toBeNull();
+      expect(view!.className).toContain('pb-32');
+      // Video overlay uses flushTop ProviderPicker (top-2), so it should NOT add pt-24
+      expect(view!.className).toContain('pt-14');
+      expect(view!.className).not.toContain('pt-24');
+    });
+  });
+
+  it('applies top/bottom fade mask-image with -webkit-mask-image only in full mode on GriffinLyricsView (D-3)', () => {
+    act(() => {
+      root.render(
+        <GriffinLyricsView
+          lines={sampleLines}
+          overlays={sampleOverlays}
+          trackId="d3-full"
+          full={true}
+          paused={true}
+          isLightPanel={false}
+          subLineSize={1}
+        />,
+      );
+    });
+    const fullView = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement;
+    expect(fullView.className).toContain('[mask-image:linear-gradient(180deg,transparent_0px,#000_48px,#000_calc(100%-88px),transparent_100%)]');
+    expect(fullView.className).toContain('[-webkit-mask-image:linear-gradient(180deg,transparent_0px,#000_48px,#000_calc(100%-88px),transparent_100%)]');
+
+    act(() => {
+      root.render(
+        <GriffinLyricsView
+          lines={sampleLines}
+          overlays={sampleOverlays}
+          trackId="d3-panel"
+          full={false}
+          paused={true}
+          isLightPanel={false}
+          subLineSize={1}
+        />,
+      );
+    });
+    const panelView = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement;
+    expect(panelView.className).not.toContain('mask-image');
   });
 });

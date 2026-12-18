@@ -118,14 +118,14 @@ export function BuiltInLosslessSection() {
           );
         })}
 
-        <div className={`${settingsUi.row} gap-4`}>
-          <div className={settingsUi.rowText}>
+        <div className={`${settingsUi.row} flex-wrap gap-x-4 gap-y-2`}>
+          <div className={`${settingsUi.rowText} min-w-0 flex-1`}>
             <span>{t('lossless.verifyBothTitle')}</span>
             <span className={settingsUi.rowDetail}>{t('lossless.verifyBothDetail')}</span>
           </div>
           <button
             type="button"
-            className={settingsUi.primaryButton}
+            className={`${settingsUi.primaryButton} flex-none whitespace-nowrap`}
             disabled={bothVerified || verifying}
             onClick={() => void verifyAll()}
           >

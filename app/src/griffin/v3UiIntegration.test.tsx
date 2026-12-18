@@ -98,12 +98,17 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock('@uimaxbai/am-lyrics/am-lyrics.js', () => ({}));
+
 vi.mock('@/extension/useExtension', () => ({
   useExtension: () => ({ state: 'missing' as const }),
 }));
 
 import { setLocale } from '@/i18n';
 import AppearanceSettingsPage from '@/pages/AppearanceSettingsPage';
+import { FullScreenPlayer } from '@/shell/FullScreenPlayer';
+import { usePlayer } from '@/state/player';
+import { useUi } from '@/state/ui';
 import { BuiltInLosslessSection } from './lossless/BuiltInLosslessSection';
 import { resetLosslessStoreForTest, useGriffinLossless } from './lossless/losslessStore';
 import { LosslessVerifyHost } from './lossless/LosslessVerifyHost';
@@ -191,6 +196,8 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = '';
+  usePlayer.setState({ nowPlaying: null, status: 'idle', showNerdStats: false });
+  useUi.setState({ fullScreen: false, fullScreenPhase: 'closed', fullScreenPanel: null });
   setLocale('ko');
   localStorage.clear();
 });
@@ -986,5 +993,74 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       expect(mocks.griffinClaude.setApiKey).toHaveBeenCalledWith('sk-ant-api03-test-key-0000');
     });
     expect(host.textContent).not.toContain('기존 저장된 키는 유지했어요');
+  });
+
+  it('guards BuiltInLosslessSection verify-both row wrapping and expands FullScreenPlayer --art clearance when NerdStats is ON (D-4)', async () => {
+    const initialSnapshot = makeLosslessSnapshot();
+    useGriffinLossless.setState({ loaded: true, snapshot: initialSnapshot });
+
+    await act(async () => {
+      root.render(<BuiltInLosslessSection />);
+    });
+
+    const verifyBothBtn = findButton(host, 'Tidal + Qobuz 한 번에 인증');
+    expect(verifyBothBtn.className).toContain('flex-none');
+    expect(verifyBothBtn.className).toContain('whitespace-nowrap');
+
+    const verifyBothRow = verifyBothBtn.parentElement as HTMLElement;
+    expect(verifyBothRow.className).toContain('flex-wrap');
+    expect(verifyBothRow.className).toContain('gap-y-2');
+
+    const textCol = verifyBothRow.firstElementChild as HTMLElement;
+    expect(textCol.className).toContain('min-w-0');
+    expect(textCol.className).toContain('flex-1');
+
+    // FullScreenPlayer adjusts --art height headroom from 330px to 370px when showNerdStats is ON
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    usePlayer.setState({
+      nowPlaying: {
+        videoId: 'd4-track',
+        title: 'Test Track',
+        artist: 'Test Artist',
+        artworkUrl: null,
+        durationSec: 210,
+        streamInfo: '251 opus 141kbps via VISIONOS',
+        stream: {
+          codec: 'Opus',
+          sampleRateHz: 48000,
+          bitrateKbps: 141,
+          channels: 2,
+          itag: '251',
+          client: 'VISIONOS',
+          mode: 'direct',
+        },
+      },
+      status: 'paused',
+      showNerdStats: false,
+    });
+    useUi.setState({ fullScreen: true, fullScreenPhase: 'open', fullScreenPanel: null });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <FullScreenPlayer />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    const fsRootOff = host.querySelector('[data-full-screen]') as HTMLElement;
+    expect(fsRootOff).not.toBeNull();
+    expect(fsRootOff.className).toContain('calc(100dvh-330px)');
+    expect(fsRootOff.className).not.toContain('calc(100dvh-370px)');
+
+    await act(async () => {
+      usePlayer.setState({ showNerdStats: true });
+    });
+
+    const fsRootOn = host.querySelector('[data-full-screen]') as HTMLElement;
+    expect(fsRootOn.className).toContain('calc(100dvh-370px)');
+    expect(fsRootOn.className).not.toContain('calc(100dvh-330px)');
   });
 });

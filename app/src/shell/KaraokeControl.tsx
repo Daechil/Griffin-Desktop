@@ -45,7 +45,7 @@ export function KaraokeControl({ singable }: { singable: boolean }) {
 }
 
 /** Under the lyrics' header while Karaoke is on: why it can't cut, or that the mix is paused. */
-export function KaraokeNote({ singable }: { singable: boolean }) {
+export function KaraokeNote({ singable, className }: { singable: boolean; className?: string }) {
   const t = useT();
   const on = useKaraoke((s) => s.on);
   const status = useKaraoke((s) => s.status);
@@ -54,7 +54,7 @@ export function KaraokeNote({ singable }: { singable: boolean }) {
   const note =
     status === 'failed' ? t('player.karaokeFailed') : mixing ? t('player.karaokePausedMix') : null;
   return note ? (
-    <p className="px-6 pb-1 type-[400_12px/16px] text-secondary" role="status">
+    <p className={`px-6 pb-1 type-[400_12px/16px] text-secondary${className ? ` ${className}` : ''}`} role="status">
       {note}
     </p>
   ) : null;

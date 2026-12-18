@@ -560,6 +560,7 @@ export function LyricsView({
 
   const readingLongPress = bindLongPress(griffin.requestClaudeReadingOnce);
   const translateLongPress = bindLongPress(griffin.retranslateFresh);
+  const avoidWindowControls = !full && !darkSurface && hasSidePanelWindowControls();
 
   return (
     <div className="relative flex min-h-0 flex-1">
@@ -576,6 +577,8 @@ export function LyricsView({
           statusMessage={griffin.statusMessage}
           loading={griffin.translating || griffin.readingLoading || griffin.furiganaLoading}
           onRetranslate={griffin.retranslateFresh}
+          avoidWindowControls={avoidWindowControls}
+          darkSurface={darkSurface}
         />
       ) : (
         <AmLyricsHost
@@ -589,8 +592,13 @@ export function LyricsView({
       )}
 
       {/* A floating glass capsule over the lines, revealed with the provider
-          picker on hover; the same control in the side panel and full screen. */}
-      <div className="liquid-glass pointer-events-none absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-pill p-1 opacity-0 scale-[0.98] transition-[opacity,scale] duration-200 ease-out group-hover/panel:pointer-events-auto group-hover/panel:opacity-100 group-hover/panel:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 focus-within:scale-100">
+          picker on hover; the same control in the side panel and full screen.
+          In the full-screen video overlay (darkSurface), lift above the corner
+          controls / volume slider at bottom-5. */}
+      <div
+        data-lyrics-capsule=""
+        className={`liquid-glass pointer-events-none absolute ${darkSurface ? 'bottom-16' : 'bottom-4'} left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-pill p-1 opacity-0 scale-[0.98] transition-[opacity,scale] duration-200 ease-out group-hover/panel:pointer-events-auto group-hover/panel:opacity-100 group-hover/panel:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 focus-within:scale-100`}
+      >
         <button
           type="button"
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
@@ -683,8 +691,10 @@ function useUngranted(): string[] {
 
 const NO_STATES: Partial<Record<LyricsSourceId, SourceState>> = {};
 
-/** The desktop window controls take the top 44px on Windows and Linux; keep the picker clear of them. */
-const PANEL_TOP = desktop?.windowControls && desktop.platform !== 'darwin' ? 'top-11' : 'top-0';
+/** The desktop window controls take the top 44px on Windows and Linux; keep side-panel overlays clear of them. */
+function hasSidePanelWindowControls(): boolean {
+  return Boolean(desktop?.windowControls && desktop.platform !== 'darwin');
+}
 
 /** The provider picker: which provider these lyrics are from, and the others' answers for this track. */
 function ProviderPicker({
@@ -710,6 +720,7 @@ function ProviderPicker({
   const [settings, setSettings] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
   const label = current === 'local' ? t('stats.localStorage') : current ? sourceById(current)?.label : t('player.lyrics');
+  const panelTop = hasSidePanelWindowControls() ? 'top-11' : 'top-0';
 
   return (
     // Shown on hover: in full screen it sits quietly above the lines; in the
@@ -718,7 +729,7 @@ function ProviderPicker({
       className={
         full
           ? 'flex items-center justify-between pb-1 opacity-0 transition-opacity duration-200 group-hover/panel:opacity-100 focus-within:opacity-100'
-          : `pointer-events-none absolute inset-x-0 ${flushTop ? 'top-2' : PANEL_TOP} z-10 flex justify-center px-4 pt-1.5`
+          : `pointer-events-none absolute inset-x-0 ${flushTop ? 'top-2' : panelTop} z-10 flex justify-center px-4 pt-1.5`
       }
     >
       <div
@@ -973,7 +984,12 @@ export function LyricsPanel({
         flushTop={darkSurface}
         singable={singable}
       />
-      <KaraokeNote singable={singable} />
+      <KaraokeNote
+        singable={singable}
+        className={
+          full ? undefined : darkSurface ? 'mt-2 pt-1.5' : hasSidePanelWindowControls() ? 'mt-11 pt-1.5' : 'pt-1.5'
+        }
+      />
       {/* Only worth raising when nothing was found: then the hosts behind the extension might have it. */}
       {!holdingPrevious && ungranted.length > 0 && !displayResult && !lyrics.isFetching && (
         <PermissionNotice origins={ungranted} />
