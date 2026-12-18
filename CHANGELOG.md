@@ -8,7 +8,7 @@
 - 수동 릴리스 워크플로(.github/workflows/windows-release.yml)가 가장 위 항목의 태그와 본문을 자동으로 추출해 GitHub Release를 생성해요.
 -->
 
-## v3.0.0-beta.1 · 2026-12-17
+## v3.0.0-beta.1 · 2026-12-18
 
 > [BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) v1.11(Electron 45 + React 19 + TypeScript) 위로 Griffin Desktop을 전면 재구축한 첫 v3 베타 릴리스예요. 기존 Compose v2.x 소스는 `legacy-compose-v2` 브랜치에 보존되어 있어요.
 
@@ -31,6 +31,7 @@
 ### [UI · 현지화] 전체 한국어 해요체 · 영어 전환 · Pretendard · 다크 트레이
 - **한국어 해요체 UI & 즉시 언어 전환**: 렌더러, 시스템 트레이, 작업 표시줄, 다운로드·설정·오류 화면을 자연스러운 한국어 해요체로 현지화했고, **화면 및 모양**에서 한국어·영어를 바로 바꿀 수 있어요.
 - **Pretendard 서체 & Griffin 브랜딩**: 앱과 다크 트레이 팝업에 Pretendard(SIL OFL 1.1)를 번들하고, Griffin 아이콘 PNG·Discord 활동 표시·GPLv3 출처 고지를 정비했어요.
+- **화면 레이아웃 및 빈 상태 다듬기**: 비로그인 `/home` 화면과 빈 앨범 안내 문구를 개선하고, `1280×820` 창 크기에서 우측 사이드 패널이 겹치지 않도록 레이아웃을 조정했어요.
 
 ### [AI 가사] 번역 · 발음 · 일본어 후리가나 · 곡 해설
 - **Claude 보안 프록시 & Google 번역 폴백**: Anthropic API 키는 Electron Main에서 `safeStorage`로 암호화 관리해 렌더러·DOM에 노출되지 않으며, Haiku/Sonnet 번역과 월간 USD 예산 한도 초과·오류 시 Google 번역 자동 전환을 지원해요.
@@ -40,3 +41,4 @@
 ### [보안 · 패키징] IPC 가드 · 저장소 보호 · 라이선스 번들링
 - **보안 하드닝**: 모든 특권 IPC 핸들러에 `fromPage(event)` origin 검증을 적용하고, 인증 URL 허용 목록과 업데이트 다운로드 URL·SHA-256 검증을 강화했어요. OS 보안 저장소 오류 시 기존 API 키와 무손실 세션을 덮어쓰지 않고 보존해요.
 - **패키징 & 라이선스 검증**: `LICENSE`(GPLv3), `licenses/PRETENDARD_OFL_LICENSE.txt`(SIL OFL 1.1), Pretendard 폰트, 트레이·아이콘 에셋, WASAPI 네이티브 모듈 번들링을 자동 테스트로 검증해요.
+- **실행 경로 및 API 키 검증 보강**: `--user-data-dir` CLI 경로 지정을 지원하고, Claude API 키 저장 시 `sk-ant-` 접두사 형식을 검증해요.
