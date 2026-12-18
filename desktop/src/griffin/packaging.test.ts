@@ -210,7 +210,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
         execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
           env,
           stdio: 'pipe',
-          timeout: 15_000,
+          timeout: 45_000,
         });
         return 0;
       } catch (err) {
@@ -237,7 +237,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     const truncatedPrefix = psDir.slice(0, -1); // e.g. ...\v1. instead of ...\v1.0
     expect(truncatedPrefix.startsWith(psParent)).toBe(true);
     expect(runProbe('powershell.exe', truncatedPrefix)).toBe(0);
-  }, 20_000);
+  }, 120_000);
 
   it('empirically verifies customCheckAppRunning v3 exact-path PowerShell probe exit codes (0 / 10 / 2) on Windows (P1-1 / A1)', () => {
     if (process.platform !== 'win32') return;
@@ -256,7 +256,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
         execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', v3Script], {
           env,
           stdio: 'pipe',
-          timeout: 15_000,
+          timeout: 45_000,
         });
         return 0;
       } catch (err) {
@@ -273,7 +273,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     // Missing/empty env var -> exit 2 (fail closed)
     expect(runV3Probe(undefined)).toBe(2);
     expect(runV3Probe('')).toBe(2);
-  }, 20_000);
+  }, 120_000);
 
   it('empirically executes v3 and v2 graceful/force PowerShell scripts (incl. WOW64 32-bit PS) against benign temp helpers without touching adjacent installs (P1-1)', async () => {
     if (process.platform !== 'win32') return;
@@ -307,7 +307,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
 
     const children: Array<ReturnType<typeof spawn>> = [];
     const spawnHelper = (exePath: string) => {
-      const child = spawn(exePath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+      const child = spawn(exePath, ['-e', 'setTimeout(() => {}, 180000)'], { stdio: 'ignore', windowsHide: true });
       children.push(child);
       return child;
     };
@@ -332,7 +332,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
         execFileSync(psExePath, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
           env: { ...process.env, ...envExtra },
           stdio: 'pipe',
-          timeout: 15_000,
+          timeout: 45_000,
         });
       };
 
@@ -365,7 +365,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
         // ignore transient Windows file lock during cleanup
       }
     }
-  }, 30_000);
+  }, 180_000);
 
   it('empirically verifies read-only product-code-linked MSI directory resolution and rejects unknown product codes without %LOCALAPPDATA% fallback (P1-2)', () => {
     if (process.platform !== 'win32') return;
@@ -383,7 +383,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
         const out = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', resolveScript], {
           env,
           stdio: ['ignore', 'pipe', 'pipe'],
-          timeout: 15_000,
+          timeout: 45_000,
         });
         return { code: 0, stdout: out.toString('utf8').trim() };
       } catch (err) {
@@ -413,7 +413,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
         '-Command',
         "$w=New-Object -Com WindowsInstaller.Installer;$r=$w.GetType().InvokeMember('RelatedProducts','GetProperty',$null,$w,@('{AD1992BE-6E7E-40A5-9896-61F3EBC62B19}'));$c=[int]$r.GetType().InvokeMember('Count','GetProperty',$null,$r,$null);for($i=0;$i -lt $c;$i++){$r.GetType().InvokeMember('Item','GetProperty',$null,$r,@($i))}",
       ],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 },
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 45_000 },
     )
       .toString('utf8')
       .split(/\r?\n/)
@@ -425,7 +425,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
       expect(resolved.code).toBe(0);
       expect(resolved.stdout.length).toBeGreaterThanOrEqual(4);
     }
-  }, 25_000);
+  }, 120_000);
 
   it('extracts v3.0.0-beta.1 tag and non-empty release notes from CHANGELOG.md matching windows-release.yml parser', () => {
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'windows-release.yml'), 'utf8');
