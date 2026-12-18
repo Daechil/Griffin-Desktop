@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { validateClaudeApiKey, type ClaudeApiKeyValidationError } from '@bitchord/shared/griffin/claudeKey';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
 import { desktop } from '@/desktop';
 import { useT, type I18nKey } from '@/i18n';
@@ -69,7 +70,7 @@ export function ClaudeSettingsSection() {
 
   const [keyInput, setKeyInput] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
-  const [keyValidationError, setKeyValidationError] = useState<'empty_or_invalid' | 'too_long' | null>(null);
+  const [keyValidationError, setKeyValidationError] = useState<ClaudeApiKeyValidationError | null>(null);
   const [limitInput, setLimitInput] = useState('5');
 
   const refresh = useCallback(async () => {
@@ -102,15 +103,21 @@ export function ClaudeSettingsSection() {
     setKeyValidationError(null);
     // Clear raw key from React state immediately so failed saves never leave secret text in memory/DOM state.
     setKeyInput('');
+    const validation = validateClaudeApiKey(raw);
+    if (!validation.ok) {
+      setKeyValidationError(validation.error);
+      setKeyBusy(false);
+      return;
+    }
     try {
-      const res = await api.setApiKey(raw);
+      const res = await api.setApiKey(validation.key);
       if (res && res.status) {
         setStatus(res.status);
       }
       if (!res || !res.ok) {
-        if (res?.error === 'too_long') {
-          setKeyValidationError('too_long');
-        } else if (res?.error === 'empty_or_invalid' || !res) {
+        if (res?.error === 'too_long' || res?.error === 'invalid_prefix' || res?.error === 'empty_or_invalid') {
+          setKeyValidationError(res.error);
+        } else if (!res) {
           setKeyValidationError('empty_or_invalid');
         }
       }
@@ -227,7 +234,11 @@ export function ClaudeSettingsSection() {
             </div>
             {keyValidationError && (
               <p className="type-callout text-red">
-                {keyValidationError === 'too_long' ? t('aiLyrics.keyTooLong') : t('aiLyrics.keyInvalidChars')}
+                {keyValidationError === 'too_long'
+                  ? t('aiLyrics.keyTooLong')
+                  : keyValidationError === 'invalid_prefix'
+                    ? t('aiLyrics.keyInvalidPrefix')
+                    : t('aiLyrics.keyInvalidChars')}
               </p>
             )}
             {status?.keyRejected && (

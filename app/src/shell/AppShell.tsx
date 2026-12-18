@@ -72,6 +72,8 @@ export function AppShell() {
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
   const fullScreen = useUi((s) => s.fullScreen);
+  // GRIFFIN: reserve right-panel width in main scroll container while SidePanel is open so content never clips behind it.
+  const sidePanelOpen = useUi((s) => s.sidePanel !== null && !s.fullScreen);
   const [fullScreenMounted, setFullScreenMounted] = useState(fullScreen);
   if (fullScreen && !fullScreenMounted) setFullScreenMounted(true);
   useEffect(() => { if (!fullScreen) setFullScreenMounted(false); }, [fullScreen]);
@@ -162,9 +164,10 @@ export function AppShell() {
           <main
             ref={scrollRef}
             id="scrollable-page"
-            className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain pl-(--web-navigation-width) will-change-[scroll-position] [contain:strict] [scrollbar-gutter:stable] data-tint:bg-(--page-tint) data-tint:transition-[background-color] data-tint:duration-300 data-tint:ease-in max-sm:pt-(--mobile-top-bar-height) max-sm:pl-0"
+            data-panel-open={sidePanelOpen}
+            className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain pl-(--web-navigation-width) transition-[padding-right] duration-(--duration-panel) ease-panel will-change-[scroll-position] [contain:strict] [scrollbar-gutter:stable] md:data-[panel-open=true]:pr-(--side-panel-width) data-tint:bg-(--page-tint) data-tint:transition-[background-color,padding-right] data-tint:duration-300 data-tint:ease-in max-sm:pt-(--mobile-top-bar-height) max-sm:pl-0"
           >
-            <div ref={contentRef} className="min-h-full pb-[calc(var(--player-pill-height)+var(--player-bottom-offset)+40px)]">
+            <div ref={contentRef} className="@container min-h-full pb-[calc(var(--player-pill-height)+var(--player-bottom-offset)+40px)]">
               <Outlet />
             </div>
           </main>

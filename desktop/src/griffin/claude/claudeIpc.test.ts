@@ -194,4 +194,40 @@ describe('claudeIpc authorization & background lookup args (P2-1, P2-5)', () => 
       await getStoredBg(authorizedEvent, 'Blue Bird', 'Ikimonogakari', 'ko', CLAUDE_HAIKU, false, 12345),
     ).toBeNull();
   });
+
+  it('rejects non-sk-ant- keys via griffin-claude:set-api-key IPC while preserving existing valid key', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-ipc-prefix-'));
+    dirs.push(dir);
+    state.userDataDir = dir;
+
+    const authorizedEvent = { sender: { id: 1 } };
+    serveClaude(
+      () => null,
+      (ev) => (ev as { sender: { id: number } }).sender.id === 1,
+    );
+
+    const setKey = state.handlers.get('griffin-claude:set-api-key')!;
+    const getStatus = state.handlers.get('griffin-claude:get-status')!;
+
+    const saved = (await setKey(authorizedEvent, 'sk-ant-api03-test-key-0000')) as {
+      ok: boolean;
+      status: { hasKey: boolean };
+    };
+    expect(saved.ok).toBe(true);
+    expect(saved.status.hasKey).toBe(true);
+
+    state.encryptSpy.mockClear();
+    const rejected = (await setKey(authorizedEvent, 'not-a-valid-anthropic-key-123')) as {
+      ok: boolean;
+      error?: string;
+      status: { hasKey: boolean };
+    };
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toBe('invalid_prefix');
+    expect(rejected.status.hasKey).toBe(true);
+    expect(state.encryptSpy).not.toHaveBeenCalled();
+
+    const status = (await getStatus(authorizedEvent)) as { hasKey: boolean };
+    expect(status.hasKey).toBe(true);
+  });
 });

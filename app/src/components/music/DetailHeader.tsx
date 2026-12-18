@@ -65,9 +65,10 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightAct
       <div className="mx-(--body-gutter) pt-5 max-md:pt-4">
         <BackButton />
       </div>
-      {/* Artwork beside the headings, description and actions; stacked and centred below 768px. */}
-      <div className="mx-(--body-gutter) mb-10 grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-x-[34px] pt-5 [grid-template-areas:'artwork_headings'_'artwork_description'_'artwork_actions'] max-md:grid-cols-[1fr] max-md:grid-rows-[auto] max-md:justify-items-center max-md:pt-3 max-md:text-center max-md:[grid-template-areas:'artwork'_'headings'_'actions'_'description']">
-        <div className="relative w-[270px] self-start rounded-artwork-lg shadow-[0_10px_20px_0_var(--radiosityShadowColor)] [grid-area:artwork] max-lg:w-[220px] max-md:w-[min(270px,70vw)]">
+      {/* Artwork beside the headings, description and actions; stacked and centred below 768px or in narrow side-panel containers. */}
+      {/* GRIFFIN: container-responsive layout & min-w-0 guards so album header/description never clip behind SidePanel */}
+      <div className="mx-(--body-gutter) mb-10 grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-x-[34px] pt-5 [grid-template-areas:'artwork_headings'_'artwork_description'_'artwork_actions'] max-md:grid-cols-[1fr] max-md:grid-rows-[auto] max-md:justify-items-center max-md:pt-3 max-md:text-center max-md:[grid-template-areas:'artwork'_'headings'_'actions'_'description'] @max-[520px]:grid-cols-[1fr] @max-[520px]:grid-rows-[auto] @max-[520px]:justify-items-center @max-[520px]:pt-3 @max-[520px]:text-center @max-[520px]:[grid-template-areas:'artwork'_'headings'_'actions'_'description']">
+        <div className="relative w-[270px] self-start rounded-artwork-lg shadow-[0_10px_20px_0_var(--radiosityShadowColor)] [grid-area:artwork] max-lg:w-[220px] max-md:w-[min(270px,70vw)] @max-[740px]:w-[220px] @max-[520px]:w-[min(220px,100%)]">
           {info.thumbnail && (
             // A blurred copy behind the artwork: Apple's radiosity glow.
             <div className="absolute inset-0 -z-1 scale-88 opacity-30 blur-[20px] saturate-200" aria-hidden="true">
@@ -88,7 +89,7 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightAct
             <PlayingIndicator playing={isPlaying} className="pointer-events-none absolute right-3 bottom-3 z-2" />
           )}
         </div>
-        <div className="flex flex-col pt-[37px] [grid-area:headings] max-md:items-center max-md:pt-5">
+        <div className="flex min-w-0 flex-col pt-[37px] [grid-area:headings] max-md:items-center max-md:pt-5 @max-[520px]:items-center @max-[520px]:pt-5">
           <h1 className="flex items-center type-large-title-emphasized leading-[30px] max-md:justify-center">
             {info.title}
             {info.explicit && <ExplicitBadge size={16} />}
@@ -115,8 +116,8 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightAct
           <div className="mt-1 type-callout-emphasized text-secondary">{[info.subtitle, info.meta].filter(Boolean).join(' · ')}</div>
         </div>
         {info.description && (
-          <div className="mt-[38px] flex max-w-[440px] items-end type-body-tall text-secondary [grid-area:description] max-md:mt-5">
-            <p className={expanded ? 'min-w-0 whitespace-pre-line' : 'min-w-0 line-clamp-3'}>
+          <div className="mt-[38px] flex min-w-0 max-w-[440px] items-end type-body-tall text-secondary [grid-area:description] max-md:mt-5 @max-[520px]:mt-5">
+            <p className={expanded ? 'min-w-0 break-words whitespace-pre-line' : 'min-w-0 break-words line-clamp-3'}>
               <DescriptionText text={info.description} />
             </p>
             {!expanded && info.description.length > 180 && (
@@ -126,7 +127,7 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightAct
             )}
           </div>
         )}
-        <div className="mt-3.5 flex flex-wrap items-center gap-3.5 self-end [grid-area:actions] max-md:mt-5 max-md:justify-center">
+        <div className="mt-3.5 flex min-w-0 flex-wrap items-center gap-3.5 self-end [grid-area:actions] max-md:mt-5 max-md:justify-center @max-[520px]:mt-5 @max-[520px]:justify-center">
           <button className={detailButton.circle} aria-label={t('common.shuffle')} onClick={onShuffle} disabled={!canPlay}>
             <Shuffle size={18} strokeWidth={2.2} />
           </button>

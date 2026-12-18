@@ -24,12 +24,37 @@ export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
   );
 }
 
-export function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+// GRIFFIN: detect raw youtubei.js / InnerTube schema & parser exceptions so users never see internal English errors.
+const INNERTUBE_PARSER_ERROR_RE =
+  /expected node of any type|type mismatch|got itemsection|musiccarouselshelf|musictastebuildershelf|parsingerror|innertubeerror/i;
+
+export function isInnertubeParserError(error: unknown): boolean {
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? '');
+  return INNERTUBE_PARSER_ERROR_RE.test(raw);
+}
+
+export function LoadError({
+  error,
+  detail,
+  onRetry,
+}: {
+  error: unknown;
+  detail?: string;
+  onRetry: () => void;
+}) {
   const t = useT();
+  // GRIFFIN: prefer caller-provided localized detail or wrapped parser-error copy over raw internal exceptions.
+  const message =
+    detail ??
+    (isInnertubeParserError(error)
+      ? t('states.parserLoadError')
+      : error instanceof Error
+        ? error.message
+        : String(error));
   return (
     <div className={stateStyles.state}>
       <p className={stateStyles.title}>{t('states.loadErrorTitle')}</p>
-      <p className={stateStyles.detail}>{error instanceof Error ? error.message : String(error)}</p>
+      <p className={stateStyles.detail}>{message}</p>
       <button className={stateStyles.button} onClick={onRetry}>
         {t('common.retry')}
       </button>

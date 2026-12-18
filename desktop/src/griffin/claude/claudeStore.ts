@@ -1,5 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  cleanClaudeApiKey,
+  MAX_CLAUDE_API_KEY_CHARS,
+  validateClaudeApiKey,
+} from '@bitchord/shared/griffin/claudeKey';
 
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
@@ -27,6 +32,7 @@ export interface ClaudeStatus {
 
 export type ClaudeKeySaveError =
   | 'empty_or_invalid'
+  | 'invalid_prefix'
   | 'too_long'
   | 'storage_unavailable'
   | 'encrypt_failed'
@@ -39,7 +45,7 @@ export interface ClaudeKeySaveResult {
   status: ClaudeStatus;
 }
 
-export const MAX_CLAUDE_API_KEY_CHARS = 512;
+export { MAX_CLAUDE_API_KEY_CHARS };
 
 export interface ClaudeStoreOptions {
   filePath: string;
@@ -48,12 +54,7 @@ export interface ClaudeStoreOptions {
 
 /** Keeps only printable ASCII characters valid in an HTTP header (`!`..`~`). */
 export function cleanApiKey(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code >= 0x21 && code <= 0x7e) out += raw[i];
-  }
-  return out;
+  return cleanClaudeApiKey(raw);
 }
 
 function normalizeFile(raw: unknown): ClaudeStoreFile {
@@ -107,21 +108,14 @@ export class ClaudeKeyStore {
 
   /**
    * Stores a new API key. NEVER deletes an existing key (only `clearApiKey()` may delete) (A7).
-   * Rejects empty/non-ASCII-only or >512-char inputs while preserving the existing key intact.
+   * Rejects empty/non-ASCII, non-`sk-ant-` prefix, too-short, or >512-char inputs while preserving the existing key intact.
    */
   saveApiKey(rawKey: string): ClaudeKeySaveResult {
-    if (typeof rawKey !== 'string') {
-      return { ok: false, error: 'empty_or_invalid', status: this.getStatus() };
+    const validation = validateClaudeApiKey(rawKey);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error, status: this.getStatus() };
     }
-    if (rawKey.length > MAX_CLAUDE_API_KEY_CHARS) {
-      return { ok: false, error: 'too_long', status: this.getStatus() };
-    }
-    const trimmed = rawKey.trim();
-    const cleaned = cleanApiKey(trimmed);
-    // GRIFFIN (A7): trim outer whitespace only; reject mixed non-ASCII or internal whitespace before encrypting/saving.
-    if (!cleaned || cleaned !== trimmed) {
-      return { ok: false, error: 'empty_or_invalid', status: this.getStatus() };
-    }
+    const cleaned = validation.key;
 
     if (!this.crypto.isEncryptionAvailable()) {
       this.persistErrorMsg = 'OS secure storage unavailable; existing Claude API key preserved';

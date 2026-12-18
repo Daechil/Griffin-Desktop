@@ -239,6 +239,7 @@ export interface ClaudeNativeNameRequest {
 
 export type ClaudeKeySaveError =
   | 'empty_or_invalid'
+  | 'invalid_prefix'
   | 'too_long'
   | 'storage_unavailable'
   | 'encrypt_failed'

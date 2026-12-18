@@ -50,6 +50,8 @@ import {
   originOf,
   resolvePageOrigin,
 } from './griffin/ipcSecurity';
+// GRIFFIN: honor explicit --user-data-dir override for isolated smoke/test profiles
+import { resolveUserDataDir } from './griffin/userDataPath';
 
 
 /**
@@ -108,9 +110,17 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 // minutes. Measured: 273 MB → 123 MB in the page's process.
 app.commandLine.appendSwitch('js-flags', '--expose-gc');
 
-// GRIFFIN: keep app identity, AppUserModelId and userData (%APPDATA%\Griffin) separate from BitChord-PC.
+// GRIFFIN: keep app identity, AppUserModelId and userData (%APPDATA%\Griffin) separate from BitChord-PC,
+// while honoring an explicit --user-data-dir command-line override.
 app.setName(GRIFFIN_BRAND.appName);
-app.setPath('userData', join(app.getPath('appData'), DEV ? GRIFFIN_BRAND.musicDevDirName : GRIFFIN_BRAND.appName));
+app.setPath(
+  'userData',
+  resolveUserDataDir({
+    appDataDir: app.getPath('appData'),
+    dev: DEV,
+    commandLine: app.commandLine,
+  }),
+);
 if (process.platform === 'win32') app.setAppUserModelId(GRIFFIN_BRAND.appId);
 
 if (!app.requestSingleInstanceLock()) app.quit();

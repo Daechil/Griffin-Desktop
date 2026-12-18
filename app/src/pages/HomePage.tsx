@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
-import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
+import { isInnertubeParserError, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
 // GRIFFIN: i18n
@@ -56,10 +56,12 @@ export default function HomePage() {
   }
   // Only a failed first page replaces the feed; a later one is shown under it.
   if (home.isError && !home.data) {
+    // GRIFFIN: wrap raw InnerTube/youtubei.js parser exceptions on /home with a localized user-friendly message.
+    const detail = isInnertubeParserError(home.error) ? t('states.homeFeedLoadError') : undefined;
     return (
       <>
         <PageHeader title={t('nav.home')} />
-        <LoadError error={home.error} onRetry={() => void home.refetch()} />
+        <LoadError error={home.error} detail={detail} onRetry={() => void home.refetch()} />
       </>
     );
   }

@@ -114,7 +114,8 @@ export default function AlbumPage() {
         />
       ) : (
         <div className="mx-(--body-gutter) py-10 text-center type-body text-secondary">
-          {t('page.albumNoMatches', { query: searchQuery.trim() })}
+          {/* GRIFFIN: render dedicated empty-album message unless an active non-empty filter query matched 0 tracks */}
+          {normalizedQuery ? t('page.albumNoMatches', { query: searchQuery.trim() }) : t('page.albumNoTracks')}
         </div>
       )}
       <footer className={detailFooter}>

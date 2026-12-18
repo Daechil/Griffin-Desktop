@@ -211,10 +211,27 @@ describe('ClaudeKeyStore', () => {
     // Restore original for final checks
     expect(store.saveApiKey(existing).ok).toBe(true);
 
-    // 5) setApiKey wrapper also never deletes existing key
+    // 5) Non-sk-ant- prefix or too-short sk-ant- strings are rejected before encrypting while preserving existing key
+    encryptCalls = 0;
+    for (const badPrefix of [
+      'not-a-valid-anthropic-key-123',
+      'sk-proj-openai-dummy-key-0000',
+      'sk-ant-',
+      'sk-ant-12345',
+    ]) {
+      const prefixRes = store.saveApiKey(badPrefix);
+      expect(prefixRes.ok).toBe(false);
+      expect(prefixRes.error).toBe('invalid_prefix');
+      expect(prefixRes.status.hasKey).toBe(true);
+      expect(store.readApiKey()).toBe(existing);
+    }
+    expect(encryptCalls).toBe(0);
+
+    // 6) setApiKey wrapper also never deletes existing key
     expect(store.setApiKey('')).toBe(false);
     expect(store.setApiKey('가나다라')).toBe(false);
     expect(store.setApiKey('sk-ant-mixed 한글')).toBe(false);
+    expect(store.setApiKey('not-a-valid-anthropic-key-123')).toBe(false);
     expect(store.readApiKey()).toBe(existing);
     expect(store.getStatus().hasKey).toBe(true);
   });

@@ -928,4 +928,63 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
     expect(latestState.translationOn).toBe(false);
   });
+
+  it('enforces sk-ant- prefix in ClaudeSettingsSection without clearing an existing stored key', async () => {
+    mocks.griffinClaude.getStatus.mockResolvedValue({
+      hasKey: true,
+      keyRejected: false,
+      modelGone: false,
+      persistError: null,
+    });
+    mocks.griffinClaude.setApiKey.mockReset();
+    mocks.griffinClaude.setApiKey.mockResolvedValue({
+      ok: true,
+      status: { hasKey: true, keyRejected: false, modelGone: false, persistError: null },
+    });
+
+    await act(async () => {
+      root.render(<ClaudeSettingsSection />);
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('암호화되어 저장됨');
+    });
+
+    const keyInput = host.querySelector('input[type="password"]') as HTMLInputElement;
+    mocks.griffinClaude.setApiKey.mockClear();
+
+    // Reject non-sk-ant- ASCII input locally before IPC and preserve existing saved key
+    await act(async () => {
+      setInputValue(keyInput, 'not-a-valid-anthropic-key-123');
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(mocks.griffinClaude.setApiKey).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('sk-ant-');
+    expect(host.textContent).toContain('기존 저장된 키는 유지했어요');
+    expect(host.textContent).toContain('암호화되어 저장됨');
+    expect(keyInput.value).toBe('');
+
+    // Reject too-short sk-ant- prefix locally as well
+    await act(async () => {
+      setInputValue(keyInput, 'sk-ant-12345');
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(mocks.griffinClaude.setApiKey).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('sk-ant-');
+
+    // Valid sk-ant- dummy key passes validation and reaches IPC
+    await act(async () => {
+      setInputValue(keyInput, '  sk-ant-api03-test-key-0000  ');
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.griffinClaude.setApiKey).toHaveBeenCalledWith('sk-ant-api03-test-key-0000');
+    });
+    expect(host.textContent).not.toContain('기존 저장된 키는 유지했어요');
+  });
 });
