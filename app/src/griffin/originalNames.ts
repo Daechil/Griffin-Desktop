@@ -50,10 +50,19 @@ export type Tier3ResolverResult =
   | { kind: 'not_foreign' }
   | { kind: 'unavailable'; retryLater: boolean };
 
+export interface Tier3ExecutionContext {
+  provider: 'claude' | 'gemini';
+  model: string;
+  settingsGeneration?: number;
+}
+
+export type Tier3ContextProvider = () => Tier3ExecutionContext | null;
+
 export type Tier3Resolver = (
   title: string,
   artist: string,
   signal?: AbortSignal,
+  context?: Tier3ExecutionContext,
 ) => Promise<Tier3ResolverResult>;
 
 export interface OriginalNameCacheEntry {
@@ -314,6 +323,7 @@ let loadedMap: Map<string, OriginalNameCacheEntry> | null = null;
 const inFlight = new Map<string, InFlightEntry<unknown>>();
 const tier3FailedAt = new Map<string, number>();
 let tier3Resolver: Tier3Resolver | null = null;
+let tier3ContextProvider: Tier3ContextProvider | null = null;
 let activeExternal = 0;
 const externalQueue: ConcurrencyWaiter[] = [];
 
@@ -844,15 +854,26 @@ export async function fromYouTubeMusic(
   return res?.name ?? null;
 }
 
-/** Tier 3 hook (ready for Phase 4 Claude lookup). Never called on realtime playback paths. */
+/**
+ * Tier 3 hook (selected AI nativeName lookup). Never called on realtime playback paths.
+ * P2-05: Captures `(provider, model, settingsGeneration)` at call start and scopes `once`,
+ * success/negative cache, retry-cooldown state, and resolver invocation by provider/model.
+ * Existing Claude cache keys remain byte-for-byte unchanged; Gemini keys include model ID.
+ */
 export async function fromTier3(
   title: string,
   artist: string,
   signal?: AbortSignal,
 ): Promise<OriginalName | null> {
   if (!tier3Resolver || signal?.aborted) return null;
+  const ctx = tier3ContextProvider ? tier3ContextProvider() : null;
+  if (tier3ContextProvider && !ctx) return null;
   const takeList = [...takes(title, artist)].sort().join(',');
-  const key = `ai\0${cacheKey(title, artist)}\0${takeList}`;
+  // Keep existing Claude cache key unchanged; isolate Gemini per model ID.
+  const key =
+    ctx && ctx.provider === 'gemini'
+      ? `ai\0gemini\0${ctx.model}\0${cacheKey(title, artist)}\0${takeList}`
+      : `ai\0${cacheKey(title, artist)}\0${takeList}`;
   return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
     if (kept?.aiTitle != null) {
@@ -863,7 +884,9 @@ export async function fromTier3(
     }
     const failedAt = tier3FailedAt.get(key);
     if (failedAt !== undefined && Date.now() - failedAt < TIER3_RETRY_MS) return null;
-    const answer = await withExternalSlot(sharedSignal, () => tier3Resolver!(title, artist, sharedSignal));
+    const answer = await withExternalSlot(sharedSignal, () =>
+      tier3Resolver!(title, artist, sharedSignal, ctx ?? undefined),
+    );
     if (!answer || sharedSignal.aborted) return null;
     if (answer.kind === 'found') {
       const name: OriginalName = { title: answer.title, artist: answer.artist };
@@ -974,9 +997,13 @@ export async function forCrossCatalogue({
 
 // ── Configuration & Test Hooks ─────────────────────────────────────────────────
 
-/** Registers (or clears) the optional Tier 3 offline/non-realtime resolver (Phase 4 Claude hook). */
-export function registerTier3Resolver(resolver: Tier3Resolver | null): void {
+/** Registers (or clears) the optional Tier 3 offline/non-realtime resolver and active AI context provider. */
+export function registerTier3Resolver(
+  resolver: Tier3Resolver | null,
+  contextProvider?: Tier3ContextProvider | null,
+): void {
   tier3Resolver = resolver;
+  tier3ContextProvider = resolver ? (contextProvider ?? null) : null;
 }
 
 /** Replaces the transport or cache store (intended for tests or desktop bridges). */
@@ -1002,4 +1029,5 @@ export function resetOriginalNamesForTest(): void {
   activeExternal = 0;
   tier3FailedAt.clear();
   tier3Resolver = null;
+  tier3ContextProvider = null;
 }

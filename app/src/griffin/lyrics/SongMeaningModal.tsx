@@ -4,8 +4,8 @@ import { createPortal } from 'react-dom';
 import { PillLoader } from '@/components/PillLoader';
 import { desktop } from '@/desktop';
 import { useLocale, useT } from '@/i18n';
-import { resolveTargetLanguage, useGriffinTranslationSettings } from './translationSettings';
-import type { SongBackground, SongMeaning } from './types';
+import { activeAiModel, resolveTargetLanguage, useGriffinTranslationSettings } from './translationSettings';
+import type { AiProviderId, SongBackground, SongMeaning } from './types';
 
 export interface SongMeaningModalProps {
   trackId: string;
@@ -18,8 +18,35 @@ export interface SongMeaningModalProps {
   onClose: () => void;
 }
 
+const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
+const IPV4_RE = /^\d+(?:\.\d+){3}$/;
+
+function isValidVerifiedSourceHost(raw: string): boolean {
+  const host = raw.trim().toLowerCase().replace(/^www\./, '').replace(/\/+$/, '');
+  if (host.length < 4 || host.length > 253) return false;
+  if (/[\s/?#:@\\]/.test(host)) return false;
+  if (
+    host === 'vertexaisearch.cloud.google.com' ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    IPV4_RE.test(host)
+  ) {
+    return false;
+  }
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  return labels.every((l) => DOMAIN_LABEL_RE.test(l)) && TLD_RE.test(labels[labels.length - 1]!);
+}
+
+function providerLabel(provider: AiProviderId): string {
+  return provider === 'gemini' ? 'Gemini' : 'Claude';
+}
+
 /**
- * Modal displaying Claude's song explanation (`summary`, `meaning`, `highlights`)
+ * Modal displaying AI song explanation (`summary`, `meaning`, `highlights`)
  * alongside any web-researched `SongBackground` (`background`, `notes`, `sources`, `confidence`).
  */
 export function SongMeaningModal({
@@ -34,11 +61,15 @@ export function SongMeaningModal({
   const t = useT();
   const appLocale = useLocale((s) => s.locale);
   const settings = useGriffinTranslationSettings();
+  const provider: AiProviderId = settings.aiProvider;
+  const activeModel = activeAiModel(settings);
+  const isGemini = provider === 'gemini';
   const targetLanguage = settings.translationLanguage || appLocale || resolveTargetLanguage(settings.translationLanguage);
 
   const [loading, setLoading] = useState(true);
   const [meaning, setMeaning] = useState<SongMeaning | null>(null);
   const [background, setBackground] = useState<SongBackground | null>(null);
+  const [meaningProvider, setMeaningProvider] = useState<AiProviderId>(provider);
   const [errorKind, setErrorKind] = useState<'none' | 'no_key' | 'disabled' | 'unavailable'>('none');
 
   // Stabilize lyric lines by content so parent re-renders with a fresh array instance never re-trigger fetches.
@@ -81,18 +112,21 @@ export function SongMeaningModal({
           album,
           lines: stableLines,
           targetLanguage,
-          model: settings.claudeModel,
+          provider,
+          model: activeModel,
           songBackground: settings.songBackground,
           widenWhenMissing: settings.widenWhenMissing,
           listenerInstructions: settings.listenerInstructions,
           fresh: allowPaid ? fresh : false,
           cacheOnly: !allowPaid,
           claudeEnabled: allowPaid,
+          settingsGeneration: settings.settingsGeneration,
         });
         if (!isCurrent()) return;
         if (res.kind === 'ready') {
           setMeaning(res.meaning);
           setBackground(res.background ?? null);
+          setMeaningProvider(res.provider ?? provider);
         } else if (res.kind === 'no_key') {
           setMeaning(null);
           setBackground(null);
@@ -125,8 +159,10 @@ export function SongMeaningModal({
       stableLines,
       targetLanguage,
       locked,
+      provider,
+      activeModel,
+      settings.settingsGeneration,
       settings.claudeEnabled,
-      settings.claudeModel,
       settings.songBackground,
       settings.widenWhenMissing,
       settings.listenerInstructions,
@@ -150,10 +186,17 @@ export function SongMeaningModal({
   }, [onClose]);
 
   const displayedBg = background?.found ? background.background : meaning?.background || '';
-  const displayedSources =
+  const rawDisplayedSources =
     background?.found && background.sources.length > 0
       ? background.sources
       : meaning?.backgroundSources ?? [];
+  // P1-08: Defensively enforce strict verified hostname filtering on Gemini background sources in the UI.
+  const displayedSources =
+    meaningProvider === 'gemini'
+      ? rawDisplayedSources
+          .map((s) => s.trim().toLowerCase().replace(/^www\./, ''))
+          .filter((s, idx, arr) => isValidVerifiedSourceHost(s) && arr.indexOf(s) === idx)
+      : rawDisplayedSources;
 
   return createPortal(
     <div
@@ -171,6 +214,14 @@ export function SongMeaningModal({
             <div className="flex items-center gap-1.5">
               <Sparkles size={15} className="flex-none text-key" />
               <h2 className="truncate type-title-2-emphasized">{t('lyrics.songMeaning')}</h2>
+              {meaning && !loading && (
+                <span
+                  data-meaning-provider-badge=""
+                  className="flex-none rounded-pill bg-quaternary px-2 py-0.5 text-[11px] font-semibold text-secondary"
+                >
+                  {providerLabel(meaningProvider)}
+                </span>
+              )}
             </div>
             <p className="truncate type-callout text-secondary">
               {title}
@@ -205,22 +256,34 @@ export function SongMeaningModal({
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12 text-secondary">
               <PillLoader size={24} />
-              <p className="type-callout">{t('meaning.analyzing')}</p>
+              <p className="type-callout">
+                {isGemini ? t('meaning.analyzingGemini') : t('meaning.analyzing')}
+              </p>
             </div>
           ) : errorKind === 'no_key' ? (
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
-              <p className="type-body-emphasized text-primary">{t('meaning.noKeyTitle')}</p>
-              <p className="mt-1 type-callout text-secondary">{t('meaning.noKeyDetail')}</p>
+              <p className="type-body-emphasized text-primary">
+                {isGemini ? t('meaning.geminiNoKeyTitle') : t('meaning.noKeyTitle')}
+              </p>
+              <p className="mt-1 type-callout text-secondary">
+                {isGemini ? t('meaning.geminiNoKeyDetail') : t('meaning.noKeyDetail')}
+              </p>
             </div>
           ) : errorKind === 'disabled' ? (
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
-              <p className="type-body-emphasized text-primary">{t('meaning.disabledTitle')}</p>
-              <p className="mt-1 type-callout text-secondary">{t('meaning.disabledDetail')}</p>
+              <p className="type-body-emphasized text-primary">
+                {isGemini ? t('meaning.geminiDisabledTitle') : t('meaning.disabledTitle')}
+              </p>
+              <p className="mt-1 type-callout text-secondary">
+                {isGemini ? t('meaning.geminiDisabledDetail') : t('meaning.disabledDetail')}
+              </p>
             </div>
           ) : errorKind === 'unavailable' || !meaning ? (
             <div className="rounded-[14px] bg-quinary px-4 py-5 text-center">
               <p className="type-body-emphasized text-primary">{t('meaning.unavailableTitle')}</p>
-              <p className="mt-1 type-callout text-secondary">{t('meaning.unavailableDetail')}</p>
+              <p className="mt-1 type-callout text-secondary">
+                {isGemini ? t('meaning.geminiUnavailableDetail') : t('meaning.unavailableDetail')}
+              </p>
             </div>
           ) : (
             <>
@@ -306,6 +369,10 @@ export function SongMeaningModal({
                   )}
                 </section>
               )}
+
+              <p className="px-1 text-[11px] text-tertiary">
+                {t('meaning.attribution', { provider: providerLabel(meaningProvider) })}
+              </p>
             </>
           )}
         </div>

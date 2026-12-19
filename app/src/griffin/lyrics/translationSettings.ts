@@ -4,7 +4,13 @@ import { getLocale } from '@/i18n';
 import {
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
+  GEMINI_LEGACY_25_FLASH,
+  type AiModelId,
+  type AiProviderId,
   type ClaudeModelId,
+  type GeminiModelId,
   type PronunciationMode,
   type SubLineSize,
   type TranslationMode,
@@ -13,7 +19,10 @@ import {
 
 export interface GriffinTranslationSettingsData {
   claudeEnabled: boolean;
+  aiProvider: AiProviderId;
   claudeModel: ClaudeModelId;
+  geminiModel: GeminiModelId;
+  geminiFreeTier: boolean;
   /** Empty string means follow app/OS language. */
   translationLanguage: string;
   translationSpeech: TranslationSpeech;
@@ -29,8 +38,13 @@ export interface GriffinTranslationSettingsData {
 }
 
 export interface GriffinTranslationSettingsStore extends GriffinTranslationSettingsData {
+  /** Monotonic generation counter incremented whenever active AI routing settings change (P1-07). */
+  settingsGeneration: number;
   setClaudeEnabled: (on: boolean) => void;
+  setAiProvider: (provider: AiProviderId) => void;
   setClaudeModel: (model: ClaudeModelId) => void;
+  setGeminiModel: (model: GeminiModelId) => void;
+  setGeminiFreeTier: (on: boolean) => void;
   setTranslationLanguage: (lang: string) => void;
   setTranslationSpeech: (speech: TranslationSpeech) => void;
   setTranslationMode: (mode: TranslationMode) => void;
@@ -49,7 +63,10 @@ const STORAGE_KEY = 'griffin:lyrics-ai:v1';
 
 export const DEFAULT_GRIFFIN_LYRICS_SETTINGS: GriffinTranslationSettingsData = {
   claudeEnabled: false,
+  aiProvider: 'claude',
   claudeModel: CLAUDE_HAIKU,
+  geminiModel: GEMINI_35_FLASH_LITE,
+  geminiFreeTier: true,
   translationLanguage: '',
   translationSpeech: 'auto',
   translationMode: 'natural',
@@ -63,8 +80,27 @@ export const DEFAULT_GRIFFIN_LYRICS_SETTINGS: GriffinTranslationSettingsData = {
   subLineSize: 1,
 };
 
-function sanitize(raw: Partial<GriffinTranslationSettingsData>): GriffinTranslationSettingsData {
-  const model: ClaudeModelId = raw.claudeModel === CLAUDE_SONNET ? CLAUDE_SONNET : CLAUDE_HAIKU;
+export function activeAiModel(
+  settings: Pick<GriffinTranslationSettingsData, 'aiProvider' | 'claudeModel' | 'geminiModel'>,
+): AiModelId {
+  return settings.aiProvider === 'gemini' ? settings.geminiModel : settings.claudeModel;
+}
+
+/**
+ * Sanitizes persisted settings.
+ * P1-02 migration: saved `gemini-2.5-flash` migrates safely to `gemini-3.5-flash-lite`;
+ * `gemini-2.5-flash-lite` is preserved as the secondary model.
+ */
+export function sanitizeGeminiModelSetting(rawModel: unknown): GeminiModelId {
+  if (rawModel === GEMINI_FLASH_LITE) return GEMINI_FLASH_LITE;
+  if (rawModel === GEMINI_LEGACY_25_FLASH || rawModel === GEMINI_35_FLASH_LITE) return GEMINI_35_FLASH_LITE;
+  return GEMINI_35_FLASH_LITE;
+}
+
+function sanitize(raw: Partial<Record<keyof GriffinTranslationSettingsData, unknown>>): GriffinTranslationSettingsData {
+  const aiProvider: AiProviderId = raw.aiProvider === 'gemini' ? 'gemini' : 'claude';
+  const claudeModel: ClaudeModelId = raw.claudeModel === CLAUDE_SONNET ? CLAUDE_SONNET : CLAUDE_HAIKU;
+  const geminiModel: GeminiModelId = sanitizeGeminiModelSetting(raw.geminiModel);
   const speech: TranslationSpeech =
     raw.translationSpeech === 'casual' || raw.translationSpeech === 'polite' ? raw.translationSpeech : 'auto';
   const mode: TranslationMode = raw.translationMode === 'literal' ? 'literal' : 'natural';
@@ -75,7 +111,10 @@ function sanitize(raw: Partial<GriffinTranslationSettingsData>): GriffinTranslat
 
   return {
     claudeEnabled: typeof raw.claudeEnabled === 'boolean' ? raw.claudeEnabled : DEFAULT_GRIFFIN_LYRICS_SETTINGS.claudeEnabled,
-    claudeModel: model,
+    aiProvider,
+    claudeModel,
+    geminiModel,
+    geminiFreeTier: typeof raw.geminiFreeTier === 'boolean' ? raw.geminiFreeTier : true,
     translationLanguage: typeof raw.translationLanguage === 'string' ? raw.translationLanguage.trim() : '',
     translationSpeech: speech,
     translationMode: mode,
@@ -95,7 +134,13 @@ function loadSettings(): GriffinTranslationSettingsData {
     if (typeof localStorage === 'undefined') return DEFAULT_GRIFFIN_LYRICS_SETTINGS;
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_GRIFFIN_LYRICS_SETTINGS;
-    return sanitize(JSON.parse(raw) as Partial<GriffinTranslationSettingsData>);
+    const parsed = JSON.parse(raw) as Partial<Record<keyof GriffinTranslationSettingsData, unknown>>;
+    const sanitized = sanitize(parsed);
+    // Persist migrated `gemini-2.5-flash` -> `gemini-3.5-flash-lite` cleanly on load.
+    if (parsed.geminiModel === GEMINI_LEGACY_25_FLASH) {
+      persistSettings(sanitized);
+    }
+    return sanitized;
   } catch {
     return DEFAULT_GRIFFIN_LYRICS_SETTINGS;
   }
@@ -118,26 +163,48 @@ export function resolveTargetLanguage(saved: string): string {
 }
 
 export const useGriffinTranslationSettings = create<GriffinTranslationSettingsStore>()((set, get) => {
-  const update = (patch: Partial<GriffinTranslationSettingsData>) => {
-    const next = sanitize({ ...get(), ...patch });
-    set(next);
-    persistSettings(next);
+  const syncActiveToMain = (data: GriffinTranslationSettingsData, settingsGeneration: number) => {
+    const api = desktop?.griffinClaude;
+    if (!api) return;
+    if (api.setActiveConfig) {
+      void Promise.resolve(
+        api.setActiveConfig({
+          enabled: data.claudeEnabled,
+          provider: data.aiProvider,
+          model: activeAiModel(data),
+          freeTier: data.geminiFreeTier,
+          settingsGeneration,
+        }),
+      ).catch(() => {});
+      return;
+    }
+    void Promise.resolve(api.setEnabled?.(data.claudeEnabled)).catch(() => {});
+    void Promise.resolve(api.setGeminiFreeTier?.(data.geminiFreeTier)).catch(() => {});
   };
 
-  const syncClaudeEnabled = (enabled: boolean) => {
-    void desktop?.griffinClaude?.setEnabled?.(enabled).catch(() => {});
+  const update = (patch: Partial<GriffinTranslationSettingsData>, bumpGeneration = false) => {
+    const current = get();
+    const nextData = sanitize({ ...current, ...patch });
+    const nextGen = bumpGeneration ? current.settingsGeneration + 1 : current.settingsGeneration;
+    set({ ...nextData, settingsGeneration: nextGen });
+    persistSettings(nextData);
+    if (bumpGeneration) {
+      syncActiveToMain(nextData, nextGen);
+    }
   };
 
   const initial = loadSettings();
-  syncClaudeEnabled(initial.claudeEnabled);
+  const initialGeneration = 1;
+  syncActiveToMain(initial, initialGeneration);
 
   return {
     ...initial,
-    setClaudeEnabled: (claudeEnabled) => {
-      update({ claudeEnabled });
-      syncClaudeEnabled(claudeEnabled);
-    },
-    setClaudeModel: (claudeModel) => update({ claudeModel }),
+    settingsGeneration: initialGeneration,
+    setClaudeEnabled: (claudeEnabled) => update({ claudeEnabled }, true),
+    setAiProvider: (aiProvider) => update({ aiProvider }, true),
+    setClaudeModel: (claudeModel) => update({ claudeModel }, true),
+    setGeminiModel: (geminiModel) => update({ geminiModel }, true),
+    setGeminiFreeTier: (geminiFreeTier) => update({ geminiFreeTier }, true),
     setTranslationLanguage: (translationLanguage) => update({ translationLanguage }),
     setTranslationSpeech: (translationSpeech) => update({ translationSpeech }),
     setTranslationMode: (translationMode) => update({ translationMode }),
@@ -150,9 +217,10 @@ export const useGriffinTranslationSettings = create<GriffinTranslationSettingsSt
     setListenerInstructions: (listenerInstructions) => update({ listenerInstructions }),
     setSubLineSize: (subLineSize) => update({ subLineSize }),
     reset: () => {
-      set(DEFAULT_GRIFFIN_LYRICS_SETTINGS);
+      const nextGen = get().settingsGeneration + 1;
+      set({ ...DEFAULT_GRIFFIN_LYRICS_SETTINGS, settingsGeneration: nextGen });
       persistSettings(DEFAULT_GRIFFIN_LYRICS_SETTINGS);
-      syncClaudeEnabled(DEFAULT_GRIFFIN_LYRICS_SETTINGS.claudeEnabled);
+      syncActiveToMain(DEFAULT_GRIFFIN_LYRICS_SETTINGS, nextGen);
     },
   };
 });

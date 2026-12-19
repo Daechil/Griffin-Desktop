@@ -852,4 +852,169 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     const panelView = host.querySelector('[data-griffin-lyrics-view]') as HTMLElement;
     expect(panelView.className).not.toContain('mask-image');
   });
+
+  it('dispatches translation, reading, furigana, and song meaning with selected Gemini 3.5 Flash-Lite provider and renders Gemini attribution & tooltip (P1-02, P2-08)', async () => {
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAiProvider('gemini');
+    useGriffinTranslationSettings.getState().setGeminiModel('gemini-3.5-flash-lite');
+    mockGetStatus.mockResolvedValue({ hasKey: true, keyRejected: false, modelGone: false, persistError: null });
+    mockTranslate.mockResolvedValue({
+      ok: true,
+      texts: ['닻을 올리는 걸 봐', '지금 당장', '바람을 타자'],
+      sourceLanguage: 'ja',
+      fromCache: false,
+      kept: true,
+      provider: 'gemini',
+    });
+    mockFurigana.mockResolvedValue({
+      ok: true,
+      texts: ['{抜錨|ばつびょう}を{見|み}て', '{今|いま}すぐ', '{風|かぜ}に{乗|の}ろう'],
+      sourceLanguage: 'ja',
+      fromCache: false,
+      provider: 'gemini',
+    });
+    mockExplainSong.mockResolvedValue({
+      kind: 'ready',
+      provider: 'gemini',
+      meaning: {
+        summary: 'Gemini 요약이에요.',
+        meaning: 'Gemini가 분석한 가사 해설이에요.',
+        highlights: [],
+        background: '',
+        backgroundSources: [],
+      },
+      background: null,
+    });
+
+    act(() => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          trackId="ja-gemini-1"
+          paused={true}
+        />,
+      );
+    });
+
+    // P2-08: Pronunciation tooltip reflects active provider (Gemini, not hardcoded Claude)
+    const pronounceBtn = host.querySelector('button[aria-label="발음"]') as HTMLButtonElement;
+    expect(pronounceBtn.title).toContain('Gemini');
+    expect(pronounceBtn.title).not.toContain('Claude');
+
+    // Trigger translation with Gemini
+    const translateBtn = host.querySelector('button[aria-label="번역"]') as HTMLButtonElement;
+    await act(async () => {
+      translateBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(mockTranslate).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[data-griffin-engine-badge]')?.textContent).toBe('Gemini 번역');
+    });
+    expect(mockGetStatus).toHaveBeenCalledWith('gemini');
+    expect(mockTranslate.mock.calls[0]?.[0]).toMatchObject({
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+    });
+
+    // Trigger furigana with Gemini
+    const furiBtn = host.querySelector('button[aria-label="후리가나"]') as HTMLButtonElement;
+    await act(async () => {
+      furiBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(mockFurigana).toHaveBeenCalledTimes(1);
+    });
+    expect(mockFurigana.mock.calls[0]?.[0]).toMatchObject({
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+    });
+
+    // Open SongMeaningModal with Gemini -> verifies provider arg & Gemini badge/attribution
+    const meaningBtn = host.querySelector('button[aria-label="곡 해설"]') as HTMLButtonElement;
+    await act(async () => {
+      meaningBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(mockExplainSong).toHaveBeenCalledTimes(1);
+      expect(document.body.querySelector('[data-meaning-provider-badge]')?.textContent).toBe('Gemini');
+    });
+    expect(mockExplainSong.mock.calls[0]?.[0]).toMatchObject({
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+    });
+    expect(document.body.textContent).toContain('Gemini가 가사를 바탕으로 작성한 해설이에요.');
+  });
+
+  it('scopes overlays & engine badges by (provider, model) and clears engine on same-language responses while preserving toggles (P2-06)', async () => {
+    useGriffinTranslationSettings.getState().setTranslationLanguage('ko');
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAiProvider('claude');
+    mockGetStatus.mockResolvedValue({ hasKey: true, keyRejected: false, modelGone: false, persistError: null });
+
+    let resolveGemini!: (v: unknown) => void;
+    const geminiPending = new Promise((r) => {
+      resolveGemini = r;
+    });
+    mockTranslate
+      .mockResolvedValueOnce({
+        ok: true,
+        texts: ['클로드 번역 1', '클로드 배경', '클로드 번역 2'],
+        sourceLanguage: 'ja',
+        fromCache: false,
+        provider: 'claude',
+      })
+      .mockReturnValueOnce(geminiPending);
+
+    act(() => {
+      root.render(
+        <LyricsView
+          ttml="<tt></tt>"
+          lines={sampleLines}
+          title="抜錨"
+          artist="ナナホシ管弦楽団"
+          full={false}
+          trackId="ja-p2-06"
+          paused={true}
+        />,
+      );
+    });
+
+    const translateBtn = host.querySelector('button[aria-label="번역"]') as HTMLButtonElement;
+    await act(async () => {
+      translateBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-griffin-translation]')?.textContent).toBe('클로드 번역 1');
+      expect(host.querySelector('[data-griffin-engine-badge]')?.textContent).toBe('Claude 번역');
+    });
+
+    // Switch provider to Gemini while translation toggle stays ON -> old Claude overlay & badge MUST vanish immediately!
+    await act(async () => {
+      useGriffinTranslationSettings.getState().setAiProvider('gemini');
+    });
+    expect(host.querySelector('[data-griffin-lyrics-view]')).not.toBeNull(); // Toggle preserved!
+    expect(host.querySelector('[data-griffin-translation]')).toBeNull();
+    expect(host.querySelector('[data-griffin-engine-badge]')).toBeNull();
+
+    // Resolve Gemini with same-language ('ko') -> engine & badge stay cleared (no stale badge!)
+    await act(async () => {
+      resolveGemini({
+        ok: true,
+        texts: ['抜錨を見て', '今すぐ', '風に乗ろう'],
+        sourceLanguage: 'ko',
+        fromCache: false,
+        provider: 'gemini',
+      });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('이미 번역 대상 언어로 된 가사예요');
+    });
+    expect(host.querySelector('[data-griffin-translation]')).toBeNull();
+    expect(host.querySelector('[data-griffin-engine-badge]')).toBeNull();
+  });
 });

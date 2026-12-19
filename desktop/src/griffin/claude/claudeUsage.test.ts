@@ -10,9 +10,16 @@ import {
   CLAUDE_SONNET,
   ClaudeUsageTracker,
   DEFAULT_LIMIT_USD,
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
+  GEMINI_LEGACY_25_FLASH,
+  GEMINI_SEARCH_25_MODEL,
+  GEMINI_SEARCH_35_MODEL,
+  GEMINI_SEARCH_MODEL,
   baseModel,
   cacheModel,
   computeEstimatedUsd,
+  currentPacificYearMonthDay,
   isUsageEmpty,
   pricePerMillion,
 } from './claudeUsage';
@@ -137,5 +144,179 @@ describe('ClaudeUsageTracker (port of DesktopClaudeUsageTest.kt)', () => {
     expect(snap.monthlyLimitUsd).toBe(7.5);
     expect(snap.inputByModel[CLAUDE_HAIKU]).toBe(3_000);
     expect(snap.outputByModel[CLAUDE_HAIKU]).toBe(4_000);
+  });
+
+  it('prices Gemini 3.5 Flash-Lite, 2.5 Flash-Lite, historical 2.5 Flash, 10% cache reads, and model-scoped search rates (P1-02, P1-03)', () => {
+    expect(pricePerMillion(GEMINI_35_FLASH_LITE)).toEqual([0.3, 2.5]);
+    expect(pricePerMillion(GEMINI_FLASH_LITE)).toEqual([0.1, 0.4]);
+    // Historical gemini-2.5-flash rate preserved (never falls back to Haiku)
+    expect(pricePerMillion(GEMINI_LEGACY_25_FLASH)).toEqual([0.3, 2.5]);
+    // 10% standard cache read rates
+    expect(pricePerMillion(GEMINI_35_FLASH_LITE + CACHE_READ_SUFFIX)[0]).toBeCloseTo(0.03, 9);
+    expect(pricePerMillion(GEMINI_FLASH_LITE + CACHE_READ_SUFFIX)[0]).toBeCloseTo(0.01, 9);
+    expect(pricePerMillion(GEMINI_LEGACY_25_FLASH + CACHE_READ_SUFFIX)[0]).toBeCloseTo(0.03, 9);
+    // Search billing units: 3.5 queries ($14 / 1k) vs 2.5 Flash-Lite grounded prompts ($35 / 1k)
+    expect(pricePerMillion(GEMINI_SEARCH_MODEL)).toEqual([14_000.0, 0.0]);
+    expect(pricePerMillion(GEMINI_SEARCH_35_MODEL)).toEqual([14_000.0, 0.0]);
+    expect(pricePerMillion(GEMINI_SEARCH_25_MODEL)).toEqual([35_000.0, 0.0]);
+  });
+
+  it('separates Gemini free-tier and paid-tier ledgers across toggles, in-flight flips, and disk reloads (P1-04)', () => {
+    let day = '2026-12-19';
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-gemini-usage-'));
+    dirs.push(dir);
+    const filePath = join(dir, 'usage.json');
+
+    const geminiTracker = new ClaudeUsageTracker({
+      filePath,
+      monthProvider: () => '2026-12',
+      dayProvider: () => day,
+    });
+    expect(geminiTracker.isGeminiFreeTier()).toBe(true);
+    geminiTracker.setMonthlyLimitUsd(1.0);
+
+    // 1) Heavy usage while on FREE tier (must NOT count against paid monthly budget)
+    geminiTracker.recordGemini({
+      model: GEMINI_35_FLASH_LITE,
+      inputTokens: 1_000_000,
+      outputTokens: 500_000,
+      thoughtsTokens: 500_000,
+      cachedTokens: 200_000,
+      searches: 10,
+      freeTier: true,
+    });
+    const freeSnap = geminiTracker.snapshot();
+    expect(freeSnap.geminiFreeTier).toBe(true);
+    expect(freeSnap.geminiEstimatedUsd).toBe(0);
+    expect(freeSnap.geminiPaidUsd).toBe(0);
+    expect(freeSnap.geminiRequestsToday).toBe(1);
+    expect(freeSnap.geminiInputTokens).toBe(800_000); // cached tokens deducted, searches excluded
+    expect(freeSnap.geminiOverBudget).toBe(false);
+    expect(freeSnap.estimatedUsd).toBe(0);
+
+    // 2) Switching free -> paid must NOT turn historical free usage into paid spend or block first paid request!
+    geminiTracker.setGeminiFreeTier(false);
+    const afterSwitchToPaid = geminiTracker.snapshot();
+    expect(afterSwitchToPaid.geminiEstimatedUsd).toBe(0);
+    expect(afterSwitchToPaid.geminiPaidUsd).toBe(0);
+    expect(afterSwitchToPaid.geminiOverBudget).toBe(false);
+    expect(geminiTracker.isOverBudget('gemini')).toBe(false);
+    expect(geminiTracker.tryReserveBudget(0.01, 'gemini')).not.toBeNull();
+
+    // 3) Request snapshotted as free before toggle completes after toggle -> still recorded to FREE ledger only!
+    geminiTracker.recordGemini({
+      model: GEMINI_35_FLASH_LITE,
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+      freeTier: true,
+    });
+    expect(geminiTracker.snapshot().geminiEstimatedUsd).toBe(0);
+    expect(geminiTracker.snapshot().geminiOverBudget).toBe(false);
+
+    // 4) Paid requests accrue accurately into the paid ledger:
+    // 3.5 Flash-Lite: 800k non-cached in ($0.24) + 200k cache read ($0.006) + 200k out ($0.50) + 10 queries ($0.14) = $0.886
+    geminiTracker.recordGemini({
+      model: GEMINI_35_FLASH_LITE,
+      inputTokens: 1_000_000,
+      cachedTokens: 200_000,
+      outputTokens: 100_000,
+      thoughtsTokens: 100_000,
+      searches: 10,
+      freeTier: false,
+    });
+    expect(geminiTracker.snapshot().geminiEstimatedUsd).toBeCloseTo(0.886, 6);
+    expect(geminiTracker.snapshot().geminiOverBudget).toBe(false);
+
+    // 2.5 Flash-Lite paid request with 5 reported queries caps search billing at 1 grounded prompt ($0.035):
+    // 1M non-cached in ($0.10) + 500k cache read ($0.005) + 500k out ($0.20) + 1 prompt ($0.035) = $0.34
+    geminiTracker.recordGemini({
+      model: GEMINI_FLASH_LITE,
+      inputTokens: 1_500_000,
+      cachedTokens: 500_000,
+      outputTokens: 500_000,
+      searches: 5,
+      freeTier: false,
+    });
+    // Total paid = $0.886 + $0.34 = $1.226 >= $1.00 cap
+    expect(geminiTracker.snapshot().geminiEstimatedUsd).toBeCloseTo(1.226, 6);
+    expect(geminiTracker.snapshot().geminiOverBudget).toBe(true);
+    expect(geminiTracker.tryReserveBudget(0.01, 'gemini')).toBeNull();
+
+    // 5) Switching paid -> free -> paid preserves existing paid spending ($1.226) intact!
+    geminiTracker.setGeminiFreeTier(true);
+    expect(geminiTracker.snapshot().geminiEstimatedUsd).toBe(0);
+    expect(geminiTracker.snapshot().geminiPaidUsd).toBeCloseTo(1.226, 6);
+    expect(geminiTracker.isOverBudget('gemini')).toBe(false);
+
+    geminiTracker.setGeminiFreeTier(false);
+    expect(geminiTracker.snapshot().geminiEstimatedUsd).toBeCloseTo(1.226, 6);
+    expect(geminiTracker.snapshot().geminiOverBudget).toBe(true);
+
+    // 6) Daily PT rollover resets only requestsToday & searches25Today while preserving monthly paid spend
+    day = '2026-12-20';
+    const nextDaySnap = geminiTracker.snapshot();
+    expect(nextDaySnap.geminiDay).toBe('2026-12-20');
+    expect(nextDaySnap.geminiRequestsToday).toBe(0);
+    expect(nextDaySnap.geminiSearches25Today).toBe(0);
+    expect(nextDaySnap.geminiEstimatedUsd).toBeCloseTo(1.226, 6);
+
+    // 7) Persistence round-trip restores both free & paid ledgers cleanly
+    geminiTracker.flush();
+    const reloaded = new ClaudeUsageTracker({
+      filePath,
+      monthProvider: () => '2026-12',
+      dayProvider: () => day,
+    });
+    expect(reloaded.isGeminiFreeTier()).toBe(false);
+    expect(reloaded.snapshot().geminiPaidUsd).toBeCloseTo(1.226, 6);
+    expect(reloaded.snapshot().geminiEstimatedUsd).toBeCloseTo(1.226, 6);
+    expect(reloaded.snapshot().geminiOverBudget).toBe(true);
+  });
+
+  it('resets only the selected provider ledger while leaving the other provider untouched (P1-05)', () => {
+    const dual = new ClaudeUsageTracker({
+      filePath: null,
+      monthProvider: () => '2026-12',
+      dayProvider: () => '2026-12-19',
+      initialGeminiFreeTier: false,
+    });
+    dual.setMonthlyLimitUsd(1.0);
+    dual.record(CLAUDE_SONNET, 0, 200_000); // $2.00 (over budget)
+    dual.recordGemini({
+      model: GEMINI_35_FLASH_LITE,
+      inputTokens: 1_000_000,
+      outputTokens: 500_000,
+      freeTier: false,
+    }); // $1.55 (over budget)
+
+    expect(dual.isOverBudget('claude')).toBe(true);
+    expect(dual.isOverBudget('gemini')).toBe(true);
+
+    // Resetting Gemini must NOT touch Claude spend, cap, or budget status
+    dual.resetCurrentMonth('gemini');
+    const afterGeminiReset = dual.snapshot();
+    expect(afterGeminiReset.geminiEstimatedUsd).toBe(0);
+    expect(afterGeminiReset.geminiRequestsToday).toBe(0);
+    expect(afterGeminiReset.estimatedUsd).toBeCloseTo(2.0, 6);
+    expect(afterGeminiReset.overBudget).toBe(true);
+    expect(afterGeminiReset.monthlyLimitUsd).toBe(1.0);
+
+    // Record Gemini again, then reset Claude -> Gemini spend & RPD remain untouched
+    dual.recordGemini({ model: GEMINI_35_FLASH_LITE, inputTokens: 1_000_000, outputTokens: 0, freeTier: false });
+    dual.resetCurrentMonth('claude');
+    const afterClaudeReset = dual.snapshot();
+    expect(afterClaudeReset.estimatedUsd).toBe(0);
+    expect(afterClaudeReset.geminiEstimatedUsd).toBeCloseTo(0.3, 6);
+    expect(afterClaudeReset.geminiRequestsToday).toBe(1);
+  });
+
+  it('computes daily Gemini RPD date key at America/Los_Angeles PT midnight across PST and PDT (P2-01)', () => {
+    // PST (UTC-8): 2026-12-19 16:59 KST = 2026-12-18 23:59 PT; 17:00 KST = 2026-12-19 00:00 PT
+    expect(currentPacificYearMonthDay(new Date('2026-12-19T07:59:59Z'))).toBe('2026-12-18');
+    expect(currentPacificYearMonthDay(new Date('2026-12-19T08:00:00Z'))).toBe('2026-12-19');
+
+    // PDT (UTC-7): 2026-07-10 15:59 KST = 2026-07-09 23:59 PT; 16:00 KST = 2026-07-10 00:00 PT
+    expect(currentPacificYearMonthDay(new Date('2026-07-10T06:59:59Z'))).toBe('2026-07-09');
+    expect(currentPacificYearMonthDay(new Date('2026-07-10T07:00:00Z'))).toBe('2026-07-10');
   });
 });

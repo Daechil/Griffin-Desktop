@@ -15,7 +15,14 @@ import {
   type FetchLike,
 } from './claudeProxy';
 import { ClaudeKeyStore, type SafeStorageLike } from './claudeStore';
-import { CLAUDE_HAIKU, CLAUDE_SONNET, ClaudeUsageTracker } from './claudeUsage';
+import {
+  CLAUDE_HAIKU,
+  CLAUDE_SONNET,
+  ClaudeUsageTracker,
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
+  GEMINI_LEGACY_25_FLASH,
+} from './claudeUsage';
 
 const memoryCrypto: SafeStorageLike = {
   isEncryptionAvailable: () => true,
@@ -52,7 +59,7 @@ function messageResponse(
 describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelGoneTest + Proxy flows)', () => {
   const dirs: string[] = [];
 
-  function setup(fetchImpl: FetchLike, opts: { now?: () => number; initialEnabled?: boolean } = {}) {
+  function setup(fetchImpl: FetchLike, opts: { now?: () => number; initialEnabled?: boolean; timeoutMs?: number } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-proxy-'));
     dirs.push(dir);
     const store = new ClaudeKeyStore({ filePath: join(dir, 'keys.json'), crypto: memoryCrypto });
@@ -67,6 +74,7 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
       cache,
       fetchImpl,
       now: opts.now,
+      timeoutMs: opts.timeoutMs,
       cooldownMs: 60_000,
       initialEnabled: opts.initialEnabled ?? true,
     });
@@ -1066,5 +1074,897 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
     // Standalone getStoredBackground with album & widenWhenMissing finds the stored entry
     const stored = proxy.getStoredBackground('Track W', 'Artist W', 'ko', CLAUDE_HAIKU, true, 'Album W');
     expect(stored?.background).toBe('Canonical widened backstory.');
+  });
+
+  // ---- Single-choice Gemini & Dual-provider isolation tests ----------------
+  describe('Gemini single-choice provider, independent queues/cooldowns/rejections, and cache isolation', () => {
+    const GEMINI_TEST_KEY = ['AIza', 'SyProxyGeminiTestKey1234567890abcd'].join('');
+
+    function geminiResponse(
+      text: string,
+      opts: {
+        status?: number;
+        finishReason?: string;
+        modelVersion?: string;
+        thoughtText?: string;
+        groundingChunks?: Array<{ web: { title: string; uri: string } }>;
+        webSearchQueries?: string[];
+        promptTokens?: number;
+        candidatesTokens?: number;
+        thoughtsTokens?: number;
+        headers?: Record<string, string>;
+      } = {},
+    ): Response {
+      const parts: Array<Record<string, unknown>> = [];
+      if (opts.thoughtText) parts.push({ thought: true, text: opts.thoughtText });
+      if (text) parts.push({ text });
+      const payload = {
+        ...(opts.modelVersion ? { modelVersion: opts.modelVersion } : {}),
+        candidates: [
+          {
+            finishReason: opts.finishReason ?? 'STOP',
+            content: { parts },
+            ...(opts.groundingChunks || opts.webSearchQueries
+              ? {
+                  groundingMetadata: {
+                    ...(opts.groundingChunks ? { groundingChunks: opts.groundingChunks } : {}),
+                    ...(opts.webSearchQueries ? { webSearchQueries: opts.webSearchQueries } : {}),
+                  },
+                }
+              : {}),
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: opts.promptTokens ?? 120,
+          candidatesTokenCount: opts.candidatesTokens ?? 60,
+          ...(opts.thoughtsTokens ? { thoughtsTokenCount: opts.thoughtsTokens } : {}),
+        },
+      };
+      return new Response(JSON.stringify(payload), { status: opts.status ?? 200, headers: opts.headers });
+    }
+
+    it('routes all 6 AI features to Gemini 3.5 Flash-Lite with x-goog-api-key header only, redirect manual, thought filter, and scoped grounding 400 retry', async () => {
+      const requests: Array<{ url: string; init: RequestInit; body: Record<string, unknown> }> = [];
+      let bgAttempts = 0;
+
+      const fetchImpl: FetchLike = async (url, init) => {
+        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        requests.push({ url, init: init ?? {}, body: parsedBody });
+
+        // Security assertions on every single Gemini HTTP request
+        expect(url).toMatch(
+          /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-(?:3\.5|2\.5)-flash-lite:generateContent$/,
+        );
+        expect(url).not.toContain('?key=');
+        expect(init?.redirect).toBe('manual');
+        const headers = init?.headers as Record<string, string>;
+        expect(headers['x-goog-api-key']).toBe(GEMINI_TEST_KEY);
+
+        const sys = (((parsedBody.systemInstruction as { parts: Array<{ text: string }> }).parts[0]!).text);
+        if (parsedBody.tools) {
+          bgAttempts++;
+          // First background attempt returns 400 for google_search + responseSchema -> triggers 1 safe retry without responseSchema
+          if (bgAttempts === 1) {
+            expect((parsedBody.generationConfig as Record<string, unknown>).responseSchema).toBeDefined();
+            return new Response(
+              JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'responseSchema not allowed with search' } }),
+              { status: 400 },
+            );
+          }
+          expect((parsedBody.generationConfig as Record<string, unknown>).responseSchema).toBeUndefined();
+          return geminiResponse(
+            '```json\n{"found":true,"background":"Gemini grounded song backstory.","notes":[{"phrase":"抜錨","meaning":"출항"}],"title":"발묘","confidence":"medium","sources":["untrusted-model-source"]}\n```',
+            {
+              modelVersion: 'gemini-3.5-flash-lite-001',
+              groundingChunks: [
+                {
+                  web: {
+                    title: 'namu.wiki',
+                    uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/token1',
+                  },
+                },
+                {
+                  web: {
+                    title: 'VocaDB Page',
+                    uri: 'https://vocadb.net/S/12345',
+                  },
+                },
+              ],
+              webSearchQueries: ['抜錨 ナナホシ管弦楽団'],
+            },
+          );
+        }
+
+        // Verify additionalProperties is never sent in responseSchema
+        expect(JSON.stringify(parsedBody.generationConfig)).not.toContain('additionalProperties');
+
+        if (sys.includes('You identify songs for a lyrics search')) {
+          return geminiResponse('{"found":true,"title":"抜錨","artist":"ナナホシ管弦楽団"}', {
+            modelVersion: 'gemini-2.5-flash-lite-001',
+          });
+        }
+        if (sys.includes('song explanations')) {
+          return geminiResponse(
+            '{"summary":"출항을 다짐하는 곡이에요.","meaning":"첫 문단이에요.\\n\\n둘째 문단이에요.","highlights":[{"line":"抜錨を見て","note":"닻을 올리는 장면이에요."}]}',
+            { thoughtText: 'thinking internal {not json', modelVersion: 'gemini-3.5-flash-lite-001' },
+          );
+        }
+        if (sys.includes('add furigana')) {
+          return geminiResponse(
+            '{"source_language":"ja","declined_reason":"","translations":[{"i":0,"t":"{抜錨|ばつびょう}を{見|み}て"}]}',
+            { modelVersion: 'gemini-3.5-flash-lite-001' },
+          );
+        }
+        if (sys.includes('how song lyrics sound')) {
+          return geminiResponse(
+            '{"source_language":"ja","declined_reason":"","translations":[{"i":0,"t":"바츠뵤오 미테"}]}',
+            { modelVersion: 'gemini-2.5-flash-lite-001' },
+          );
+        }
+        return geminiResponse(
+          '{"source_language":"ja","declined_reason":"","translations":[{"i":0,"t":"닻을 올리는 걸 봐"}]}',
+          { thoughtText: 'draft thought text', modelVersion: 'gemini-3.5-flash-lite-001' },
+        );
+      };
+
+      const { store, proxy, usage, diagnostics } = setup(fetchImpl);
+      store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      // Paid tier enables google_search on 3.5 Flash-Lite
+      usage.setGeminiFreeTier(false);
+
+      const slot = [{ lineIndex: 0, background: false, text: '抜錨を見て', sectionHeader: false }];
+
+      // 1) Translate (also triggers background with scoped 400 retry + strict grounding domain extraction)
+      const tr = await proxy.translate({
+        trackId: 'gem-1',
+        song: { trackId: 'gem-1', title: '抜錨', artist: 'ナナホシ管弦楽団' },
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+        songBackground: true,
+      });
+      expect(tr.ok).toBe(true);
+      expect(tr.provider).toBe('gemini');
+      expect(tr.texts).toEqual(['닻을 올리는 걸 봐']);
+      expect(bgAttempts).toBe(2);
+
+      const storedBg = proxy.getStoredBackground('抜錨', 'ナナホシ管弦楽団', 'ko', GEMINI_35_FLASH_LITE, true);
+      expect(storedBg?.found).toBe(true);
+      // Model-generated "untrusted-model-source" excluded; strictly verified HTTPS hosts kept
+      expect(storedBg?.sources).toEqual(['namu.wiki', 'vocadb.net']);
+
+      // 2) Reading
+      const rd = await proxy.reading({
+        trackId: 'gem-1',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_FLASH_LITE,
+        sonnetStandIn: false,
+      });
+      expect(rd.ok).toBe(true);
+      expect(rd.provider).toBe('gemini');
+      expect(rd.texts).toEqual(['바츠뵤오 미테']);
+
+      // 3) Furigana
+      const furi = await proxy.furigana({
+        trackId: 'gem-1',
+        slots: slot,
+        script: 'hiragana',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        sonnetStandIn: false,
+      });
+      expect(furi.ok).toBe(true);
+      expect(furi.provider).toBe('gemini');
+      expect(furi.texts).toEqual(['{抜錨|ばつびょう}を{見|み}て']);
+
+      // 4) Explain song (reuses cached Gemini background)
+      const meaning = await proxy.explainSong({
+        trackId: 'gem-1',
+        title: '抜錨',
+        artist: 'ナナホシ管弦楽団',
+        lines: ['抜錨を見て'],
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        songBackground: true,
+      });
+      expect(meaning.kind).toBe('ready');
+      if (meaning.kind === 'ready') {
+        expect(meaning.provider).toBe('gemini');
+        expect(meaning.meaning.summary).toBe('출항을 다짐하는 곡이에요.');
+        expect(meaning.background?.sources).toEqual(['namu.wiki', 'vocadb.net']);
+      }
+
+      // 5) OriginalNames Tier 3 nativeName
+      const native = await proxy.nativeName({
+        title: '발묘',
+        artist: '나나호시 관현악단',
+        provider: 'gemini',
+        model: GEMINI_FLASH_LITE,
+      });
+      expect(native).toEqual({ kind: 'found', title: '抜錨', artist: 'ナナホシ管弦楽団' });
+
+      // Usage recorded as paid Gemini + modelVersion recorded in diagnostics
+      const snap = usage.snapshot();
+      expect(snap.geminiFreeTier).toBe(false);
+      expect(snap.geminiPaidUsd).toBeGreaterThan(0);
+      expect(snap.geminiRequestsToday).toBe(6);
+      expect(snap.estimatedUsd).toBe(0);
+      expect(diagnostics.list().some((d) => d.modelVersion === 'gemini-3.5-flash-lite-001')).toBe(true);
+    });
+
+    it('preserves existing Claude cache 100% and isolates Gemini cache under gemini prefix without cross-fallback', async () => {
+      let claudeHits = 0;
+      let geminiHits = 0;
+      const fetchImpl: FetchLike = async (url) => {
+        if (url.includes('anthropic.com')) {
+          claudeHits++;
+          return messageResponse(
+            '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"클로드 번역"}]}',
+          );
+        }
+        geminiHits++;
+        return geminiResponse(
+          '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"제미나이 번역"}]}',
+        );
+      };
+
+      const { store, proxy } = setup(fetchImpl);
+      store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+
+      const slot = [{ lineIndex: 0, background: false, text: 'Hello world', sectionHeader: false }];
+
+      // 1. Claude populates its legacy cache key
+      const c1 = await proxy.translate({
+        trackId: 'cache-iso-1',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'claude',
+        model: CLAUDE_HAIKU,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(c1.texts).toEqual(['클로드 번역']);
+      expect(c1.fromCache).toBe(false);
+      expect(claudeHits).toBe(1);
+
+      // 2. Switching to Gemini does NOT read Claude cache and writes its own isolated Gemini cache
+      const g1 = await proxy.translate({
+        trackId: 'cache-iso-1',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(g1.texts).toEqual(['제미나이 번역']);
+      expect(g1.fromCache).toBe(false);
+      expect(g1.provider).toBe('gemini');
+      expect(geminiHits).toBe(1);
+
+      // 3. Switching back to Claude hits the untouched Claude cache (zero network calls!)
+      const c2 = await proxy.translate({
+        trackId: 'cache-iso-1',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'claude',
+        model: CLAUDE_HAIKU,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(c2.texts).toEqual(['클로드 번역']);
+      expect(c2.fromCache).toBe(true);
+      expect(claudeHits).toBe(1);
+
+      // 4. Calling Gemini again hits the Gemini cache
+      const g2 = await proxy.translate({
+        trackId: 'cache-iso-1',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(g2.texts).toEqual(['제미나이 번역']);
+      expect(g2.fromCache).toBe(true);
+      expect(geminiHits).toBe(1);
+    });
+
+    it('keeps outbound queues, 429 cooldowns, 401/403 key rejections, and RECITATION refusals strictly independent', async () => {
+      let nowMs = 1_000_000;
+      let releaseClaude!: () => void;
+      const claudeBlocker = new Promise<void>((resolve) => {
+        releaseClaude = resolve;
+      });
+      const events: string[] = [];
+
+      const fetchImpl: FetchLike = async (url) => {
+        if (url.includes('anthropic.com')) {
+          events.push('claude:start');
+          await claudeBlocker;
+          events.push('claude:end');
+          return messageResponse(
+            '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"클로드 완료"}]}',
+          );
+        }
+        events.push('gemini:call');
+        return geminiResponse(
+          '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"제미나이 완료"}]}',
+        );
+      };
+
+      const { store, proxy } = setup(fetchImpl, { now: () => nowMs });
+      store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      const slot = [{ lineIndex: 0, background: false, text: 'Independent queue line', sectionHeader: false }];
+
+      // Independent serial queues: Gemini finishes while Claude request is still in-flight!
+      const claudePromise = proxy.translate({
+        trackId: 'queue-c',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'claude',
+        model: CLAUDE_HAIKU,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      const geminiResult = await proxy.translate({
+        trackId: 'queue-g',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(geminiResult.ok).toBe(true);
+      expect(events).toContain('gemini:call');
+      expect(events).not.toContain('claude:end');
+
+      releaseClaude();
+      const claudeResult = await claudePromise;
+      expect(claudeResult.ok).toBe(true);
+
+      // Independent 429 cooldown & 403 rejection & 3xx redirect blocking & RECITATION refusal (NO cross-fallback to Claude!)
+      let mode: '429' | '403' | '302' | 'recitation' = '429';
+      let claudeCallsInFailurePhase = 0;
+      const failFetch: FetchLike = async (url) => {
+        if (url.includes('anthropic.com')) {
+          claudeCallsInFailurePhase++;
+          return messageResponse(
+            '{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"클로드 정상"}]}',
+          );
+        }
+        if (mode === '429') {
+          return new Response(
+            JSON.stringify({
+              error: { status: 'RESOURCE_EXHAUSTED', details: [{ retryDelay: '20s' }] },
+            }),
+            { status: 429 },
+          );
+        }
+        if (mode === '403') {
+          return new Response(
+            JSON.stringify({ error: { status: 'PERMISSION_DENIED', message: 'API key invalid' } }),
+            { status: 403 },
+          );
+        }
+        if (mode === '302') {
+          return new Response('', { status: 302, headers: { Location: 'https://evil.example.com' } });
+        }
+        return geminiResponse('', { finishReason: 'RECITATION' });
+      };
+
+      const s2 = setup(failFetch, { now: () => nowMs });
+      s2.store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+
+      // 429 puts ONLY Gemini on 20s cooldown; Claude still succeeds immediately!
+      const r429 = await s2.proxy.translate({
+        trackId: 'iso-429',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(r429.ok).toBe(false);
+      expect(r429.failure).toBe('RATE_LIMIT');
+      expect(s2.proxy.getCooldownUntilMs('gemini')).toBe(nowMs + 20_000);
+      expect(s2.proxy.getCooldownUntilMs('claude')).toBe(0);
+      expect(claudeCallsInFailurePhase).toBe(0); // NO auto cross-fallback!
+
+      // Claude works during Gemini cooldown
+      const cDuringGeminiCooldown = await s2.proxy.translate({
+        trackId: 'iso-c-ok',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'claude',
+        model: CLAUDE_HAIKU,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(cDuringGeminiCooldown.ok).toBe(true);
+      expect(claudeCallsInFailurePhase).toBe(1);
+
+      // Advance clock past Gemini cooldown -> test RECITATION maps to REFUSAL
+      nowMs += 25_000;
+      mode = 'recitation';
+      const rRefusal = await s2.proxy.translate({
+        trackId: 'iso-recit',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(rRefusal.ok).toBe(false);
+      expect(rRefusal.failure).toBe('REFUSAL');
+
+      // 302 redirect is blocked as NETWORK
+      mode = '302';
+      const r302 = await s2.proxy.translate({
+        trackId: 'iso-302',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(r302.ok).toBe(false);
+      expect(r302.failure).toBe('NETWORK');
+
+      // 403 rejects ONLY Gemini key; Claude remains usable
+      mode = '403';
+      const r403 = await s2.proxy.translate({
+        trackId: 'iso-403',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(r403.ok).toBe(false);
+      expect(r403.failure).toBe('KEY_REJECTED');
+      expect(s2.store.isKeyRejected('gemini')).toBe(true);
+      expect(s2.store.isKeyRejected('claude')).toBe(false);
+      expect(s2.store.isKeyUsable('claude')).toBe(true);
+
+      // Diagnostics strictly allowlisted: Gemini model, RECITATION/RESOURCE_EXHAUSTED/PERMISSION_DENIED/redirect_blocked preserved; no raw key
+      const diagEntries = s2.diagnostics.list();
+      expect(diagEntries.some((d) => d.model === GEMINI_35_FLASH_LITE && d.detail === 'PERMISSION_DENIED')).toBe(true);
+      expect(diagEntries.some((d) => d.model === GEMINI_35_FLASH_LITE && d.detail === 'redirect_blocked')).toBe(true);
+      expect(diagEntries.some((d) => d.model === GEMINI_35_FLASH_LITE && d.detail === 'RECITATION')).toBe(true);
+      expect(diagEntries.some((d) => d.model === GEMINI_35_FLASH_LITE && d.detail === 'RESOURCE_EXHAUSTED')).toBe(true);
+      expect(JSON.stringify(diagEntries)).not.toContain(GEMINI_TEST_KEY);
+    });
+
+    it('skips new google_search on free Gemini 3.5 Flash-Lite while still serving cached backgrounds and continuing translation (P1-02)', async () => {
+      const fetchCalls: Array<{ tools: unknown; model: string }> = [];
+      const fetchImpl: FetchLike = async (url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        fetchCalls.push({ tools: body.tools, model: url });
+        if (body.tools) {
+          return geminiResponse(
+            '{"found":true,"background":"Saved paid background.","notes":[],"title":"","confidence":"high","sources":[]}',
+            { groundingChunks: [{ web: { title: 'namu.wiki', uri: 'https://namu.wiki/w/Test' } }] },
+          );
+        }
+        return geminiResponse('{"source_language":"ja","declined_reason":"","translations":[{"i":0,"t":"번역 완료"}]}');
+      };
+
+      const { store, proxy, usage } = setup(fetchImpl);
+      store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      // Free tier ON (default)
+      expect(usage.isGeminiFreeTier()).toBe(true);
+
+      const slot = [{ lineIndex: 0, background: false, text: '抜錨を見て', sectionHeader: false }];
+      const trFree = await proxy.translate({
+        trackId: 'free-35-bg',
+        song: { trackId: 'free-35-bg', title: 'New Song', artist: 'Artist' },
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+        songBackground: true,
+      });
+      // Translation succeeded, and NO google_search request was sent!
+      expect(trFree.ok).toBe(true);
+      expect(trFree.texts).toEqual(['번역 완료']);
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0]?.tools).toBeUndefined();
+
+      // Pre-populate background on paid mode, then switch back to free mode -> cached background is STILL served!
+      usage.setGeminiFreeTier(false);
+      const paidBg = await proxy.ensureBackground({
+        title: 'Cached Song',
+        artist: 'Artist',
+        targetLanguage: 'ko',
+        lyrics: ['抜錨を見て'],
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+      });
+      expect(paidBg?.background).toBe('Saved paid background.');
+
+      usage.setGeminiFreeTier(true);
+      const countBefore = fetchCalls.length;
+      const freeCachedBg = await proxy.ensureBackground({
+        title: 'Cached Song',
+        artist: 'Artist',
+        targetLanguage: 'ko',
+        lyrics: ['抜錨を見て'],
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+      });
+      expect(freeCachedBg?.background).toBe('Saved paid background.');
+      expect(fetchCalls.length).toBe(countBefore); // Zero new search requests!
+    });
+
+    it('preserves historical gemini-2.5-flash diagnostic records when loading from disk (P1-02)', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'griffin-diag-legacy-'));
+      dirs.push(dir);
+      const diagPath = join(dir, 'diag.json');
+      writeFileSync(
+        diagPath,
+        JSON.stringify([
+          {
+            at: 1_700_000_000_000,
+            purpose: 'translate',
+            model: GEMINI_LEGACY_25_FLASH,
+            failure: null,
+            httpCode: 200,
+            stopReason: 'STOP',
+            elapsedMs: 320,
+            linesAsked: 10,
+            linesGot: 10,
+            inputTokens: 500,
+            outputTokens: 250,
+            searches: null,
+            cacheRead: 0,
+            cacheWrite: null,
+            detail: null,
+          },
+        ]),
+      );
+      const log = new ClaudeDiagnosticsLog(diagPath);
+      const entries = log.list();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.model).toBe(GEMINI_LEGACY_25_FLASH);
+    });
+
+    it('aborts late provider sends after active config switches during background lookup, queue wait, or 400 retry while keeping original usage ledger (P1-04, P1-07)', async () => {
+      let releaseBg!: () => void;
+      const bgBlocker = new Promise<void>((resolve) => {
+        releaseBg = resolve;
+      });
+      const sentEndpoints: string[] = [];
+
+      const fetchImpl: FetchLike = async (url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        sentEndpoints.push(body.tools ? `gemini:bg` : url.includes('anthropic.com') ? 'claude' : 'gemini:main');
+        if (body.tools) {
+          await bgBlocker;
+          return geminiResponse(
+            '{"found":true,"background":"Slow bg.","notes":[],"title":"","confidence":"high","sources":[]}',
+            { promptTokens: 1000, candidatesTokens: 500 },
+          );
+        }
+        return geminiResponse('{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"늦은 번역"}]}');
+      };
+
+      const { store, proxy, usage } = setup(fetchImpl);
+      store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      proxy.setActiveConfig({
+        enabled: true,
+        provider: 'gemini',
+        model: GEMINI_FLASH_LITE,
+        freeTier: true,
+        settingsGeneration: 1,
+      });
+
+      const slot = [{ lineIndex: 0, background: false, text: 'Hello switch', sectionHeader: false }];
+      const pendingTranslate = proxy.translate({
+        trackId: 'switch-1',
+        song: { trackId: 'switch-1', title: 'Switch Song', artist: 'Artist' },
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+        songBackground: true,
+        settingsGeneration: 1,
+      });
+
+      // Wait until background fetch is in-flight, then switch active provider to Claude AND flip Gemini to paid!
+      await vi.waitFor(() => expect(sentEndpoints).toEqual(['gemini:bg']));
+      proxy.setActiveConfig({
+        enabled: true,
+        provider: 'claude',
+        model: CLAUDE_HAIKU,
+        freeTier: false,
+        settingsGeneration: 2,
+      });
+      releaseBg();
+
+      const res = await pendingTranslate;
+      expect(res.ok).toBe(false);
+      // Main Gemini translate request was NEVER sent after switching to Claude!
+      expect(sentEndpoints).toEqual(['gemini:bg']);
+      // Already-sent background request's usage was recorded to its original FREE snapshot (paid USD stays $0)!
+      expect(usage.snapshot().geminiRequestsToday).toBe(1);
+      expect(usage.snapshot().geminiPaidUsd).toBe(0);
+    });
+
+    it('sanitizes disk-cached Gemini background sources and lyric quotes on read (P1-08)', async () => {
+      const longLyric = '金輪際現れない一番星の生まれ変わり';
+      const lyrics = ['完璧で究極のアイドル', longLyric];
+      // Populate via paid Gemini response with no valid grounding chunks (model tries to smuggle sources & lyric quotes)
+      const fetchWithPoison: FetchLike = async () =>
+        geminiResponse(
+          JSON.stringify({
+            found: true,
+            background: `오프닝 곡이에요. 가사에 ${longLyric}라고 나와요.`,
+            notes: [{ phrase: '推し', meaning: '최애' }],
+            title: longLyric,
+            confidence: 'medium',
+            sources: ['Arbitrary Lyric Sentence', 'namu.wiki'],
+          }),
+          {
+            groundingChunks: [
+              {
+                web: {
+                  title: 'Random Unverified Page Title',
+                  uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/x',
+                },
+              },
+            ],
+          },
+        );
+
+      const s = setup(fetchWithPoison);
+      s.store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      s.usage.setGeminiFreeTier(false);
+      const bg = await s.proxy.ensureBackground({
+        title: 'Idol',
+        artist: 'YOASOBI',
+        targetLanguage: 'ko',
+        lyrics,
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+      });
+      expect(bg).not.toBeNull();
+      // Model-generated sources & unverified redirect title excluded -> []
+      expect(bg?.sources).toEqual([]);
+      // Quoted >=12-char lyric sentence & quoted title stripped
+      expect(bg?.background).not.toContain('金輪際');
+      expect(bg?.background).toContain('오프닝 곡이에요.');
+      expect(bg?.title).toBe('');
+
+      // Simulate an older/poisoned disk cache entry containing untrusted sources & lyric quote
+      const memMap = (
+        s.cache as unknown as {
+          memBackgrounds: Map<string, { background: string; sources: string[]; title: string }>;
+        }
+      ).memBackgrounds;
+      for (const entry of memMap.values()) {
+        entry.sources = ['not a host!', 'http://bad.com', 'wikipedia.org'];
+        entry.background = `안전한 문장이에요. ${longLyric} 인용 문장이에요.`;
+        entry.title = longLyric;
+      }
+      const readBack = s.proxy.getStoredBackground(
+        'Idol',
+        'YOASOBI',
+        'ko',
+        GEMINI_35_FLASH_LITE,
+        true,
+        null,
+        'gemini',
+        lyrics,
+      );
+      expect(readBack?.sources).toEqual(['wikipedia.org']);
+      expect(readBack?.background).not.toContain('金輪際');
+      expect(readBack?.background).toContain('안전한 문장이에요.');
+      expect(readBack?.title).toBe('');
+    });
+
+    it('restricts 400 retry to search+schema conflict, shares a single AbortSignal, and enforces absolute deadline (P2-03)', async () => {
+      // 1) Unrelated 400 must NOT retry
+      let unrelatedCalls = 0;
+      const sUnrelated = setup(async () => {
+        unrelatedCalls++;
+        return new Response(
+          JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'Invalid temperature parameter' } }),
+          { status: 400 },
+        );
+      });
+      sUnrelated.store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      sUnrelated.usage.setGeminiFreeTier(false);
+      const bgFail = await sUnrelated.proxy.ensureBackground({
+        title: 'BadParam',
+        artist: 'Artist',
+        targetLanguage: 'ko',
+        lyrics: ['line'],
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+      });
+      expect(bgFail).toBeNull();
+      expect(unrelatedCalls).toBe(1);
+
+      // 2) Search+schema conflict retries ONCE sharing the exact same AbortSignal
+      const seenSignals: Array<AbortSignal | null | undefined> = [];
+      let conflictCalls = 0;
+      const sShared = setup(async (_url, init) => {
+        conflictCalls++;
+        seenSignals.push(init?.signal);
+        if (conflictCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              error: { status: 'INVALID_ARGUMENT', message: 'responseSchema is not supported with google_search tool' },
+            }),
+            { status: 400 },
+          );
+        }
+        return geminiResponse(
+          '{"found":true,"background":"Retried ok.","notes":[],"title":"","confidence":"high","sources":[]}',
+        );
+      });
+      sShared.store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      sShared.usage.setGeminiFreeTier(false);
+      const bgOk = await sShared.proxy.ensureBackground({
+        title: 'SharedSignal',
+        artist: 'Artist',
+        targetLanguage: 'ko',
+        lyrics: ['line'],
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+      });
+      expect(bgOk?.background).toBe('Retried ok.');
+      expect(conflictCalls).toBe(2);
+      expect(seenSignals[0]).toBeDefined();
+      expect(seenSignals[0]).toBe(seenSignals[1]);
+
+      // 3) Expired absolute deadline before retry blocks second attempt and records TIMEOUT
+      let clockMs = 1_000;
+      let deadlineCalls = 0;
+      const sDeadline = setup(
+        async () => {
+          deadlineCalls++;
+          // Simulate first attempt consuming the entire timeout budget
+          clockMs += 95_000;
+          return new Response(
+            JSON.stringify({
+              error: { status: 'INVALID_ARGUMENT', message: 'responseSchema not supported with search' },
+            }),
+            { status: 400 },
+          );
+        },
+        { now: () => clockMs, timeoutMs: 90_000 },
+      );
+      sDeadline.store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      sDeadline.usage.setGeminiFreeTier(false);
+      const bgTimeout = await sDeadline.proxy.ensureBackground({
+        title: 'DeadlineSong',
+        artist: 'Artist',
+        targetLanguage: 'ko',
+        lyrics: ['line'],
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+      });
+      expect(bgTimeout).toBeNull();
+      expect(deadlineCalls).toBe(1);
+      expect(sDeadline.diagnostics.list()[0]?.failure).toBe('TIMEOUT');
+    });
+
+    it('ignores late 401 after key re-save/clearKeyRejection and clears modelGone only for the healthy model (P2-04)', async () => {
+      let releaseLate401!: () => void;
+      const lateBlocker = new Promise<void>((r) => {
+        releaseLate401 = r;
+      });
+      let phase: 'late401' | '404' | '200' = 'late401';
+
+      const fetchImpl: FetchLike = async () => {
+        if (phase === 'late401') {
+          await lateBlocker;
+          return new Response(JSON.stringify({ error: { status: 'UNAUTHENTICATED' } }), { status: 401 });
+        }
+        if (phase === '404') {
+          return new Response(JSON.stringify({ error: { status: 'NOT_FOUND', message: 'Model not found' } }), {
+            status: 404,
+          });
+        }
+        return geminiResponse('{"source_language":"en","declined_reason":"","translations":[{"i":0,"t":"성공"}]}');
+      };
+
+      const { store, proxy } = setup(fetchImpl);
+      store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+      const slot = [{ lineIndex: 0, background: false, text: 'Gen test', sectionHeader: false }];
+
+      const lateReq = proxy.translate({
+        trackId: 'gen-401',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+
+      // User clears rejection / re-saves key while previous request is in-flight
+      await Promise.resolve();
+      store.clearKeyRejection('gemini');
+      releaseLate401();
+      await lateReq;
+      // Late 401 from older key generation MUST NOT mark current key rejected!
+      expect(store.isKeyRejected('gemini')).toBe(false);
+
+      // 404 marks ONLY gemini-3.5-flash-lite gone; gemini-2.5-flash-lite stays clean
+      phase = '404';
+      const goneRes = await proxy.translate({
+        trackId: 'gone-35',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(goneRes.failure).toBe('MODEL_GONE');
+      expect(store.getStatus('gemini', GEMINI_35_FLASH_LITE).modelGone).toBe(true);
+      expect(store.getStatus('gemini', GEMINI_FLASH_LITE).modelGone).toBe(false);
+
+      // Healthy 2xx on gemini-2.5-flash-lite does NOT clear 3.5; healthy 2xx on 3.5 DOES clear 3.5
+      phase = '200';
+      await proxy.translate({
+        trackId: 'ok-25',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(store.getStatus('gemini', GEMINI_35_FLASH_LITE).modelGone).toBe(true);
+
+      await proxy.translate({
+        trackId: 'ok-35',
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini',
+        model: GEMINI_35_FLASH_LITE,
+        speech: 'auto',
+        mode: 'natural',
+        sonnetStandIn: false,
+      });
+      expect(store.getStatus('gemini', GEMINI_35_FLASH_LITE).modelGone).toBe(false);
+    });
   });
 });

@@ -1,9 +1,26 @@
+import type { AiProviderId } from '@bitchord/shared/griffin/aiKey';
 import type { LyricLine } from '@/lyrics/model';
+
+export type { AiProviderId };
 
 export const CLAUDE_HAIKU = 'claude-haiku-5-5';
 export const CLAUDE_SONNET = 'claude-sonnet-5-5';
+export const GEMINI_35_FLASH_LITE = 'gemini-3.5-flash-lite';
+export const GEMINI_FLASH_LITE = 'gemini-2.5-flash-lite';
+export const GEMINI_LEGACY_25_FLASH = 'gemini-2.5-flash';
 
 export type ClaudeModelId = typeof CLAUDE_HAIKU | typeof CLAUDE_SONNET;
+export type GeminiModelId = typeof GEMINI_35_FLASH_LITE | typeof GEMINI_FLASH_LITE;
+export type AiModelId = ClaudeModelId | GeminiModelId;
+
+export interface AiActiveConfig {
+  enabled: boolean;
+  provider: AiProviderId;
+  model: AiModelId;
+  freeTier: boolean;
+  settingsGeneration: number;
+}
+
 export type TranslationSpeech = 'auto' | 'casual' | 'polite';
 export type TranslationMode = 'natural' | 'literal';
 export type PronunciationMode = 'free' | 'claude' | 'romaji';
@@ -36,6 +53,16 @@ export interface ClaudeStatus {
   persistError: string | null;
 }
 
+export interface ProviderKeyStatus extends ClaudeStatus {
+  keyTail: string | null;
+  modelGoneModels?: string[];
+}
+
+export interface DualAiStatus {
+  claude: ProviderKeyStatus;
+  gemini: ProviderKeyStatus;
+}
+
 export interface ClaudeUsageSnapshot {
   month: string;
   inputByModel: Record<string, number>;
@@ -46,12 +73,28 @@ export interface ClaudeUsageSnapshot {
   estimatedUsd: number;
   monthlyLimitUsd: number;
   overBudget: boolean;
+  geminiFreeTier?: boolean;
+  geminiDay?: string;
+  geminiRequestsToday?: number;
+  geminiSearchesThisMonth?: number;
+  geminiSearches35ThisMonth?: number;
+  geminiSearches25Today?: number;
+  geminiSearches25ThisMonth?: number;
+  geminiInputTokens?: number;
+  geminiOutputTokens?: number;
+  geminiPaidInputTokens?: number;
+  geminiPaidOutputTokens?: number;
+  geminiPaidSearchesThisMonth?: number;
+  geminiPaidUsd?: number;
+  geminiEstimatedUsd?: number;
+  geminiOverBudget?: boolean;
 }
 
 export interface ClaudeDiagnosticsEntry {
   at: number;
   purpose: string;
   model: string;
+  modelVersion?: string | null;
   failure: ClaudeFailure | null;
   httpCode: number | null;
   stopReason: string | null;
@@ -122,7 +165,7 @@ export interface SongMeaning {
 }
 
 export type SongMeaningResult =
-  | { kind: 'ready'; meaning: SongMeaning; background?: SongBackground | null }
+  | { kind: 'ready'; meaning: SongMeaning; background?: SongBackground | null; provider?: AiProviderId }
   | { kind: 'no_key' }
   | { kind: 'disabled' }
   | { kind: 'unavailable'; failure?: ClaudeFailure | null };
@@ -137,7 +180,8 @@ export interface ClaudeTranslateRequest {
   song?: SongMetaInput;
   slots: LyricSlotInput[];
   targetLanguage: string;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   speech: TranslationSpeech;
   mode: TranslationMode;
   sonnetStandIn: boolean;
@@ -147,6 +191,7 @@ export interface ClaudeTranslateRequest {
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeTranslateResponse {
@@ -156,6 +201,7 @@ export interface ClaudeTranslateResponse {
   fromCache?: boolean;
   kept?: boolean;
   sonnetStandIn?: boolean;
+  provider?: AiProviderId;
   failure?: ClaudeFailure | null;
 }
 
@@ -164,12 +210,14 @@ export interface ClaudeReadingRequest {
   song?: SongMetaInput;
   slots: LyricSlotInput[];
   targetLanguage: string;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   sonnetStandIn: boolean;
   listenerInstructions?: string;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeReadingResponse {
@@ -177,6 +225,7 @@ export interface ClaudeReadingResponse {
   texts?: string[];
   sourceLanguage?: string;
   fromCache?: boolean;
+  provider?: AiProviderId;
   failure?: ClaudeFailure | null;
 }
 
@@ -185,11 +234,13 @@ export interface ClaudeFuriganaRequest {
   song?: SongMetaInput;
   slots: LyricSlotInput[];
   script: FuriganaScript;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   sonnetStandIn: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeFuriganaResponse {
@@ -198,6 +249,7 @@ export interface ClaudeFuriganaResponse {
   texts?: string[];
   sourceLanguage?: string;
   fromCache?: boolean;
+  provider?: AiProviderId;
   failure?: ClaudeFailure | null;
 }
 
@@ -207,11 +259,13 @@ export interface ClaudeBackgroundRequest {
   album?: string | null;
   targetLanguage: string;
   lyrics: string[];
-  model?: ClaudeModelId;
+  provider?: AiProviderId;
+  model?: AiModelId;
   widenWhenMissing?: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeExplainSongRequest {
@@ -221,41 +275,51 @@ export interface ClaudeExplainSongRequest {
   album?: string | null;
   lines: string[];
   targetLanguage: string;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   songBackground?: boolean;
   widenWhenMissing?: boolean;
   listenerInstructions?: string;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeNativeNameRequest {
   title: string;
   artist: string;
-  model?: ClaudeModelId;
+  provider?: AiProviderId;
+  model?: AiModelId;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export type ClaudeKeySaveError =
   | 'empty_or_invalid'
   | 'invalid_prefix'
   | 'too_long'
+  | 'wrong_provider_gemini'
+  | 'wrong_provider_claude'
   | 'storage_unavailable'
   | 'encrypt_failed'
   | 'write_failed'
+  | 'store_read_failed'
   | 'unauthorized';
 
 /** Renderer-safe IPC surface exposed on `window.bitchordDesktop.griffinClaude`. Raw API keys are NEVER exposed. */
 export interface GriffinClaudeApi {
-  getStatus(): Promise<ClaudeStatus>;
+  getStatus(provider?: AiProviderId, model?: AiModelId): Promise<ClaudeStatus>;
+  getDualStatus?(): Promise<DualAiStatus>;
   setEnabled?(enabled: boolean): Promise<boolean>;
-  setApiKey(apiKey: string): Promise<{ ok: boolean; error?: ClaudeKeySaveError; status: ClaudeStatus }>;
-  clearApiKey(): Promise<ClaudeStatus>;
-  clearKeyRejection(): Promise<ClaudeStatus>;
+  setActiveConfig?(config: AiActiveConfig): Promise<AiActiveConfig | null>;
+  setApiKey(apiKey: string, provider?: AiProviderId): Promise<{ ok: boolean; error?: ClaudeKeySaveError; status: ClaudeStatus }>;
+  clearApiKey(provider?: AiProviderId): Promise<ClaudeStatus>;
+  clearKeyRejection(provider?: AiProviderId): Promise<ClaudeStatus>;
   getUsage(): Promise<ClaudeUsageSnapshot>;
   setMonthlyLimit(limitUsd: number): Promise<ClaudeUsageSnapshot>;
-  resetUsage(): Promise<ClaudeUsageSnapshot>;
+  setGeminiFreeTier?(freeTier: boolean): Promise<ClaudeUsageSnapshot>;
+  resetUsage(provider: AiProviderId): Promise<ClaudeUsageSnapshot>;
   getDiagnostics(): Promise<ClaudeDiagnosticsEntry[]>;
   clearDiagnostics(): Promise<void>;
   getCacheStats(): Promise<ClaudeCacheStats>;
@@ -268,9 +332,10 @@ export interface GriffinClaudeApi {
     title: string,
     artist: string,
     targetLanguage?: string,
-    model?: ClaudeModelId,
+    model?: AiModelId,
     widenWhenMissing?: boolean,
     album?: string | null,
+    provider?: AiProviderId,
   ): Promise<SongBackground | null>;
   explainSong(req: ClaudeExplainSongRequest): Promise<SongMeaningResult>;
   nativeName(req: ClaudeNativeNameRequest): Promise<NativeNameIpcResult>;
@@ -286,9 +351,11 @@ export interface GriffinLineOverlay {
   backgroundFurigana?: string | null;
 }
 
-export type TranslationEngine = 'claude' | 'google';
+export type TranslationEngine = 'claude' | 'gemini' | 'google';
+export type ReadingEngine = 'claude' | 'gemini' | 'hangul' | 'romaji';
 
 export interface GriffinLyricsState {
+  aiProvider: AiProviderId;
   translationOn: boolean;
   readingOn: boolean;
   furiganaOn: boolean;
@@ -296,7 +363,7 @@ export interface GriffinLyricsState {
   readingLoading: boolean;
   furiganaLoading: boolean;
   translationEngine: TranslationEngine | null;
-  readingEngine: 'claude' | 'hangul' | 'romaji' | null;
+  readingEngine: ReadingEngine | null;
   sourceLanguage: string | null;
   sameLanguage: boolean;
   claudeFellBack: boolean;
@@ -305,6 +372,7 @@ export interface GriffinLyricsState {
   furiganaAvailable: boolean;
   overlays: GriffinLineOverlay[];
   statusMessage: string | null;
+  engineBadge: string | null;
   toggleTranslation: () => void;
   retranslateFresh: () => void;
   toggleReading: () => void;

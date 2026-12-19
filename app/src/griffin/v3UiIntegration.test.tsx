@@ -58,14 +58,16 @@ const mocks = vi.hoisted(() => {
   };
 
   const griffinClaude = {
-    getStatus: vi.fn<() => Promise<ClaudeStatus>>(),
+    getStatus: vi.fn<(provider?: string, model?: string) => Promise<ClaudeStatus>>(),
     setEnabled: vi.fn<(enabled: boolean) => Promise<boolean>>().mockResolvedValue(true),
-    setApiKey: vi.fn<(key: string) => Promise<{ ok: boolean; error?: ClaudeKeySaveError; status: ClaudeStatus }>>(),
-    clearApiKey: vi.fn<() => Promise<ClaudeStatus>>(),
-    clearKeyRejection: vi.fn<() => Promise<ClaudeStatus>>(),
+    setActiveConfig: vi.fn<(config: unknown) => Promise<unknown>>().mockResolvedValue(null),
+    setApiKey: vi.fn<(key: string, provider?: string) => Promise<{ ok: boolean; error?: ClaudeKeySaveError; status: ClaudeStatus }>>(),
+    clearApiKey: vi.fn<(provider?: string) => Promise<ClaudeStatus>>(),
+    clearKeyRejection: vi.fn<(provider?: string) => Promise<ClaudeStatus>>(),
     getUsage: vi.fn<() => Promise<ClaudeUsageSnapshot>>(),
     setMonthlyLimit: vi.fn<(limitUsd: number) => Promise<ClaudeUsageSnapshot>>(),
-    resetUsage: vi.fn<() => Promise<ClaudeUsageSnapshot>>(),
+    setGeminiFreeTier: vi.fn<(freeTier: boolean) => Promise<ClaudeUsageSnapshot>>(),
+    resetUsage: vi.fn<(provider?: string) => Promise<ClaudeUsageSnapshot>>(),
     getDiagnostics: vi.fn().mockResolvedValue([]),
     clearDiagnostics: vi.fn().mockResolvedValue(undefined),
     getCacheStats: vi.fn<() => Promise<ClaudeCacheStats>>(),
@@ -490,7 +492,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     await act(async () => {
       findButton(host, '초기화').click();
     });
-    expect(mocks.griffinClaude.resetUsage).toHaveBeenCalledTimes(1);
+    expect(mocks.griffinClaude.resetUsage).toHaveBeenCalledWith('claude');
   });
 
   it('renders SongMeaningModal in Korean and English with localized confidence badges, highlights, and sources', async () => {
@@ -1062,5 +1064,187 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     const fsRootOn = host.querySelector('[data-full-screen]') as HTMLElement;
     expect(fsRootOn.className).toContain('calc(100dvh-370px)');
     expect(fsRootOn.className).not.toContain('calc(100dvh-330px)');
+  });
+
+  it('supports single-choice Claude/Gemini switching, AQ. keys, scoped resetUsage, free 3.5 search notice, and per-model modelGone UI (P1-01, P1-02, P1-05, P2-04)', async () => {
+    const GEMINI_AQ_KEY = `AQ.Ab8RN6UiIntegrationKey_${'k'.repeat(160)}_90ab`;
+    const CLAUDE_KEY = ['sk', 'ant', 'api03', 'ui-integration-key-1234'].join('-');
+
+    const usageSnap: ClaudeUsageSnapshot = {
+      month: '2026-12',
+      inputByModel: {},
+      outputByModel: {},
+      previousMonthUsd: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedUsd: 0,
+      monthlyLimitUsd: 5,
+      overBudget: false,
+      geminiFreeTier: true,
+      geminiDay: '2026-12-19',
+      geminiRequestsToday: 7,
+      geminiSearchesThisMonth: 2,
+      geminiInputTokens: 3200,
+      geminiOutputTokens: 1100,
+      geminiPaidUsd: 0.042,
+      geminiEstimatedUsd: 0,
+      geminiOverBudget: false,
+    };
+
+    mocks.griffinClaude.getStatus.mockImplementation(async (provider?: string, model?: string) => ({
+      hasKey: provider === 'gemini' ? false : true,
+      keyRejected: false,
+      modelGone: provider === 'gemini' && model === 'gemini-3.5-flash-lite',
+      persistError: null,
+    }));
+    mocks.griffinClaude.getUsage.mockResolvedValue(usageSnap);
+    mocks.griffinClaude.getCacheStats.mockResolvedValue({
+      cacheFiles: 0,
+      cacheBytes: 0,
+      keptFiles: 0,
+      keptBytes: 0,
+      meaningFiles: 0,
+      meaningBytes: 0,
+      backgroundFiles: 0,
+      backgroundBytes: 0,
+    });
+    mocks.griffinClaude.setApiKey.mockResolvedValue({
+      ok: true,
+      status: { hasKey: true, keyRejected: false, modelGone: false, persistError: null },
+    });
+    mocks.griffinClaude.setGeminiFreeTier.mockImplementation(async (freeTier: boolean) => ({
+      ...usageSnap,
+      geminiFreeTier: freeTier,
+      geminiEstimatedUsd: freeTier ? 0 : 0.042,
+    }));
+    mocks.griffinClaude.resetUsage.mockResolvedValue({
+      ...usageSnap,
+      geminiRequestsToday: 0,
+    });
+
+    await act(async () => {
+      root.render(<ClaudeSettingsSection />);
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('AI 제공자');
+    });
+
+    // 1. Pasting a new Gemini AQ.... key while Claude is selected shows cross-provider Korean 해요체 guidance
+    const claudeInput = host.querySelector('input[aria-label="Anthropic API 키"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(claudeInput, GEMINI_AQ_KEY);
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(claudeInput.value).toBe('');
+    expect(mocks.griffinClaude.setApiKey).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Gemini API 키(“AQ....” 또는 “AIza...”)처럼 보여요.');
+
+    // 2. Switch single-choice provider to Gemini -> shows 3.5 Flash-Lite free-tier search notice & per-model modelGone
+    const providerGroup = host.querySelector('[role="radiogroup"][aria-label="AI 제공자 선택"]')!;
+    await act(async () => {
+      findButton(providerGroup, 'Gemini').click();
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector('input[aria-label="Gemini API 키"]')).not.toBeNull();
+      expect(host.textContent).toContain('무료 티어 · $0 · 오늘 7회 요청');
+      expect(host.textContent).toContain('Gemini 3.5 Flash-Lite 무료 티어에서는 새 웹 배경 조사를 건너뛰어요.');
+      expect(host.textContent).toContain('모델 지원 종료 · 앱을 업데이트해 주세요');
+    });
+
+    // P2-04: Switching Gemini model to 2.5 Flash-Lite clears the 3.5 modelGone status notice!
+    const geminiModelSelect = host.querySelector('select[aria-label="Gemini 모델"]') as HTMLSelectElement;
+    await act(async () => {
+      geminiModelSelect.value = 'gemini-2.5-flash-lite';
+      geminiModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await vi.waitFor(() => {
+      expect(host.textContent).not.toContain('모델 지원 종료 · 앱을 업데이트해 주세요');
+      expect(host.textContent).toContain('기존 2.5 이용 이력이 있는 계정에서만');
+    });
+
+    // 3. Pasting a Claude sk-ant-... key while Gemini is selected shows cross-provider guidance
+    const geminiInput = host.querySelector('input[aria-label="Gemini API 키"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(geminiInput, CLAUDE_KEY);
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(geminiInput.value).toBe('');
+    expect(mocks.griffinClaude.setApiKey).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Claude API 키(“sk-ant-...”)처럼 보여요.');
+
+    // 4. Saving a valid Gemini AQ. key (>128 chars) calls setApiKey(key, 'gemini') and clears input immediately
+    await act(async () => {
+      setInputValue(geminiInput, GEMINI_AQ_KEY);
+    });
+    await act(async () => {
+      findButton(host, '저장').click();
+    });
+    expect(mocks.griffinClaude.setApiKey).toHaveBeenCalledWith(GEMINI_AQ_KEY, 'gemini');
+    expect(geminiInput.value).toBe('');
+    expect(host.innerHTML).not.toContain(GEMINI_AQ_KEY);
+
+    // P1-05: Reset button on Gemini tab passes 'gemini' to resetUsage
+    await act(async () => {
+      findButton(host, '초기화').click();
+    });
+    expect(mocks.griffinClaude.resetUsage).toHaveBeenCalledWith('gemini');
+
+    // 5. Toggling Gemini free tier OFF switches usage card to estimated USD display
+    const freeTierLabel = Array.from(host.querySelectorAll('div')).find(
+      (el) => el.textContent === 'Gemini 무료 티어 사용 중',
+    )!.parentElement!.parentElement!;
+    const freeTierSwitch = freeTierLabel.querySelector('input[type="checkbox"], [role="switch"]') as HTMLElement;
+    await act(async () => {
+      freeTierSwitch.click();
+    });
+    await vi.waitFor(() => {
+      expect(mocks.griffinClaude.setGeminiFreeTier).toHaveBeenCalledWith(false);
+      expect(host.textContent).toContain('2026-12: $0.0420 / $5.00');
+    });
+  });
+
+  it('migrates legacy gemini-2.5-flash setting to gemini-3.5-flash-lite and filters invalid Gemini sources in SongMeaningModal (P1-02, P1-08)', async () => {
+    const { sanitizeGeminiModelSetting } = await import('./lyrics/translationSettings');
+    expect(sanitizeGeminiModelSetting('gemini-2.5-flash')).toBe('gemini-3.5-flash-lite');
+    expect(sanitizeGeminiModelSetting('gemini-2.5-flash-lite')).toBe('gemini-2.5-flash-lite');
+    expect(sanitizeGeminiModelSetting('gemini-3.5-flash-lite')).toBe('gemini-3.5-flash-lite');
+
+    useGriffinTranslationSettings.getState().setClaudeEnabled(true);
+    useGriffinTranslationSettings.getState().setAiProvider('gemini');
+    mocks.griffinClaude.explainSong.mockResolvedValueOnce({
+      kind: 'ready',
+      provider: 'gemini',
+      meaning: {
+        summary: '요약',
+        meaning: '해설',
+        highlights: [],
+        background: '배경',
+        backgroundSources: ['Not A Hostname', 'namu.wiki', 'vertexaisearch.cloud.google.com'],
+      },
+      background: null,
+    });
+
+    await act(async () => {
+      root.render(
+        <SongMeaningModal
+          trackId="gemini-src-filter"
+          title="Test"
+          artist="Artist"
+          lines={['Line 1']}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      const dialog = document.body.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain('namu.wiki');
+    });
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).not.toContain('Not A Hostname');
+    expect(dialog.textContent).not.toContain('vertexaisearch.cloud.google.com');
   });
 });

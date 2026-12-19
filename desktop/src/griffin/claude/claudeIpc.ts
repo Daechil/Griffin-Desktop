@@ -6,8 +6,12 @@ import {
   ClaudeProxy,
   MAX_API_KEY_CHARS,
   MAX_META_TEXT_CHARS,
-  isAllowedClaudeModel,
+  defaultModelForProvider,
+  isAllowedAiModel,
+  isAllowedModelForProvider,
+  parseRequestProvider,
   resolveWidenWhenMissing,
+  validateActiveConfig,
   validateBackgroundRequest,
   validateExplainSongRequest,
   validateFuriganaRequest,
@@ -15,8 +19,8 @@ import {
   validateReadingRequest,
   validateTranslateRequest,
 } from './claudeProxy';
-import { ClaudeKeyStore, type ClaudeStatus } from './claudeStore';
-import { ClaudeUsageTracker } from './claudeUsage';
+import { ClaudeKeyStore, type ClaudeStatus, type DualAiStatus, type ProviderKeyStatus } from './claudeStore';
+import { CLAUDE_HAIKU, ClaudeUsageTracker } from './claudeUsage';
 
 type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }) => boolean;
 
@@ -29,12 +33,15 @@ let registered = false;
 
 const CHANNELS = [
   'griffin-claude:get-status',
+  'griffin-claude:get-dual-status',
   'griffin-claude:set-enabled',
+  'griffin-claude:set-active-config',
   'griffin-claude:set-api-key',
   'griffin-claude:clear-api-key',
   'griffin-claude:clear-key-rejection',
   'griffin-claude:get-usage',
   'griffin-claude:set-monthly-limit',
+  'griffin-claude:set-gemini-free-tier',
   'griffin-claude:reset-usage',
   'griffin-claude:get-diagnostics',
   'griffin-claude:clear-diagnostics',
@@ -57,11 +64,26 @@ const UNAUTHORIZED_STATUS: Readonly<ClaudeStatus> = Object.freeze({
   persistError: null,
 });
 
+const UNAUTHORIZED_PROVIDER_STATUS: Readonly<ProviderKeyStatus> = Object.freeze({
+  hasKey: false,
+  keyRejected: false,
+  modelGone: false,
+  persistError: null,
+  keyTail: null,
+});
+
+function unauthorizedDualStatus(): DualAiStatus {
+  return {
+    claude: { ...UNAUTHORIZED_PROVIDER_STATUS },
+    gemini: { ...UNAUTHORIZED_PROVIDER_STATUS },
+  };
+}
+
 function isClearScope(value: unknown): value is 'all' | 'cache' | 'kept' | 'meanings' | 'backgrounds' {
   return value === 'all' || value === 'cache' || value === 'kept' || value === 'meanings' || value === 'backgrounds';
 }
 
-/** Registers `griffin-claude:*` IPC handlers backed by the Main-process Claude security proxy. */
+/** Registers `griffin-claude:*` IPC handlers backed by the Main-process AI security proxy (Claude & Gemini). */
 export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: FromPage): void {
   if (registered) return;
   registered = true;
@@ -86,9 +108,22 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
     fetchImpl: (input, init) => net.fetch(input, init),
   });
 
-  ipcMain.handle('griffin-claude:get-status', (event) => {
+  ipcMain.handle('griffin-claude:get-status', (event, provider?: unknown, model?: unknown) => {
     if (!fromPage(event) || !store) return { ...UNAUTHORIZED_STATUS };
-    return store.getStatus();
+    const resolved = parseRequestProvider(provider);
+    if (!resolved) return { ...UNAUTHORIZED_STATUS };
+    const safeModel =
+      model === undefined || model === null
+        ? undefined
+        : isAllowedModelForProvider(resolved, model)
+          ? model
+          : undefined;
+    return store.getStatus(resolved, safeModel);
+  });
+
+  ipcMain.handle('griffin-claude:get-dual-status', (event) => {
+    if (!fromPage(event) || !store) return unauthorizedDualStatus();
+    return store.getDualStatus();
   });
 
   ipcMain.handle('griffin-claude:set-enabled', (event, enabled: unknown) => {
@@ -97,29 +132,44 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
     return proxy.isEnabled();
   });
 
-  ipcMain.handle('griffin-claude:set-api-key', (event, rawKey: unknown) => {
+  ipcMain.handle('griffin-claude:set-active-config', (event, config: unknown) => {
+    if (!fromPage(event) || !proxy) return null;
+    const valid = validateActiveConfig(config);
+    if (!valid) return null;
+    return proxy.setActiveConfig(valid);
+  });
+
+  ipcMain.handle('griffin-claude:set-api-key', (event, rawKey: unknown, provider?: unknown) => {
     if (!fromPage(event) || !store) {
       return { ok: false, error: 'unauthorized' as const, status: { ...UNAUTHORIZED_STATUS } };
     }
+    const resolved = parseRequestProvider(provider);
+    if (!resolved) {
+      return { ok: false, error: 'empty_or_invalid' as const, status: { ...UNAUTHORIZED_STATUS } };
+    }
     if (typeof rawKey !== 'string') {
-      return { ok: false, error: 'empty_or_invalid' as const, status: store.getStatus() };
+      return { ok: false, error: 'empty_or_invalid' as const, status: store.getStatus(resolved) };
     }
     if (rawKey.length > MAX_API_KEY_CHARS) {
-      return { ok: false, error: 'too_long' as const, status: store.getStatus() };
+      return { ok: false, error: 'too_long' as const, status: store.getStatus(resolved) };
     }
-    return store.saveApiKey(rawKey);
+    return store.saveApiKey(rawKey, resolved);
   });
 
-  ipcMain.handle('griffin-claude:clear-api-key', (event) => {
+  ipcMain.handle('griffin-claude:clear-api-key', (event, provider?: unknown) => {
     if (!fromPage(event) || !store) return null;
-    store.clearApiKey();
-    return store.getStatus();
+    const resolved = parseRequestProvider(provider);
+    if (!resolved) return null;
+    store.clearApiKey(resolved);
+    return store.getStatus(resolved);
   });
 
-  ipcMain.handle('griffin-claude:clear-key-rejection', (event) => {
+  ipcMain.handle('griffin-claude:clear-key-rejection', (event, provider?: unknown) => {
     if (!fromPage(event) || !store) return null;
-    store.clearKeyRejection();
-    return store.getStatus();
+    const resolved = parseRequestProvider(provider);
+    if (!resolved) return null;
+    store.clearKeyRejection(resolved);
+    return store.getStatus(resolved);
   });
 
   ipcMain.handle('griffin-claude:get-usage', (event) => (fromPage(event) && usage ? usage.snapshot() : null));
@@ -139,9 +189,18 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
     return usage.snapshot();
   });
 
-  ipcMain.handle('griffin-claude:reset-usage', (event) => {
+  ipcMain.handle('griffin-claude:set-gemini-free-tier', (event, freeTier: unknown) => {
+    if (!fromPage(event) || !usage || typeof freeTier !== 'boolean') {
+      return null;
+    }
+    usage.setGeminiFreeTier(freeTier);
+    return usage.snapshot();
+  });
+
+  ipcMain.handle('griffin-claude:reset-usage', (event, provider?: unknown) => {
     if (!fromPage(event) || !usage) return null;
-    usage.resetCurrentMonth();
+    if (provider !== 'claude' && provider !== 'gemini') return null;
+    usage.resetCurrentMonth(provider);
     return usage.snapshot();
   });
 
@@ -210,6 +269,7 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
       model?: unknown,
       widenWhenMissing?: unknown,
       album?: unknown,
+      provider?: unknown,
     ) => {
       if (
         !fromPage(event) ||
@@ -227,14 +287,46 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
       if (album !== undefined && album !== null && (typeof album !== 'string' || album.length > MAX_META_TEXT_CHARS)) {
         return null;
       }
+      const resolvedProvider = provider !== undefined ? parseRequestProvider(provider) : null;
+      if (provider !== undefined && !resolvedProvider) return null;
+
       const safeTarget =
         typeof targetLanguage === 'string' && targetLanguage.trim().length > 0 && targetLanguage.trim().length <= 32
           ? targetLanguage.trim()
           : 'en';
-      const safeModel = isAllowedClaudeModel(model) ? model : undefined;
+
+      // P2-07: When provider is specified and model is omitted, default to that provider's default model;
+      // when an explicit model does not match the specified provider (or is disallowed), reject before lookup.
+      let safeModel: ReturnType<typeof defaultModelForProvider>;
+      if (resolvedProvider) {
+        if (model === undefined || model === null) {
+          safeModel = defaultModelForProvider(resolvedProvider);
+        } else if (isAllowedModelForProvider(resolvedProvider, model)) {
+          safeModel = model;
+        } else {
+          return null;
+        }
+      } else {
+        if (model === undefined || model === null) {
+          safeModel = CLAUDE_HAIKU;
+        } else if (isAllowedAiModel(model)) {
+          safeModel = model;
+        } else {
+          return null;
+        }
+      }
+
       const safeWiden = resolveWidenWhenMissing(widenWhenMissing);
       const safeAlbum = typeof album === 'string' ? album : null;
-      return proxy.getStoredBackground(title, artist, safeTarget, safeModel, safeWiden, safeAlbum);
+      return proxy.getStoredBackground(
+        title,
+        artist,
+        safeTarget,
+        safeModel,
+        safeWiden,
+        safeAlbum,
+        resolvedProvider ?? undefined,
+      );
     },
   );
 
@@ -257,7 +349,7 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
   });
 }
 
-/** Flushes Claude usage state and releases IPC handlers on `before-quit`. */
+/** Flushes AI usage state and releases IPC handlers on `before-quit`. */
 export function disposeClaude(): void {
   usage?.flush();
   if (registered) {

@@ -4,6 +4,7 @@
  * and `SongBackgrounds.kt`.
  */
 
+import type { AiProviderId } from '@bitchord/shared/griffin/aiKey';
 import {
   CACHE_VERSION,
   ClaudeLyricsCache,
@@ -31,10 +32,40 @@ import {
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
   ClaudeUsageTracker,
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
+  GEMINI_LEGACY_25_FLASH,
   cacheModel,
 } from './claudeUsage';
+import {
+  ALLOWED_GEMINI_MODELS,
+  buildGeminiEndpoint,
+  buildGeminiRequestBody,
+  extractGeminiResponseMeta,
+  extractGeminiText,
+  extractSafeGeminiErrorCode,
+  isAllowedGeminiModel,
+  isGemini35Model,
+  isGeminiModelGoneResponse,
+  isGeminiSearchSchemaConflict,
+  parseGeminiRetryDelayMs,
+  sanitizeVerifiedSourceHosts,
+  type GeminiModelId,
+  type GeminiResponseMeta,
+} from './geminiAdapter';
+
+export type { AiProviderId, GeminiModelId };
+export {
+  ALLOWED_GEMINI_MODELS,
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
+  GEMINI_LEGACY_25_FLASH,
+  isAllowedGeminiModel,
+  isGemini35Model,
+};
 
 export type ClaudeModelId = typeof CLAUDE_HAIKU | typeof CLAUDE_SONNET;
+export type AiModelId = ClaudeModelId | GeminiModelId;
 export type TranslationSpeech = 'auto' | 'casual' | 'polite';
 export type TranslationMode = 'natural' | 'literal';
 export type FuriganaScript = 'hiragana' | 'hangul';
@@ -54,12 +85,21 @@ export interface SongMetaInput {
   album?: string | null;
 }
 
+export interface AiActiveConfig {
+  enabled: boolean;
+  provider: AiProviderId;
+  model: AiModelId;
+  freeTier: boolean;
+  settingsGeneration: number;
+}
+
 export interface ClaudeTranslateRequest {
   trackId: string;
   song?: SongMetaInput;
   slots: LyricSlotInput[];
   targetLanguage: string;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   speech: TranslationSpeech;
   mode: TranslationMode;
   sonnetStandIn: boolean;
@@ -69,6 +109,7 @@ export interface ClaudeTranslateRequest {
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeTranslateResponse {
@@ -78,6 +119,7 @@ export interface ClaudeTranslateResponse {
   fromCache?: boolean;
   kept?: boolean;
   sonnetStandIn?: boolean;
+  provider?: AiProviderId;
   failure?: ClaudeFailure | null;
 }
 
@@ -86,12 +128,14 @@ export interface ClaudeReadingRequest {
   song?: SongMetaInput;
   slots: LyricSlotInput[];
   targetLanguage: string;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   sonnetStandIn: boolean;
   listenerInstructions?: string;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeReadingResponse {
@@ -99,6 +143,7 @@ export interface ClaudeReadingResponse {
   texts?: string[];
   sourceLanguage?: string;
   fromCache?: boolean;
+  provider?: AiProviderId;
   failure?: ClaudeFailure | null;
 }
 
@@ -107,11 +152,13 @@ export interface ClaudeFuriganaRequest {
   song?: SongMetaInput;
   slots: LyricSlotInput[];
   script: FuriganaScript;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   sonnetStandIn: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeFuriganaResponse {
@@ -119,6 +166,7 @@ export interface ClaudeFuriganaResponse {
   texts?: string[];
   sourceLanguage?: string;
   fromCache?: boolean;
+  provider?: AiProviderId;
   failure?: ClaudeFailure | null;
 }
 
@@ -128,11 +176,13 @@ export interface ClaudeBackgroundRequest {
   album?: string | null;
   targetLanguage: string;
   lyrics: string[];
-  model?: ClaudeModelId;
+  provider?: AiProviderId;
+  model?: AiModelId;
   widenWhenMissing?: boolean;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export interface ClaudeExplainSongRequest {
@@ -142,17 +192,19 @@ export interface ClaudeExplainSongRequest {
   album?: string | null;
   lines: string[];
   targetLanguage: string;
-  model: ClaudeModelId;
+  provider?: AiProviderId;
+  model: AiModelId;
   songBackground?: boolean;
   widenWhenMissing?: boolean;
   listenerInstructions?: string;
   fresh?: boolean;
   cacheOnly?: boolean;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export type SongMeaningResult =
-  | { kind: 'ready'; meaning: StoredSongMeaning; background?: StoredSongBackground | null }
+  | { kind: 'ready'; meaning: StoredSongMeaning; background?: StoredSongBackground | null; provider?: AiProviderId }
   | { kind: 'no_key' }
   | { kind: 'disabled' }
   | { kind: 'unavailable'; failure?: ClaudeFailure | null };
@@ -160,8 +212,10 @@ export type SongMeaningResult =
 export interface ClaudeNativeNameRequest {
   title: string;
   artist: string;
-  model?: ClaudeModelId;
+  provider?: AiProviderId;
+  model?: AiModelId;
   claudeEnabled?: boolean;
+  settingsGeneration?: number;
 }
 
 export type NativeNameIpcResult =
@@ -249,8 +303,49 @@ export function isAllowedClaudeModel(value: unknown): value is ClaudeModelId {
   return typeof value === 'string' && ALLOWED_CLAUDE_MODELS.has(value as ClaudeModelId);
 }
 
+export function isAllowedAiModel(value: unknown): value is AiModelId {
+  return isAllowedClaudeModel(value) || isAllowedGeminiModel(value);
+}
+
+export function parseRequestProvider(raw: unknown): AiProviderId | null {
+  if (raw === undefined) return 'claude';
+  if (raw === 'claude' || raw === 'gemini') return raw;
+  return null;
+}
+
+export function isAllowedModelForProvider(provider: AiProviderId, value: unknown): value is AiModelId {
+  return provider === 'gemini' ? isAllowedGeminiModel(value) : isAllowedClaudeModel(value);
+}
+
+export function defaultModelForProvider(provider: AiProviderId): AiModelId {
+  return provider === 'gemini' ? GEMINI_35_FLASH_LITE : CLAUDE_HAIKU;
+}
+
 function isOptionalBoolean(v: unknown): v is boolean | undefined {
   return v === undefined || typeof v === 'boolean';
+}
+
+function isOptionalGeneration(v: unknown): v is number | undefined {
+  return v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0);
+}
+
+export function validateActiveConfig(raw: unknown): AiActiveConfig | null {
+  if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
+  if (typeof raw.enabled !== 'boolean') return null;
+  if (typeof raw.freeTier !== 'boolean') return null;
+  if (!isAllowedModelForProvider(provider, raw.model)) return null;
+  if (typeof raw.settingsGeneration !== 'number' || !Number.isSafeInteger(raw.settingsGeneration) || raw.settingsGeneration < 0) {
+    return null;
+  }
+  return {
+    enabled: raw.enabled,
+    provider,
+    model: raw.model,
+    freeTier: raw.freeTier,
+    settingsGeneration: raw.settingsGeneration,
+  };
 }
 
 function isBoundedString(v: unknown, maxLen: number, requireNonEmpty = false): v is string {
@@ -338,13 +433,15 @@ export function resolveWidenWhenMissing(value: boolean | undefined): boolean {
 
 export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest | null {
   if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
   if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
   const song = validateSongMeta(raw.song);
   if (song === null) return null;
   const slots = validateSlots(raw.slots);
   if (!slots) return null;
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
-  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (!isAllowedModelForProvider(provider, raw.model)) return null;
   if (raw.speech !== 'auto' && raw.speech !== 'casual' && raw.speech !== 'polite') return null;
   if (raw.mode !== 'natural' && raw.mode !== 'literal') return null;
   if (typeof raw.sonnetStandIn !== 'boolean') return null;
@@ -356,7 +453,8 @@ export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest |
     !isOptionalBoolean(raw.widenWhenMissing) ||
     !isOptionalBoolean(raw.fresh) ||
     !isOptionalBoolean(raw.cacheOnly) ||
-    !isOptionalBoolean(raw.claudeEnabled)
+    !isOptionalBoolean(raw.claudeEnabled) ||
+    !isOptionalGeneration(raw.settingsGeneration)
   ) {
     return null;
   }
@@ -365,6 +463,7 @@ export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest |
     song,
     slots,
     targetLanguage: raw.targetLanguage.trim(),
+    provider,
     model: raw.model,
     speech: raw.speech,
     mode: raw.mode,
@@ -375,18 +474,21 @@ export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest |
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
+    settingsGeneration: raw.settingsGeneration,
   };
 }
 
 export function validateReadingRequest(raw: unknown): ClaudeReadingRequest | null {
   if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
   if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
   const song = validateSongMeta(raw.song);
   if (song === null) return null;
   const slots = validateSlots(raw.slots);
   if (!slots) return null;
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
-  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (!isAllowedModelForProvider(provider, raw.model)) return null;
   if (typeof raw.sonnetStandIn !== 'boolean') return null;
   if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
     return null;
@@ -394,7 +496,8 @@ export function validateReadingRequest(raw: unknown): ClaudeReadingRequest | nul
   if (
     !isOptionalBoolean(raw.fresh) ||
     !isOptionalBoolean(raw.cacheOnly) ||
-    !isOptionalBoolean(raw.claudeEnabled)
+    !isOptionalBoolean(raw.claudeEnabled) ||
+    !isOptionalGeneration(raw.settingsGeneration)
   ) {
     return null;
   }
@@ -403,29 +506,34 @@ export function validateReadingRequest(raw: unknown): ClaudeReadingRequest | nul
     song,
     slots,
     targetLanguage: raw.targetLanguage.trim(),
+    provider,
     model: raw.model,
     sonnetStandIn: raw.sonnetStandIn,
     listenerInstructions: raw.listenerInstructions,
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
+    settingsGeneration: raw.settingsGeneration,
   };
 }
 
 export function validateFuriganaRequest(raw: unknown): ClaudeFuriganaRequest | null {
   if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
   if (!isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true)) return null;
   const song = validateSongMeta(raw.song);
   if (song === null) return null;
   const slots = validateSlots(raw.slots);
   if (!slots) return null;
   if (raw.script !== 'hiragana' && raw.script !== 'hangul') return null;
-  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (!isAllowedModelForProvider(provider, raw.model)) return null;
   if (typeof raw.sonnetStandIn !== 'boolean') return null;
   if (
     !isOptionalBoolean(raw.fresh) ||
     !isOptionalBoolean(raw.cacheOnly) ||
-    !isOptionalBoolean(raw.claudeEnabled)
+    !isOptionalBoolean(raw.claudeEnabled) ||
+    !isOptionalGeneration(raw.settingsGeneration)
   ) {
     return null;
   }
@@ -434,16 +542,20 @@ export function validateFuriganaRequest(raw: unknown): ClaudeFuriganaRequest | n
     song,
     slots,
     script: raw.script,
+    provider,
     model: raw.model,
     sonnetStandIn: raw.sonnetStandIn,
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
+    settingsGeneration: raw.settingsGeneration,
   };
 }
 
 export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest | null {
   if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
   if (
     !isBoundedString(raw.title, MAX_META_TEXT_CHARS, true) ||
     !isBoundedString(raw.artist, MAX_META_TEXT_CHARS)
@@ -456,12 +568,13 @@ export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
   const lyrics = validateLinesArray(raw.lyrics, true);
   if (!lyrics) return null;
-  if (raw.model !== undefined && !isAllowedClaudeModel(raw.model)) return null;
+  if (raw.model !== undefined && !isAllowedModelForProvider(provider, raw.model)) return null;
   if (
     !isOptionalBoolean(raw.widenWhenMissing) ||
     !isOptionalBoolean(raw.fresh) ||
     !isOptionalBoolean(raw.cacheOnly) ||
-    !isOptionalBoolean(raw.claudeEnabled)
+    !isOptionalBoolean(raw.claudeEnabled) ||
+    !isOptionalGeneration(raw.settingsGeneration)
   ) {
     return null;
   }
@@ -471,16 +584,20 @@ export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest
     album: raw.album ?? null,
     targetLanguage: raw.targetLanguage.trim(),
     lyrics,
+    provider,
     model: raw.model,
     widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
+    settingsGeneration: raw.settingsGeneration,
   };
 }
 
 export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongRequest | null {
   if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
   if (
     !isBoundedString(raw.trackId, MAX_TRACK_ID_CHARS, true) ||
     !isBoundedString(raw.title, MAX_META_TEXT_CHARS, true) ||
@@ -494,7 +611,7 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
   const lines = validateLinesArray(raw.lines, false);
   if (!lines) return null;
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
-  if (!isAllowedClaudeModel(raw.model)) return null;
+  if (!isAllowedModelForProvider(provider, raw.model)) return null;
   if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
     return null;
   }
@@ -503,7 +620,8 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
     !isOptionalBoolean(raw.widenWhenMissing) ||
     !isOptionalBoolean(raw.fresh) ||
     !isOptionalBoolean(raw.cacheOnly) ||
-    !isOptionalBoolean(raw.claudeEnabled)
+    !isOptionalBoolean(raw.claudeEnabled) ||
+    !isOptionalGeneration(raw.settingsGeneration)
   ) {
     return null;
   }
@@ -514,6 +632,7 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
     album: raw.album ?? null,
     lines,
     targetLanguage: raw.targetLanguage.trim(),
+    provider,
     model: raw.model,
     songBackground: raw.songBackground,
     widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
@@ -521,24 +640,29 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
     claudeEnabled: raw.claudeEnabled,
+    settingsGeneration: raw.settingsGeneration,
   };
 }
 
 export function validateNativeNameRequest(raw: unknown): ClaudeNativeNameRequest | null {
   if (!isPlainObject(raw)) return null;
+  const provider = parseRequestProvider(raw.provider);
+  if (!provider) return null;
   if (
     !isBoundedString(raw.title, MAX_META_TEXT_CHARS, true) ||
     !isBoundedString(raw.artist, MAX_META_TEXT_CHARS)
   ) {
     return null;
   }
-  if (raw.model !== undefined && !isAllowedClaudeModel(raw.model)) return null;
-  if (!isOptionalBoolean(raw.claudeEnabled)) return null;
+  if (raw.model !== undefined && !isAllowedModelForProvider(provider, raw.model)) return null;
+  if (!isOptionalBoolean(raw.claudeEnabled) || !isOptionalGeneration(raw.settingsGeneration)) return null;
   return {
     title: raw.title,
     artist: raw.artist,
+    provider,
     model: raw.model,
     claudeEnabled: raw.claudeEnabled,
+    settingsGeneration: raw.settingsGeneration,
   };
 }
 
@@ -1119,7 +1243,7 @@ function backgroundKeyMain(
   title: string,
   artist: string,
   targetLanguage = 'en',
-  model: ClaudeModelId = CLAUDE_HAIKU,
+  model: AiModelId = CLAUDE_HAIKU,
   widenWhenMissing = true,
   album?: string | null,
   sungBy?: string | null,
@@ -1134,12 +1258,101 @@ function squashText(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+function buildLyricQuoteChecker(lyrics: readonly string[]): {
+  wholeLines: Set<string>;
+  quotes: (input: string) => boolean;
+} {
+  const allLines = lyrics.map(squashText);
+  const longLines = allLines.filter((l) => l.length >= 12);
+  const wholeLines = new Set(allLines.filter((l) => l.length >= 8));
+  const quotes = (input: string): boolean => {
+    const flat = squashText(input);
+    if (flat.length < 12) return false;
+    return longLines.some((line) => {
+      for (let start = 0; start <= line.length - 12; start++) {
+        if (flat.includes(line.substring(start, start + 12))) return true;
+      }
+      return false;
+    });
+  };
+  return { wholeLines, quotes };
+}
+
+/**
+ * Applies strict source-host validation (for Gemini) and lyric-quote filtering on BOTH
+ * newly parsed responses AND existing disk-cached song backgrounds (P1-08).
+ */
+export function sanitizeStoredBackground(
+  bg: StoredSongBackground,
+  model: string,
+  lyrics: readonly string[] = [],
+): StoredSongBackground {
+  const isGemini = model.startsWith('gemini-');
+  const rawSources = Array.isArray(bg.sources) ? bg.sources : [];
+  let sources = isGemini
+    ? sanitizeVerifiedSourceHosts(rawSources)
+    : rawSources
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 6);
+
+  const { wholeLines, quotes } = buildLyricQuoteChecker(lyrics);
+  if (lyrics.length > 0) {
+    sources = sources.filter((s) => !quotes(s));
+  }
+
+  if (!bg.found || !bg.background.trim()) {
+    return {
+      ...bg,
+      found: false,
+      background: '',
+      notes: [],
+      sources,
+      title: '',
+    };
+  }
+
+  const kept =
+    lyrics.length > 0
+      ? bg.background
+          .split(/(?<=[.!?。！？])\s+|\n+/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && !quotes(s))
+          .join(' ')
+      : bg.background.trim();
+
+  const notes = (Array.isArray(bg.notes) ? bg.notes : [])
+    .map((n) => ({ phrase: n.phrase.trim(), meaning: n.meaning.trim() }))
+    .filter((n) => {
+      const p = squashText(n.phrase);
+      if (p.length === 0 || n.meaning.length === 0 || p.length > 12) return false;
+      if (lyrics.length > 0 && (wholeLines.has(p) || quotes(n.meaning))) return false;
+      return true;
+    })
+    .slice(0, 8);
+
+  const rawTitle = typeof bg.title === 'string' ? bg.title.trim() : '';
+  const safeTitle = rawTitle.length <= 60 && (lyrics.length === 0 || !quotes(rawTitle)) ? rawTitle : '';
+
+  return {
+    ...bg,
+    found: kept.trim().length > 0,
+    background: kept,
+    notes,
+    sources,
+    title: safeTitle,
+  };
+}
+
 function parseAndCleanBackground(
   text: string,
   target: string,
   lyrics: readonly string[],
   now: number,
   searches: number,
+  model: string = CLAUDE_HAIKU,
+  verifiedGroundingSources?: readonly string[],
 ): StoredSongBackground | null {
   let obj: Record<string, unknown>;
   try {
@@ -1155,8 +1368,13 @@ function parseAndCleanBackground(
   const confidence = typeof obj.confidence === 'string' ? obj.confidence.trim().toLowerCase() : '';
   const titleRaw = typeof obj.title === 'string' ? obj.title.trim() : '';
   const title = titleRaw.length <= 60 ? titleRaw : '';
+
+  const isGemini = model.startsWith('gemini-');
+  // P1-08: For Gemini, accept ONLY strictly verified HTTPS Grounding hosts — never model-generated freeform `sources`.
   const sources: string[] = [];
-  if (Array.isArray(obj.sources)) {
+  if (isGemini) {
+    sources.push(...sanitizeVerifiedSourceHosts(verifiedGroundingSources ?? []));
+  } else if (Array.isArray(obj.sources)) {
     const seen = new Set<string>();
     for (const s of obj.sources) {
       if (typeof s !== 'string') continue;
@@ -1179,42 +1397,10 @@ function parseAndCleanBackground(
     }
   }
 
-  if (!foundFlag || !background) {
-    return { found: false, background: '', notes: [], confidence, sources, at: now, searches, language: target, title: '' };
-  }
-
-  const allLines = lyrics.map(squashText);
-  const longLines = allLines.filter((l) => l.length >= 12);
-  const wholeLines = new Set(allLines.filter((l) => l.length >= 8));
-  const quotes = (input: string): boolean => {
-    const flat = squashText(input);
-    if (flat.length < 12) return false;
-    return longLines.some((line) => {
-      for (let start = 0; start <= line.length - 12; start++) {
-        if (flat.includes(line.substring(start, start + 12))) return true;
-      }
-      return false;
-    });
-  };
-
-  const kept = background
-    .split(/(?<=[.!?。！？])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !quotes(s))
-    .join(' ');
-
-  const notes = rawNotes
-    .map((n) => ({ phrase: n.phrase.trim(), meaning: n.meaning.trim() }))
-    .filter((n) => {
-      const p = squashText(n.phrase);
-      return p.length > 0 && n.meaning.length > 0 && p.length <= 12 && !wholeLines.has(p) && !quotes(n.meaning);
-    })
-    .slice(0, 8);
-
-  return {
-    found: kept.trim().length > 0,
-    background: kept,
-    notes,
+  const raw: StoredSongBackground = {
+    found: foundFlag && background.length > 0,
+    background,
+    notes: rawNotes,
     confidence,
     sources,
     at: now,
@@ -1222,6 +1408,8 @@ function parseAndCleanBackground(
     language: target,
     title,
   };
+
+  return sanitizeStoredBackground(raw, model, lyrics);
 }
 
 // ---- Response parsing helpers ----------------------------------------------
@@ -1481,6 +1669,44 @@ function meaningInstruction(target: string, listenerInstructions?: string): stri
   return appendListenerInstructions(lines.join('\n'), listenerInstructions);
 }
 
+interface RequestSnapshot {
+  provider: AiProviderId;
+  configuredModel: AiModelId;
+  reqEnabled?: boolean;
+  expectedMainGen: number;
+  expectedSyncedGen: number | null;
+  expectedKeyGen: number;
+  freeTierAtStart: boolean;
+}
+
+function readResponseTextWithAbort(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Request timed out', 'TimeoutError'));
+  }
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason ?? new DOMException('Request timed out', 'TimeoutError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    response
+      .text()
+      .then(
+        (text) => {
+          signal.removeEventListener('abort', onAbort);
+          if (signal.aborted) {
+            reject(signal.reason ?? new DOMException('Request timed out', 'TimeoutError'));
+          } else {
+            resolve(text);
+          }
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+  });
+}
+
 // ---- Main Proxy class ------------------------------------------------------
 
 export class ClaudeProxy {
@@ -1492,9 +1718,17 @@ export class ClaudeProxy {
   private readonly now: () => number;
   private readonly timeoutMs: number;
   private readonly cooldownMs: number;
-  private cooldownUntil = 0;
+  private readonly cooldownUntilByProvider: Record<AiProviderId, number> = { claude: 0, gemini: 0 };
+  private geminiConsecutive429s = 0;
   private claudeEnabled: boolean;
-  private outboundTail: Promise<void> = Promise.resolve();
+  private activeProvider: AiProviderId | null = null;
+  private activeModel: AiModelId | null = null;
+  private syncedSettingsGeneration: number | null = null;
+  private mainConfigGeneration = 0;
+  private readonly outboundTailByProvider: Record<AiProviderId, Promise<void>> = {
+    claude: Promise.resolve(),
+    gemini: Promise.resolve(),
+  };
   private readonly inFlight = new Map<string, Promise<unknown>>();
 
   constructor(options: ClaudeProxyOptions) {
@@ -1511,7 +1745,37 @@ export class ClaudeProxy {
   }
 
   setEnabled(enabled: boolean): void {
-    this.claudeEnabled = Boolean(enabled);
+    const next = Boolean(enabled);
+    if (this.claudeEnabled !== next) {
+      this.claudeEnabled = next;
+      this.mainConfigGeneration++;
+    }
+  }
+
+  /** Synchronizes active `(enabled, provider, model, freeTier, settingsGeneration)` from renderer (P1-07). */
+  setActiveConfig(config: AiActiveConfig): AiActiveConfig {
+    const changed =
+      this.claudeEnabled !== config.enabled ||
+      this.activeProvider !== config.provider ||
+      this.activeModel !== config.model ||
+      this.syncedSettingsGeneration !== config.settingsGeneration ||
+      this.usage.isGeminiFreeTier() !== config.freeTier;
+
+    this.claudeEnabled = config.enabled;
+    this.activeProvider = config.provider;
+    this.activeModel = config.model;
+    this.syncedSettingsGeneration = config.settingsGeneration;
+    this.usage.setGeminiFreeTier(config.freeTier);
+    if (changed) {
+      this.mainConfigGeneration++;
+    }
+    return {
+      enabled: this.claudeEnabled,
+      provider: this.activeProvider,
+      model: this.activeModel,
+      freeTier: this.usage.isGeminiFreeTier(),
+      settingsGeneration: this.syncedSettingsGeneration,
+    };
   }
 
   isEnabled(): boolean {
@@ -1522,9 +1786,44 @@ export class ClaudeProxy {
     return this.claudeEnabled && reqFlag !== false;
   }
 
-  private enqueueOutbound<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.outboundTail.then(fn, fn);
-    this.outboundTail = run.then(
+  private captureSnapshot(
+    provider: AiProviderId,
+    configuredModel: AiModelId,
+    reqEnabled?: boolean,
+    reqSettingsGeneration?: number,
+  ): RequestSnapshot {
+    return {
+      provider,
+      configuredModel,
+      reqEnabled,
+      expectedMainGen: this.mainConfigGeneration,
+      expectedSyncedGen: reqSettingsGeneration ?? this.syncedSettingsGeneration,
+      expectedKeyGen: this.store.getKeyGeneration(provider),
+      freeTierAtStart: provider === 'gemini' ? this.usage.isGeminiFreeTier() : false,
+    };
+  }
+
+  /** Re-checks active enablement, settings generation, provider/model match, and key presence/generation (P1-07). */
+  private isSnapshotStillActive(snap: RequestSnapshot, requireUsableKey = true): boolean {
+    if (!this.isRequestEnabled(snap.reqEnabled)) return false;
+    if (this.mainConfigGeneration !== snap.expectedMainGen) return false;
+    if (
+      snap.expectedSyncedGen !== null &&
+      this.syncedSettingsGeneration !== null &&
+      this.syncedSettingsGeneration !== snap.expectedSyncedGen
+    ) {
+      return false;
+    }
+    if (this.activeProvider !== null && this.activeProvider !== snap.provider) return false;
+    if (this.activeModel !== null && this.activeModel !== snap.configuredModel) return false;
+    if (this.store.getKeyGeneration(snap.provider) !== snap.expectedKeyGen) return false;
+    if (requireUsableKey && !this.store.isKeyUsable(snap.provider)) return false;
+    return true;
+  }
+
+  private enqueueOutbound<T>(provider: AiProviderId, fn: () => Promise<T>): Promise<T> {
+    const run = this.outboundTailByProvider[provider].then(fn, fn);
+    this.outboundTailByProvider[provider] = run.then(
       () => undefined,
       () => undefined,
     );
@@ -1544,11 +1843,21 @@ export class ClaudeProxy {
   }
 
   get cooldownUntilMs(): number {
-    return this.cooldownUntil;
+    return this.cooldownUntilByProvider.claude;
   }
 
-  resetCooldown(): void {
-    this.cooldownUntil = 0;
+  getCooldownUntilMs(provider: AiProviderId = 'claude'): number {
+    return this.cooldownUntilByProvider[provider];
+  }
+
+  resetCooldown(provider?: AiProviderId): void {
+    if (!provider || provider === 'claude') {
+      this.cooldownUntilByProvider.claude = 0;
+    }
+    if (!provider || provider === 'gemini') {
+      this.cooldownUntilByProvider.gemini = 0;
+      this.geminiConsecutive429s = 0;
+    }
   }
 
   private buildBody(opts: {
@@ -1618,17 +1927,27 @@ export class ClaudeProxy {
     tools?: unknown[];
     cache?: boolean;
     claudeEnabled?: boolean;
+    snapshot?: RequestSnapshot;
     parse: (text: string, meta: ResponseMeta) => ParsedOutcome<T>;
   }): Promise<{ value: T | null; failure: ClaudeFailure | null; meta: ResponseMeta | null }> {
-    return this.enqueueOutbound(async () => {
+    const snap =
+      opts.snapshot ??
+      this.captureSnapshot('claude', (isAllowedClaudeModel(opts.model) ? opts.model : CLAUDE_HAIKU), opts.claudeEnabled);
+
+    return this.enqueueOutbound('claude', async () => {
       if (!this.isRequestEnabled(opts.claudeEnabled)) {
         return { value: null, failure: null, meta: null };
       }
       if (!isAllowedClaudeModel(opts.model)) {
         return { value: null, failure: 'BAD_REQUEST', meta: null };
       }
+      // P1-07: Abort queued call if provider/model/settingsGeneration/enabled changed while waiting.
+      if (!this.isSnapshotStillActive(snap, false)) {
+        return { value: null, failure: null, meta: null };
+      }
 
-      const key = this.store.readApiKey();
+      const key = this.store.readApiKey('claude');
+      const reqKeyGen = this.store.getKeyGeneration('claude');
       const startedAt = this.now();
       let answeredMeta: ResponseMeta | null = null;
 
@@ -1667,21 +1986,26 @@ export class ClaudeProxy {
       if (!key) {
         return { value: null, failure: 'KEY_REJECTED', meta: null };
       }
-      if (this.store.isKeyRejected()) {
+      if (this.store.isKeyRejected('claude')) {
         return finish('KEY_REJECTED', null, { detail: 'not sent: key_rejected', sent: false });
       }
       const nowMs = this.now();
-      if (nowMs < this.cooldownUntil) {
-        const secs = Math.ceil((this.cooldownUntil - nowMs) / 1000);
+      if (nowMs < this.cooldownUntilByProvider.claude) {
+        const secs = Math.ceil((this.cooldownUntilByProvider.claude - nowMs) / 1000);
         return finish('COOLDOWN', null, {
           detail: `not sent: cooldown_${secs}s`,
           sent: false,
         });
       }
-      const releaseReservation = this.usage.tryReserveBudget(0.0001);
+      const releaseReservation = this.usage.tryReserveBudget(0.0001, 'claude');
       if (!releaseReservation) {
         return finish('BUDGET', null, { detail: 'not sent: monthly_budget_reached', sent: false });
       }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+      }, Math.max(0, this.timeoutMs));
 
       try {
         const body = JSON.stringify(
@@ -1710,18 +2034,19 @@ export class ClaudeProxy {
             },
             body,
             redirect: 'manual',
-            signal: AbortSignal.timeout(this.timeoutMs),
+            signal: controller.signal,
           });
-          bodyText = await response.text();
+          bodyText = await readResponseTextWithAbort(response, controller.signal);
         } catch (err) {
           const name = err instanceof Error ? err.name : '';
-          const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+          const isTimeout = controller.signal.aborted || name === 'TimeoutError' || name === 'AbortError';
           const safeCode = isTimeout ? 'timeout' : err instanceof TypeError ? 'network_type_error' : 'network_error';
           return finish(isTimeout ? 'TIMEOUT' : 'NETWORK', null, { detail: safeCode });
         }
 
         const code = response.status;
         if (code >= 200 && code < 300) {
+          this.store.setModelGone(false, 'claude', opts.model);
           const meta = extractResponseMeta(bodyText);
           answeredMeta = meta;
           this.recordUsageFromMeta(opts.model, meta);
@@ -1761,21 +2086,21 @@ export class ClaudeProxy {
 
         let failure: ClaudeFailure;
         if (code === 401 || code === 403) {
-          this.store.rejectKey(key);
+          this.store.rejectKey(key, 'claude', reqKeyGen);
           failure = 'KEY_REJECTED';
         } else if (code === 400 && bodyText.toLowerCase().includes('credit balance')) {
-          this.store.rejectKey(key);
+          this.store.rejectKey(key, 'claude', reqKeyGen);
           failure = 'NO_CREDIT';
         } else if (code === 429) {
-          this.cooldownUntil = this.now() + this.cooldownMs;
+          this.cooldownUntilByProvider.claude = this.now() + this.cooldownMs;
           failure = 'RATE_LIMIT';
         } else if (code === 529) {
-          this.cooldownUntil = this.now() + this.cooldownMs;
+          this.cooldownUntilByProvider.claude = this.now() + this.cooldownMs;
           failure = 'OVERLOADED';
         } else if (code >= 500) {
           failure = 'SERVER_ERROR';
         } else if (isModelGoneResponse(code, bodyText)) {
-          this.store.setModelGone(true);
+          this.store.setModelGone(true, 'claude', opts.model);
           failure = 'MODEL_GONE';
         } else if (code >= 400 && code < 500) {
           failure = 'BAD_REQUEST';
@@ -1785,6 +2110,263 @@ export class ClaudeProxy {
 
         return finish(failure, null, { httpCode: code, detail: extractSafeApiErrorCode(bodyText, code) });
       } finally {
+        clearTimeout(timer);
+        releaseReservation();
+      }
+    });
+  }
+
+  async askGemini<T>(opts: {
+    purpose: string;
+    model: string;
+    system: string;
+    input: string;
+    schema: Record<string, unknown>;
+    maxTokens?: number;
+    linesAsked?: number | null;
+    useGoogleSearch?: boolean;
+    claudeEnabled?: boolean;
+    snapshot?: RequestSnapshot;
+    parse: (text: string, meta: GeminiResponseMeta) => ParsedOutcome<T>;
+  }): Promise<{ value: T | null; failure: ClaudeFailure | null; meta: GeminiResponseMeta | null }> {
+    const snap =
+      opts.snapshot ??
+      this.captureSnapshot(
+        'gemini',
+        (isAllowedGeminiModel(opts.model) ? opts.model : GEMINI_35_FLASH_LITE),
+        opts.claudeEnabled,
+      );
+
+    return this.enqueueOutbound('gemini', async () => {
+      if (!this.isRequestEnabled(opts.claudeEnabled)) {
+        return { value: null, failure: null, meta: null };
+      }
+      if (!isAllowedGeminiModel(opts.model)) {
+        return { value: null, failure: 'BAD_REQUEST', meta: null };
+      }
+      // P1-07: Abort queued call if provider/model/settingsGeneration/enabled changed while waiting.
+      if (!this.isSnapshotStillActive(snap, false)) {
+        return { value: null, failure: null, meta: null };
+      }
+
+      const key = this.store.readApiKey('gemini');
+      const reqKeyGen = this.store.getKeyGeneration('gemini');
+      const startedAt = this.now();
+      let answeredMeta: GeminiResponseMeta | null = null;
+
+      const finish = (
+        failure: ClaudeFailure | null,
+        value: T | null = null,
+        extra: {
+          httpCode?: number | null;
+          stopReason?: string | null;
+          linesGot?: number | null;
+          detail?: string | null;
+          sent?: boolean;
+        } = {},
+      ) => {
+        const sent = extra.sent ?? true;
+        this.diagnostics.record({
+          at: this.now(),
+          purpose: opts.purpose,
+          model: opts.model,
+          ...(answeredMeta?.modelVersion ? { modelVersion: answeredMeta.modelVersion } : {}),
+          failure,
+          httpCode: extra.httpCode ?? null,
+          stopReason: extra.stopReason ?? answeredMeta?.stopReason ?? null,
+          elapsedMs: sent ? Math.max(0, this.now() - startedAt) : 0,
+          linesAsked: opts.linesAsked ?? null,
+          linesGot: extra.linesGot ?? null,
+          inputTokens: answeredMeta?.inputTokens ?? null,
+          outputTokens: answeredMeta?.outputTokens ?? null,
+          searches: answeredMeta?.searches ?? null,
+          cacheRead: answeredMeta?.cacheRead ?? null,
+          cacheWrite: null,
+          detail: extra.detail ?? null,
+        });
+        return { value, failure, meta: answeredMeta };
+      };
+
+      if (!key) {
+        return { value: null, failure: 'KEY_REJECTED', meta: null };
+      }
+      if (this.store.isKeyRejected('gemini')) {
+        return finish('KEY_REJECTED', null, { detail: 'not sent: key_rejected', sent: false });
+      }
+      const nowMs = this.now();
+      if (nowMs < this.cooldownUntilByProvider.gemini) {
+        const secs = Math.ceil((this.cooldownUntilByProvider.gemini - nowMs) / 1000);
+        return finish('COOLDOWN', null, {
+          detail: `not sent: cooldown_${secs}s`,
+          sent: false,
+        });
+      }
+      const releaseReservation = this.usage.tryReserveBudget(0.0001, 'gemini', snap.freeTierAtStart);
+      if (!releaseReservation) {
+        return finish('BUDGET', null, { detail: 'not sent: monthly_budget_reached', sent: false });
+      }
+
+      // P2-03: Single AbortController/AbortSignal and absolute deadline shared across attempts & body reads.
+      const deadlineMs = this.now() + this.timeoutMs;
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+      }, Math.max(0, this.timeoutMs));
+
+      try {
+        const endpoint = buildGeminiEndpoint(opts.model);
+        const execute = async (
+          includeResponseSchema: boolean,
+          systemText: string,
+        ): Promise<{ response: Response; bodyText: string } | { error: ClaudeFailure; detail: string }> => {
+          if (timedOut || controller.signal.aborted || this.now() >= deadlineMs) {
+            return { error: 'TIMEOUT', detail: 'timeout' };
+          }
+          const payload = JSON.stringify(
+            buildGeminiRequestBody({
+              purpose: opts.purpose,
+              model: opts.model as GeminiModelId,
+              system: systemText,
+              input: opts.input,
+              schema: opts.schema,
+              maxOutputTokens: opts.maxTokens ?? 16_000,
+              useGoogleSearch: Boolean(opts.useGoogleSearch),
+              includeResponseSchema,
+            }),
+          );
+          try {
+            const response = await this.fetchImpl(endpoint, {
+              method: 'POST',
+              headers: {
+                'x-goog-api-key': key,
+                Accept: 'application/json',
+                'Content-Type': 'application/json; charset=utf-8',
+              },
+              body: payload,
+              redirect: 'manual',
+              signal: controller.signal,
+            });
+            const bodyText = await readResponseTextWithAbort(response, controller.signal);
+            return { response, bodyText };
+          } catch (err) {
+            const name = err instanceof Error ? err.name : '';
+            const isTimeout = timedOut || controller.signal.aborted || name === 'TimeoutError' || name === 'AbortError';
+            const detail = isTimeout ? 'timeout' : err instanceof TypeError ? 'network_type_error' : 'network_error';
+            return { error: isTimeout ? 'TIMEOUT' : 'NETWORK', detail };
+          }
+        };
+
+        let attempt = await execute(true, opts.system);
+        if ('error' in attempt) {
+          return finish(attempt.error, null, { detail: attempt.detail });
+        }
+
+        // P2-03 & P1-07: Retry ONCE without responseSchema ONLY when 400 explicitly reports
+        // a google_search + structured-output conflict, the shared deadline has not expired,
+        // and the active settings/provider/model/key generation is still valid.
+        if (opts.useGoogleSearch && isGeminiSearchSchemaConflict(attempt.response.status, attempt.bodyText)) {
+          if (timedOut || controller.signal.aborted || this.now() >= deadlineMs) {
+            return finish('TIMEOUT', null, { detail: 'timeout' });
+          }
+          if (!this.isSnapshotStillActive(snap)) {
+            return { value: null, failure: null, meta: null };
+          }
+          const retrySystem = `${opts.system}\n\nRespond ONLY with a valid JSON object matching the required fields. Do not include any commentary outside the JSON.`;
+          attempt = await execute(false, retrySystem);
+          if ('error' in attempt) {
+            return finish(attempt.error, null, { detail: attempt.detail });
+          }
+        }
+
+        const { response, bodyText } = attempt;
+        const code = response.status;
+
+        if (code >= 200 && code < 300) {
+          this.geminiConsecutive429s = 0;
+          this.store.setModelGone(false, 'gemini', opts.model);
+          const meta = extractGeminiResponseMeta(bodyText, opts.model);
+          answeredMeta = meta;
+          // P1-04 & P1-07: Always record usage of an already-sent request under its original tier snapshot.
+          this.usage.recordGemini({
+            model: opts.model,
+            inputTokens: meta.inputTokens,
+            outputTokens: meta.outputTokens,
+            thoughtsTokens: meta.thoughtsTokens,
+            cachedTokens: meta.cacheRead,
+            searches: meta.searches,
+            freeTier: snap.freeTierAtStart,
+          });
+
+          if (meta.isRefusal) {
+            return finish('REFUSAL', null, {
+              httpCode: code,
+              stopReason: meta.stopReason,
+              detail: meta.refusalCategory,
+            });
+          }
+          if (meta.stopReason === 'MAX_TOKENS') {
+            return finish('CUT_OFF', null, { httpCode: code, stopReason: meta.stopReason });
+          }
+          const answerText = extractGeminiText(bodyText);
+          if (!answerText) {
+            return finish('BAD_ANSWER', null, {
+              httpCode: code,
+              stopReason: meta.stopReason,
+              detail: 'no_text_block',
+            });
+          }
+          let parsed: ParsedOutcome<T>;
+          try {
+            parsed = opts.parse(answerText, meta);
+          } catch {
+            parsed = { value: null, failure: 'BAD_ANSWER', detail: 'parse_exception' };
+          }
+          const failure = parsed.failure ?? (parsed.value === null ? 'BAD_ANSWER' : null);
+          return finish(failure, failure === null ? parsed.value : null, {
+            httpCode: code,
+            stopReason: meta.stopReason,
+            linesGot: parsed.linesGot ?? null,
+            detail: parsed.detail ?? null,
+          });
+        }
+
+        if (code >= 300 && code < 400) {
+          return finish('NETWORK', null, { httpCode: code, detail: 'redirect_blocked' });
+        }
+
+        let failure: ClaudeFailure;
+        if (code === 401 || code === 403) {
+          this.store.rejectKey(key, 'gemini', reqKeyGen);
+          failure = 'KEY_REJECTED';
+        } else if (code === 429) {
+          this.geminiConsecutive429s = Math.min(10, this.geminiConsecutive429s + 1);
+          const delayMs = parseGeminiRetryDelayMs(
+            response.headers.get('retry-after'),
+            bodyText,
+            this.geminiConsecutive429s,
+            this.now(),
+          );
+          this.cooldownUntilByProvider.gemini = this.now() + delayMs;
+          failure = 'RATE_LIMIT';
+        } else if (code === 503) {
+          this.cooldownUntilByProvider.gemini = this.now() + 15_000;
+          failure = 'OVERLOADED';
+        } else if (code >= 500) {
+          failure = 'SERVER_ERROR';
+        } else if (isGeminiModelGoneResponse(code, bodyText)) {
+          this.store.setModelGone(true, 'gemini', opts.model);
+          failure = 'MODEL_GONE';
+        } else if (code >= 400 && code < 500) {
+          failure = 'BAD_REQUEST';
+        } else {
+          failure = 'ERROR';
+        }
+
+        return finish(failure, null, { httpCode: code, detail: extractSafeGeminiErrorCode(bodyText, code) });
+      } finally {
+        clearTimeout(timer);
         releaseReservation();
       }
     });
@@ -1793,9 +2375,10 @@ export class ClaudeProxy {
   private songContextJson(
     song: SongMetaInput | undefined,
     targetLanguage: string,
-    model: ClaudeModelId,
+    model: AiModelId,
     includeBackground = true,
     widenWhenMissing = true,
+    lyrics: readonly string[] = [],
   ): Record<string, unknown> | undefined {
     if (!song || !song.title.trim()) return undefined;
     const named = nameForBackgroundMain(song.title, song.artist, song.album);
@@ -1813,7 +2396,8 @@ export class ClaudeProxy {
         named.album,
         named.sungBy,
       );
-      const bg = this.cache.readBackground(key, this.now());
+      const rawBg = this.cache.readBackground(key, this.now());
+      const bg = rawBg ? sanitizeStoredBackground(rawBg, model, lyrics) : null;
       if (bg && bg.found) {
         if (bg.title) out.title_in_language = bg.title;
         out.background = bg.background;
@@ -1829,11 +2413,18 @@ export class ClaudeProxy {
     slots: readonly LyricSlotInput[],
     target: string,
     song: SongMetaInput | undefined,
-    model: ClaudeModelId,
+    model: AiModelId,
     includeBackground = true,
     widenWhenMissing = true,
   ): string {
-    const songCtx = this.songContextJson(song, target, model, includeBackground, widenWhenMissing);
+    const songCtx = this.songContextJson(
+      song,
+      target,
+      model,
+      includeBackground,
+      widenWhenMissing,
+      slots.map((s) => s.text),
+    );
     return JSON.stringify({
       target_language: target,
       line_count: slots.length,
@@ -1850,6 +2441,7 @@ export class ClaudeProxy {
     const req = validateTranslateRequest(rawReq);
     if (!req) return { ok: false, failure: 'BAD_REQUEST' };
 
+    const provider: AiProviderId = req.provider ?? 'claude';
     const target = req.targetLanguage;
     const texts = req.slots.map((s) => s.text);
     const instrHash = instructionsFingerprint(req.listenerInstructions);
@@ -1858,9 +2450,10 @@ export class ClaudeProxy {
     const bgFlag = req.songBackground ? 1 : 0;
     const widenWhenMissing = resolveWidenWhenMissing(req.widenWhenMissing);
     const widenFlag = widenWhenMissing ? 1 : 0;
-    // GRIFFIN: include slot role, background/search flags, and normalized song context in both cache & dedupe keys (B7).
+    // GRIFFIN: keep Claude cache key byte-for-byte unchanged; isolate Gemini under `gemini\0...`.
+    const cachePrefix = provider === 'gemini' ? 'gemini' : 'claude';
     const cacheKey = translationCacheKey(
-      `claude\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${roleHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
+      `${cachePrefix}\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${roleHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
       texts,
     );
@@ -1877,12 +2470,16 @@ export class ClaudeProxy {
           fromCache: true,
           kept: hit.kept,
           sonnetStandIn: Boolean(hit.entry.sonnetStandIn),
+          provider,
         };
       }
     }
     if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    const dedupeKey = `translate:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    const snap = this.captureSnapshot(provider, req.model, req.claudeEnabled, req.settingsGeneration);
+    if (!this.isSnapshotStillActive(snap, false)) return { ok: false, provider, failure: null };
+
+    const dedupeKey = `translate:${provider}:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const hit = this.cache.readTranslation(cacheKey);
@@ -1894,8 +2491,13 @@ export class ClaudeProxy {
             fromCache: true,
             kept: hit.kept,
             sonnetStandIn: Boolean(hit.entry.sonnetStandIn),
+            provider,
           };
         }
+      }
+
+      if (!this.isSnapshotStillActive(snap, false)) {
+        return { ok: false, provider, failure: null };
       }
 
       if (req.songBackground && req.song?.title) {
@@ -1905,10 +2507,17 @@ export class ClaudeProxy {
           album: req.song.album,
           targetLanguage: target,
           lyrics: texts,
+          provider,
           model: req.model,
           widenWhenMissing,
           claudeEnabled: enabled,
+          settingsGeneration: req.settingsGeneration,
         }).catch(() => null);
+      }
+
+      // P1-07: Re-verify active provider/model/generation/key after background research before sending lyrics.
+      if (!this.isSnapshotStillActive(snap, false)) {
+        return { ok: false, provider, failure: null };
       }
 
       const input = this.buildSlotsInput(
@@ -1919,36 +2528,73 @@ export class ClaudeProxy {
         Boolean(req.songBackground),
         widenWhenMissing,
       );
-      const ask = (model: ClaudeModelId) =>
-        this.askClaude<BatchAnswer>({
+      const system = translationInstruction(
+        target,
+        req.slots.length,
+        'INDEXED',
+        req.speech,
+        req.mode,
+        req.listenerInstructions,
+      );
+
+      let replyValue: BatchAnswer | null = null;
+      let replyFailure: ClaudeFailure | null = null;
+      let standIn = false;
+
+      if (provider === 'gemini') {
+        const reply = await this.askGemini<BatchAnswer>({
           purpose: PURPOSE_TRANSLATE,
-          model,
-          system: translationInstruction(target, req.slots.length, 'INDEXED', req.speech, req.mode, req.listenerInstructions),
+          model: req.model,
+          system,
           input,
           schema: INDEXED_TRANSLATION_SCHEMA,
-          effort: 'medium',
           linesAsked: req.slots.length,
-          cache: true,
           claudeEnabled: enabled,
+          snapshot: snap,
           parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
         });
+        replyValue = reply.value;
+        replyFailure = reply.failure;
+      } else {
+        const ask = (model: ClaudeModelId) =>
+          this.askClaude<BatchAnswer>({
+            purpose: PURPOSE_TRANSLATE,
+            model,
+            system,
+            input,
+            schema: INDEXED_TRANSLATION_SCHEMA,
+            effort: 'medium',
+            linesAsked: req.slots.length,
+            cache: true,
+            claudeEnabled: enabled,
+            snapshot: snap,
+            parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+          });
 
-      let reply = await ask(req.model);
-      const standIn = reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn;
-      if (standIn) {
-        reply = await ask(CLAUDE_SONNET);
-      }
-      if (!reply.value) {
-        return { ok: false, failure: reply.failure ?? 'ERROR' };
+        let reply = await ask(req.model as ClaudeModelId);
+        standIn =
+          reply.failure === 'REFUSAL' &&
+          req.model === CLAUDE_HAIKU &&
+          req.sonnetStandIn &&
+          this.isSnapshotStillActive(snap);
+        if (standIn) {
+          reply = await ask(CLAUDE_SONNET);
+        }
+        replyValue = reply.value;
+        replyFailure = reply.failure;
       }
 
-      const filled = reply.value.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
+      if (!replyValue) {
+        return { ok: false, provider, failure: replyFailure };
+      }
+
+      const filled = replyValue.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
       const entry: CachedTranslationEntry = {
         version: CACHE_VERSION,
-        sourceLanguage: reply.value.sourceLanguage,
+        sourceLanguage: replyValue.sourceLanguage,
         targetLanguage: target,
         texts: filled,
-        engine: 'claude',
+        engine: provider,
         sonnetStandIn: standIn,
       };
       this.cache.writeTranslation(cacheKey, entry, true);
@@ -1960,6 +2606,7 @@ export class ClaudeProxy {
         fromCache: false,
         kept: true,
         sonnetStandIn: standIn,
+        provider,
       };
     });
   }
@@ -1967,6 +2614,7 @@ export class ClaudeProxy {
   async reading(rawReq: ClaudeReadingRequest): Promise<ClaudeReadingResponse> {
     const req = validateReadingRequest(rawReq);
     if (!req) return { ok: false, failure: 'BAD_REQUEST' };
+    const provider: AiProviderId = req.provider ?? 'claude';
     const target = req.targetLanguage;
     if (alreadyInScriptOf(target, req.slots)) return { ok: false, failure: null };
 
@@ -1974,8 +2622,9 @@ export class ClaudeProxy {
     const instrHash = instructionsFingerprint(req.listenerInstructions);
     const roleHash = slotRolesFingerprint(req.slots);
     const songHash = songContextFingerprint(req.song);
+    const readingPrefix = provider === 'gemini' ? 'gemini_reading' : 'reading';
     const cacheKey = translationCacheKey(
-      `reading\u0000${req.model}\u0000${instrHash}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
+      `${readingPrefix}\u0000${req.model}\u0000${instrHash}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
       texts,
     );
@@ -1990,12 +2639,16 @@ export class ClaudeProxy {
           texts: hit.entry.texts,
           sourceLanguage: hit.entry.sourceLanguage,
           fromCache: true,
+          provider,
         };
       }
     }
     if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    const dedupeKey = `reading:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    const snap = this.captureSnapshot(provider, req.model, req.claudeEnabled, req.settingsGeneration);
+    if (!this.isSnapshotStillActive(snap, false)) return { ok: false, provider, failure: null };
+
+    const dedupeKey = `reading:${provider}:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const hit = this.cache.readTranslation(cacheKey);
@@ -2005,38 +2658,71 @@ export class ClaudeProxy {
             texts: hit.entry.texts,
             sourceLanguage: hit.entry.sourceLanguage,
             fromCache: true,
+            provider,
           };
         }
       }
 
+      if (!this.isSnapshotStillActive(snap, false)) return { ok: false, provider, failure: null };
+
       const input = this.buildSlotsInput(req.slots, target, req.song, req.model);
-      const ask = (model: ClaudeModelId) =>
-        this.askClaude<BatchAnswer>({
+      const system = readingInstruction(target, req.slots.length, 'INDEXED', req.listenerInstructions);
+
+      let replyValue: BatchAnswer | null = null;
+      let replyFailure: ClaudeFailure | null = null;
+
+      if (provider === 'gemini') {
+        const reply = await this.askGemini<BatchAnswer>({
           purpose: PURPOSE_READING,
-          model,
-          system: readingInstruction(target, req.slots.length, 'INDEXED', req.listenerInstructions),
+          model: req.model,
+          system,
           input,
           schema: INDEXED_TRANSLATION_SCHEMA,
-          effort: 'medium',
           linesAsked: req.slots.length,
-          cache: true,
           claudeEnabled: enabled,
+          snapshot: snap,
           parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
         });
+        replyValue = reply.value;
+        replyFailure = reply.failure;
+      } else {
+        const ask = (model: ClaudeModelId) =>
+          this.askClaude<BatchAnswer>({
+            purpose: PURPOSE_READING,
+            model,
+            system,
+            input,
+            schema: INDEXED_TRANSLATION_SCHEMA,
+            effort: 'medium',
+            linesAsked: req.slots.length,
+            cache: true,
+            claudeEnabled: enabled,
+            snapshot: snap,
+            parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+          });
 
-      let reply = await ask(req.model);
-      if (reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn) {
-        reply = await ask(CLAUDE_SONNET);
+        let reply = await ask(req.model as ClaudeModelId);
+        if (
+          reply.failure === 'REFUSAL' &&
+          req.model === CLAUDE_HAIKU &&
+          req.sonnetStandIn &&
+          this.isSnapshotStillActive(snap)
+        ) {
+          reply = await ask(CLAUDE_SONNET);
+        }
+        replyValue = reply.value;
+        replyFailure = reply.failure;
       }
-      if (!reply.value) return { ok: false, failure: reply.failure ?? 'ERROR' };
 
-      const filled = reply.value.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
+      if (!replyValue) return { ok: false, provider, failure: replyFailure };
+
+      const filled = replyValue.translations.map((lineText, idx) => (lineText.trim() ? lineText : req.slots[idx]!.text));
       const entry: CachedTranslationEntry = {
         version: CACHE_VERSION,
-        sourceLanguage: reply.value.sourceLanguage,
+        sourceLanguage: replyValue.sourceLanguage,
         targetLanguage: target,
         texts: filled,
-        engine: 'claude',
+        engine: provider,
       };
       this.cache.writeTranslation(cacheKey, entry, true);
 
@@ -2045,6 +2731,7 @@ export class ClaudeProxy {
         texts: filled,
         sourceLanguage: entry.sourceLanguage,
         fromCache: false,
+        provider,
       };
     });
   }
@@ -2052,14 +2739,16 @@ export class ClaudeProxy {
   async furigana(rawReq: ClaudeFuriganaRequest): Promise<ClaudeFuriganaResponse> {
     const req = validateFuriganaRequest(rawReq);
     if (!req) return { ok: false, failure: 'BAD_REQUEST' };
+    const provider: AiProviderId = req.provider ?? 'claude';
     const texts = req.slots.map((s) => s.text);
     if (!furiganaWanted(texts)) return { ok: false, failure: null };
 
     const tag = req.script === 'hiragana' ? 'furigana-hira' : 'furigana-hang';
     const roleHash = slotRolesFingerprint(req.slots);
     const songHash = songContextFingerprint(req.song);
+    const furiganaPrefix = provider === 'gemini' ? 'gemini_furigana' : 'furigana';
     const cacheKey = translationCacheKey(
-      `furigana\u0000${req.model}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
+      `${furiganaPrefix}\u0000${req.model}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
       tag,
       texts,
     );
@@ -2075,12 +2764,16 @@ export class ClaudeProxy {
           texts: rechecked,
           sourceLanguage: hit.entry.sourceLanguage,
           fromCache: true,
+          provider,
         };
       }
     }
     if (req.cacheOnly || !enabled) return { ok: false, failure: null };
 
-    const dedupeKey = `furigana:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}`;
+    const snap = this.captureSnapshot(provider, req.model, req.claudeEnabled, req.settingsGeneration);
+    if (!this.isSnapshotStillActive(snap, false)) return { ok: false, provider, failure: null };
+
+    const dedupeKey = `furigana:${provider}:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const hit = this.cache.readTranslation(cacheKey);
@@ -2091,42 +2784,75 @@ export class ClaudeProxy {
             texts: rechecked,
             sourceLanguage: hit.entry.sourceLanguage,
             fromCache: true,
+            provider,
           };
         }
       }
 
+      if (!this.isSnapshotStillActive(snap, false)) return { ok: false, provider, failure: null };
+
       const input = this.buildSlotsInput(req.slots, tag, req.song, req.model);
-      const ask = (model: ClaudeModelId) =>
-        this.askClaude<BatchAnswer>({
+      const system = furiganaInstruction(req.script, 'INDEXED');
+
+      let replyValue: BatchAnswer | null = null;
+      let replyFailure: ClaudeFailure | null = null;
+
+      if (provider === 'gemini') {
+        const reply = await this.askGemini<BatchAnswer>({
           purpose: PURPOSE_FURIGANA,
-          model,
-          system: furiganaInstruction(req.script, 'INDEXED'),
+          model: req.model,
+          system,
           input,
           schema: INDEXED_TRANSLATION_SCHEMA,
-          effort: 'medium',
           linesAsked: req.slots.length,
-          cache: true,
           claudeEnabled: enabled,
+          snapshot: snap,
           parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
         });
+        replyValue = reply.value;
+        replyFailure = reply.failure;
+      } else {
+        const ask = (model: ClaudeModelId) =>
+          this.askClaude<BatchAnswer>({
+            purpose: PURPOSE_FURIGANA,
+            model,
+            system,
+            input,
+            schema: INDEXED_TRANSLATION_SCHEMA,
+            effort: 'medium',
+            linesAsked: req.slots.length,
+            cache: true,
+            claudeEnabled: enabled,
+            snapshot: snap,
+            parse: (answer) => parseTranslation(answer, texts, 'INDEXED'),
+          });
 
-      let reply = await ask(req.model);
-      if (reply.failure === 'REFUSAL' && req.model === CLAUDE_HAIKU && req.sonnetStandIn) {
-        reply = await ask(CLAUDE_SONNET);
+        let reply = await ask(req.model as ClaudeModelId);
+        if (
+          reply.failure === 'REFUSAL' &&
+          req.model === CLAUDE_HAIKU &&
+          req.sonnetStandIn &&
+          this.isSnapshotStillActive(snap)
+        ) {
+          reply = await ask(CLAUDE_SONNET);
+        }
+        replyValue = reply.value;
+        replyFailure = reply.failure;
       }
-      if (!reply.value) return { ok: false, failure: reply.failure ?? 'ERROR' };
+
+      if (!replyValue) return { ok: false, provider, failure: replyFailure };
 
       const checked = texts.map((orig, idx) => {
-        const ans = reply.value!.translations[idx];
+        const ans = replyValue!.translations[idx];
         return (ans ? checkedFuriganaMain(orig, ans, req.script) : null) ?? orig;
       });
 
       const entry: CachedTranslationEntry = {
         version: CACHE_VERSION,
-        sourceLanguage: reply.value.sourceLanguage,
+        sourceLanguage: replyValue.sourceLanguage,
         targetLanguage: tag,
         texts: checked,
-        engine: 'claude',
+        engine: provider,
       };
       this.cache.writeTranslation(cacheKey, entry, true);
 
@@ -2135,6 +2861,7 @@ export class ClaudeProxy {
         texts: checked,
         sourceLanguage: entry.sourceLanguage,
         fromCache: false,
+        provider,
       };
     });
   }
@@ -2143,33 +2870,59 @@ export class ClaudeProxy {
     title: string,
     artist: string,
     targetLanguage = 'en',
-    model: ClaudeModelId = CLAUDE_HAIKU,
+    model?: AiModelId,
     widenWhenMissing = DEFAULT_WIDEN_WHEN_MISSING,
     album?: string | null,
+    provider?: AiProviderId,
+    lyrics: readonly string[] = [],
   ): StoredSongBackground | null {
     if (!isBoundedString(title, MAX_META_TEXT_CHARS, true) || !isBoundedString(artist, MAX_META_TEXT_CHARS)) {
       return null;
     }
+    // P2-07: Resolve default model for explicit provider and reject mismatched provider/model before lookup.
+    let resolvedModel: AiModelId;
+    if (provider !== undefined) {
+      if (provider !== 'claude' && provider !== 'gemini') return null;
+      if (model === undefined) {
+        resolvedModel = defaultModelForProvider(provider);
+      } else if (isAllowedModelForProvider(provider, model)) {
+        resolvedModel = model;
+      } else {
+        return null;
+      }
+    } else {
+      if (model === undefined) {
+        resolvedModel = CLAUDE_HAIKU;
+      } else if (isAllowedAiModel(model)) {
+        resolvedModel = model;
+      } else {
+        return null;
+      }
+    }
+
     const named = nameForBackgroundMain(title, artist, album);
     const key = backgroundKeyMain(
       named.title,
       named.artist,
       targetLanguage,
-      model,
+      resolvedModel,
       widenWhenMissing,
       named.album,
       named.sungBy,
     );
-    const stored = this.cache.readBackground(key, this.now());
-    return stored && stored.found ? stored : null;
+    const rawStored = this.cache.readBackground(key, this.now());
+    if (!rawStored) return null;
+    const sanitized = sanitizeStoredBackground(rawStored, resolvedModel, lyrics);
+    return sanitized.found ? sanitized : null;
   }
 
   async ensureBackground(rawReq: ClaudeBackgroundRequest): Promise<StoredSongBackground | null> {
     const req = validateBackgroundRequest(rawReq);
     if (!req) return null;
 
+    const provider: AiProviderId = req.provider ?? 'claude';
     const target = req.targetLanguage;
-    const model = req.model ?? CLAUDE_HAIKU;
+    const model: AiModelId = req.model ?? defaultModelForProvider(provider);
     const widen = resolveWidenWhenMissing(req.widenWhenMissing);
     const named = nameForBackgroundMain(req.title, req.artist, req.album);
     const key = backgroundKeyMain(
@@ -2185,17 +2938,37 @@ export class ClaudeProxy {
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
     if (!allowFresh) {
-      const stored = this.cache.readBackground(key, this.now());
-      if (stored) return stored.found ? stored : null;
+      const rawStored = this.cache.readBackground(key, this.now());
+      if (rawStored) {
+        const sanitized = sanitizeStoredBackground(rawStored, model, req.lyrics);
+        return sanitized.found ? sanitized : null;
+      }
     }
-    if (req.cacheOnly || !enabled || !this.store.isKeyUsable()) return null;
+    if (req.cacheOnly || !enabled || !this.store.isKeyUsable(provider)) return null;
+
+    const snap = this.captureSnapshot(provider, model, req.claudeEnabled, req.settingsGeneration);
+    if (!this.isSnapshotStillActive(snap)) return null;
+
+    // P1-02: Gemini 3.5 Flash-Lite free tier does NOT provide Google Search grounding.
+    // Skip new google_search requests cleanly while still serving cached backgrounds above.
+    if (provider === 'gemini' && isGemini35Model(model) && snap.freeTierAtStart) {
+      return null;
+    }
 
     const lyricsHash = sha256Hex(req.lyrics.join('\u0000')).slice(0, 16);
-    const dedupeKey = `bg:${key}:${widen ? 1 : 0}:${lyricsHash}:${allowFresh ? 1 : 0}`;
+    const dedupeKey = `bg:${provider}:${key}:${widen ? 1 : 0}:${lyricsHash}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
-        const stored = this.cache.readBackground(key, this.now());
-        if (stored) return stored.found ? stored : null;
+        const rawStored = this.cache.readBackground(key, this.now());
+        if (rawStored) {
+          const sanitized = sanitizeStoredBackground(rawStored, model, req.lyrics);
+          return sanitized.found ? sanitized : null;
+        }
+      }
+
+      if (!this.isSnapshotStillActive(snap)) return null;
+      if (provider === 'gemini' && isGemini35Model(model) && snap.freeTierAtStart) {
+        return null;
       }
 
       const input = JSON.stringify({
@@ -2205,34 +2978,71 @@ export class ClaudeProxy {
         ...(named.album ? { album: named.album } : {}),
       });
 
-      const research = async (domains: readonly string[] | null): Promise<StoredSongBackground | null> => {
-        const result = await this.askClaude<StoredSongBackground>({
+      let found: StoredSongBackground | null = null;
+
+      if (provider === 'gemini') {
+        const geminiSystem = `${backgroundInstruction(target)}\nPrefer reliable music wikis such as namu.wiki, wikipedia.org, and vocadb.net when available.`;
+        const result = await this.askGemini<StoredSongBackground>({
           purpose: PURPOSE_BACKGROUND,
           model,
-          system: backgroundInstruction(target),
+          system: geminiSystem,
           input,
           schema: BACKGROUND_SCHEMA,
-          effort: 'medium',
           maxTokens: 4_000,
-          tools: this.buildSearchTools(domains),
+          useGoogleSearch: true,
           claudeEnabled: enabled,
+          snapshot: snap,
           parse: (text, meta) => {
-            const parsed = parseAndCleanBackground(text, target, req.lyrics, this.now(), meta.searches ?? 0);
-            return parsed
-              ? { value: parsed, failure: null }
-              : { value: null, failure: 'BAD_ANSWER', detail: 'background_unreadable' };
+            // P1-08: Accept ONLY strictly verified HTTPS Grounding hosts; exclude model-generated sources.
+            const parsed = parseAndCleanBackground(
+              text,
+              target,
+              req.lyrics,
+              this.now(),
+              meta.searches ?? 0,
+              model,
+              meta.groundingDomains,
+            );
+            if (!parsed) {
+              return { value: null, failure: 'BAD_ANSWER', detail: 'background_unreadable' };
+            }
+            return { value: parsed, failure: null };
           },
         });
-        return result.value;
-      };
+        found = result.value;
+      } else {
+        const research = async (domains: readonly string[] | null): Promise<StoredSongBackground | null> => {
+          if (!this.isSnapshotStillActive(snap)) return null;
+          const result = await this.askClaude<StoredSongBackground>({
+            purpose: PURPOSE_BACKGROUND,
+            model,
+            system: backgroundInstruction(target),
+            input,
+            schema: BACKGROUND_SCHEMA,
+            effort: 'medium',
+            maxTokens: 4_000,
+            tools: this.buildSearchTools(domains),
+            claudeEnabled: enabled,
+            snapshot: snap,
+            parse: (text, meta) => {
+              const parsed = parseAndCleanBackground(text, target, req.lyrics, this.now(), meta.searches ?? 0, model);
+              return parsed
+                ? { value: parsed, failure: null }
+                : { value: null, failure: 'BAD_ANSWER', detail: 'background_unreadable' };
+            },
+          });
+          return result.value;
+        };
 
-      let found = await research(WIKI_DOMAINS);
-      if (found && !found.found && widen) {
-        const wide = await research(null);
-        if (wide) {
-          found = { ...wide, searches: wide.searches + found.searches };
+        found = await research(WIKI_DOMAINS);
+        if (found && !found.found && widen && this.isSnapshotStillActive(snap)) {
+          const wide = await research(null);
+          if (wide) {
+            found = { ...wide, searches: wide.searches + found.searches };
+          }
         }
       }
+
       if (found) {
         this.cache.writeBackground(key, found);
       }
@@ -2244,6 +3054,7 @@ export class ClaudeProxy {
     const req = validateExplainSongRequest(rawReq);
     if (!req) return { kind: 'unavailable', failure: 'BAD_REQUEST' };
 
+    const provider: AiProviderId = req.provider ?? 'claude';
     const target = req.targetLanguage;
     const normalizedLines = req.lines.map((l) => l.trim()).filter(Boolean);
     const lyricText = normalizedLines.join('\n').slice(0, MAX_MEANING_LYRIC_CHARS);
@@ -2259,8 +3070,9 @@ export class ClaudeProxy {
     const bgFlag = req.songBackground ? 1 : 0;
     const widenWhenMissing = resolveWidenWhenMissing(req.widenWhenMissing);
     const widenFlag = widenWhenMissing ? 1 : 0;
+    const meaningPrefix = provider === 'gemini' ? 'gemini_meaning' : 'meaning';
     const key = translationCacheKey(
-      `meaning\u0000${req.model}\u0000${instrHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
+      `${meaningPrefix}\u0000${req.model}\u0000${instrHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
       normalizeTargetTag(target),
       normalizedLines,
     );
@@ -2271,36 +3083,61 @@ export class ClaudeProxy {
       if (!req.songBackground) {
         return { meaning: m, bg: null };
       }
-      const bg = this.getStoredBackground(req.title, req.artist, target, req.model, widenWhenMissing, req.album);
+      const bg = this.getStoredBackground(
+        req.title,
+        req.artist,
+        target,
+        req.model,
+        widenWhenMissing,
+        req.album,
+        provider,
+        normalizedLines,
+      );
+      const safeMeaningSources =
+        provider === 'gemini' ? sanitizeVerifiedSourceHosts(m.backgroundSources ?? []) : m.backgroundSources ?? [];
       if (!m.background && bg && bg.found) {
         return { meaning: { ...m, background: bg.background, backgroundSources: bg.sources }, bg };
       }
-      return { meaning: m, bg };
+      return { meaning: { ...m, backgroundSources: safeMeaningSources }, bg };
     };
 
     if (!allowFresh) {
       const cached = this.cache.readMeaning(key);
       if (cached) {
         const { meaning, bg } = attachBackground(cached);
-        return { kind: 'ready', meaning, background: bg };
+        return { kind: 'ready', meaning, background: bg, provider };
       }
     }
 
     if (!enabled || req.cacheOnly) return { kind: 'disabled' };
-    if (!this.store.isKeyUsable()) return { kind: 'no_key' };
+    if (!this.store.isKeyUsable(provider)) return { kind: 'no_key' };
 
-    const dedupeKey = `meaning:${key}:${allowFresh ? 1 : 0}`;
+    const snap = this.captureSnapshot(provider, req.model, req.claudeEnabled, req.settingsGeneration);
+    if (!this.isSnapshotStillActive(snap)) return { kind: 'disabled' };
+
+    const dedupeKey = `meaning:${provider}:${key}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
         const cached = this.cache.readMeaning(key);
         if (cached) {
           const { meaning, bg } = attachBackground(cached);
-          return { kind: 'ready', meaning, background: bg };
+          return { kind: 'ready', meaning, background: bg, provider };
         }
       }
 
+      if (!this.isSnapshotStillActive(snap)) return { kind: 'disabled' };
+
       let bg: StoredSongBackground | null = req.songBackground
-        ? this.getStoredBackground(req.title, req.artist, target, req.model, widenWhenMissing, req.album)
+        ? this.getStoredBackground(
+            req.title,
+            req.artist,
+            target,
+            req.model,
+            widenWhenMissing,
+            req.album,
+            provider,
+            normalizedLines,
+          )
         : null;
       if (req.songBackground && (!bg || allowFresh)) {
         bg = await this.ensureBackground({
@@ -2309,11 +3146,18 @@ export class ClaudeProxy {
           album: req.album,
           targetLanguage: target,
           lyrics: normalizedLines,
+          provider,
           model: req.model,
           widenWhenMissing,
           fresh: allowFresh,
           claudeEnabled: enabled,
+          settingsGeneration: req.settingsGeneration,
         }).catch(() => bg);
+      }
+
+      // P1-07: Re-verify active provider/model/generation/key after background research before sending lyrics.
+      if (!this.isSnapshotStillActive(snap)) {
+        return { kind: 'disabled' };
       }
 
       const input = JSON.stringify({
@@ -2330,88 +3174,128 @@ export class ClaudeProxy {
           : {}),
       });
 
-      const reply = await this.askClaude<StoredSongMeaning>({
-        purpose: PURPOSE_MEANING,
-        model: req.model,
-        system: meaningInstruction(target, req.listenerInstructions),
-        input,
-        schema: MEANING_SCHEMA,
-        effort: 'medium',
-        claudeEnabled: enabled,
-        parse: (text) => {
-          try {
-            const parsed = JSON.parse(text) as Record<string, unknown>;
-            const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-            const meaning = typeof parsed.meaning === 'string' ? parsed.meaning.trim() : '';
-            const rawHighlights = Array.isArray(parsed.highlights) ? parsed.highlights : [];
-            const highlights = rawHighlights
-              .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
-              .map((h) => ({
-                line: typeof h.line === 'string' ? h.line.trim() : '',
-                note: typeof h.note === 'string' ? h.note.trim() : '',
-              }))
-              .filter((h) => h.line.length > 0 && h.note.length > 0)
-              .slice(0, 4);
-            if (!summary || !meaning) {
-              return { value: null, failure: 'BAD_ANSWER', detail: 'meaning_fields_missing' };
-            }
-            return {
-              value: { summary, meaning, highlights, background: '', backgroundSources: [] },
-              failure: null,
-            };
-          } catch {
-            return { value: null, failure: 'BAD_ANSWER', detail: 'meaning_json_invalid' };
+      const parseMeaningAnswer = (text: string): ParsedOutcome<StoredSongMeaning> => {
+        try {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+          const meaning = typeof parsed.meaning === 'string' ? parsed.meaning.trim() : '';
+          const rawHighlights = Array.isArray(parsed.highlights) ? parsed.highlights : [];
+          const highlights = rawHighlights
+            .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
+            .map((h) => ({
+              line: typeof h.line === 'string' ? h.line.trim() : '',
+              note: typeof h.note === 'string' ? h.note.trim() : '',
+            }))
+            .filter((h) => h.line.length > 0 && h.note.length > 0)
+            .slice(0, 4);
+          if (!summary || !meaning) {
+            return { value: null, failure: 'BAD_ANSWER', detail: 'meaning_fields_missing' };
           }
-        },
-      });
+          return {
+            value: { summary, meaning, highlights, background: '', backgroundSources: [] },
+            failure: null,
+          };
+        } catch {
+          return { value: null, failure: 'BAD_ANSWER', detail: 'meaning_json_invalid' };
+        }
+      };
+
+      const system = meaningInstruction(target, req.listenerInstructions);
+      const reply =
+        provider === 'gemini'
+          ? await this.askGemini<StoredSongMeaning>({
+              purpose: PURPOSE_MEANING,
+              model: req.model,
+              system,
+              input,
+              schema: MEANING_SCHEMA,
+              claudeEnabled: enabled,
+              snapshot: snap,
+              parse: parseMeaningAnswer,
+            })
+          : await this.askClaude<StoredSongMeaning>({
+              purpose: PURPOSE_MEANING,
+              model: req.model,
+              system,
+              input,
+              schema: MEANING_SCHEMA,
+              effort: 'medium',
+              claudeEnabled: enabled,
+              snapshot: snap,
+              parse: parseMeaningAnswer,
+            });
 
       if (!reply.value) {
-        if (!this.store.isKeyUsable()) return { kind: 'no_key' };
+        if (!this.store.isKeyUsable(provider)) return { kind: 'no_key' };
         return { kind: 'unavailable', failure: reply.failure };
       }
 
       this.cache.writeMeaning(key, reply.value);
       const attached = attachBackground(reply.value);
-      return { kind: 'ready', meaning: attached.meaning, background: attached.bg };
+      return { kind: 'ready', meaning: attached.meaning, background: attached.bg, provider };
     });
   }
 
   async nativeName(rawReq: ClaudeNativeNameRequest): Promise<NativeNameIpcResult> {
     const req = validateNativeNameRequest(rawReq);
     if (!req) return { kind: 'unavailable', retryLater: false };
+    const provider: AiProviderId = req.provider ?? 'claude';
     const enabled = this.isRequestEnabled(req.claudeEnabled);
-    if (!enabled || !this.store.isKeyUsable()) {
+    if (!enabled || !this.store.isKeyUsable(provider)) {
       return { kind: 'unavailable', retryLater: true };
     }
-    const model = req.model ?? CLAUDE_HAIKU;
-    const dedupeKey = `native:${model}:${sha256Hex(`${req.title}\u0000${req.artist}`).slice(0, 32)}`;
+    const model: AiModelId = req.model ?? defaultModelForProvider(provider);
+    const snap = this.captureSnapshot(provider, model, req.claudeEnabled, req.settingsGeneration);
+    if (!this.isSnapshotStillActive(snap)) {
+      return { kind: 'unavailable', retryLater: true };
+    }
+    const dedupeKey = `native:${provider}:${model}:${sha256Hex(`${req.title}\u0000${req.artist}`).slice(0, 32)}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
+      if (!this.isSnapshotStillActive(snap)) {
+        return { kind: 'unavailable', retryLater: true };
+      }
       const input = JSON.stringify({ title: req.title, artist: req.artist });
-      const reply = await this.askClaude<{ found: boolean; title: string; artist: string }>({
-        purpose: PURPOSE_ORIGINAL_NAME,
-        model,
-        system: NATIVE_NAME_INSTRUCTION,
-        input,
-        schema: NATIVE_NAME_SCHEMA,
-        effort: 'low',
-        maxTokens: 8_000,
-        claudeEnabled: enabled,
-        parse: (text) => {
-          try {
-            const parsed = JSON.parse(text) as Record<string, unknown>;
-            return {
-              value: {
-                found: parsed.found === true,
-                title: typeof parsed.title === 'string' ? parsed.title : '',
-                artist: typeof parsed.artist === 'string' ? parsed.artist : '',
-              },
-              failure: null,
-            };
-          } catch {
-            return { value: null, failure: 'BAD_ANSWER', detail: 'invalid_json' };
-          }
-        },
-      });
+      const parseNative = (text: string): ParsedOutcome<{ found: boolean; title: string; artist: string }> => {
+        try {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          return {
+            value: {
+              found: parsed.found === true,
+              title: typeof parsed.title === 'string' ? parsed.title : '',
+              artist: typeof parsed.artist === 'string' ? parsed.artist : '',
+            },
+            failure: null,
+          };
+        } catch {
+          return { value: null, failure: 'BAD_ANSWER', detail: 'invalid_json' };
+        }
+      };
+
+      const reply =
+        provider === 'gemini'
+          ? await this.askGemini<{ found: boolean; title: string; artist: string }>({
+              purpose: PURPOSE_ORIGINAL_NAME,
+              model,
+              system: NATIVE_NAME_INSTRUCTION,
+              input,
+              schema: NATIVE_NAME_SCHEMA,
+              maxTokens: 8_000,
+              claudeEnabled: enabled,
+              snapshot: snap,
+              parse: parseNative,
+            })
+          : await this.askClaude<{ found: boolean; title: string; artist: string }>({
+              purpose: PURPOSE_ORIGINAL_NAME,
+              model,
+              system: NATIVE_NAME_INSTRUCTION,
+              input,
+              schema: NATIVE_NAME_SCHEMA,
+              effort: 'low',
+              maxTokens: 8_000,
+              claudeEnabled: enabled,
+              snapshot: snap,
+              parse: parseNative,
+            });
 
       if (!reply.value) {
         const retryLater = reply.failure === null || RETRY_SOON_FAILURES.has(reply.failure);

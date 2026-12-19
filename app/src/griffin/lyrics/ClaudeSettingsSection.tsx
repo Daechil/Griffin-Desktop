@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
-import { validateClaudeApiKey, type ClaudeApiKeyValidationError } from '@bitchord/shared/griffin/claudeKey';
+import {
+  validateAiApiKey,
+  type AiApiKeyValidationError,
+  type AiProviderId,
+} from '@bitchord/shared/griffin/aiKey';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
 import { desktop } from '@/desktop';
 import { useT, type I18nKey } from '@/i18n';
-import { useGriffinTranslationSettings } from './translationSettings';
+import { activeAiModel, useGriffinTranslationSettings } from './translationSettings';
 import {
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
   type ClaudeCacheStats,
   type ClaudeDiagnosticsEntry,
   type ClaudeModelId,
   type ClaudeStatus,
   type ClaudeUsageSnapshot,
+  type DualAiStatus,
+  type GeminiModelId,
   type PronunciationMode,
+  type ProviderKeyStatus,
   type SubLineSize,
   type TranslationMode,
   type TranslationSpeech,
@@ -53,16 +62,31 @@ function formatUsd(usd: number): string {
   return `$${usd.toFixed(usd >= 1 ? 2 : 4)}`;
 }
 
+function toProviderStatus(status: ClaudeStatus | ProviderKeyStatus | null): ProviderKeyStatus | null {
+  if (!status) return null;
+  return {
+    hasKey: status.hasKey,
+    keyRejected: status.keyRejected,
+    modelGone: status.modelGone,
+    persistError: status.persistError,
+    keyTail: 'keyTail' in status ? (status.keyTail ?? null) : null,
+    modelGoneModels: 'modelGoneModels' in status ? status.modelGoneModels : undefined,
+  };
+}
+
 /**
- * AI Lyrics & Claude settings section mounted inside `LyricsSettings.tsx`.
+ * AI Lyrics settings section (single-choice Claude or Gemini) mounted inside `LyricsSettings.tsx`.
  * Strictly never displays or fetches raw stored API keys.
  */
 export function ClaudeSettingsSection() {
   const t = useT();
   const settings = useGriffinTranslationSettings();
   const api = desktop?.griffinClaude;
+  const provider: AiProviderId = settings.aiProvider;
+  const isGemini = provider === 'gemini';
+  const selectedModel = activeAiModel(settings);
 
-  const [status, setStatus] = useState<ClaudeStatus | null>(null);
+  const [dualStatus, setDualStatus] = useState<Partial<Record<AiProviderId, ProviderKeyStatus>>>({});
   const [usage, setUsage] = useState<ClaudeUsageSnapshot | null>(null);
   const [cacheStats, setCacheStats] = useState<ClaudeCacheStats | null>(null);
   const [diagnostics, setDiagnostics] = useState<ClaudeDiagnosticsEntry[]>([]);
@@ -70,17 +94,33 @@ export function ClaudeSettingsSection() {
 
   const [keyInput, setKeyInput] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
-  const [keyValidationError, setKeyValidationError] = useState<ClaudeApiKeyValidationError | null>(null);
+  const [keyValidationError, setKeyValidationError] = useState<AiApiKeyValidationError | null>(null);
   const [limitInput, setLimitInput] = useState('5');
+
+  const status: ProviderKeyStatus | null = dualStatus[provider] ?? null;
+
+  const fetchStatuses = useCallback(async () => {
+    if (!api) return;
+    if (api.getDualStatus) {
+      const dual: DualAiStatus = await api.getDualStatus();
+      setDualStatus({ claude: dual.claude, gemini: dual.gemini });
+      return;
+    }
+    const single =
+      provider === 'claude' ? await api.getStatus() : await api.getStatus('gemini', settings.geminiModel);
+    const normalized = toProviderStatus(single);
+    if (normalized) {
+      setDualStatus((prev) => ({ ...prev, [provider]: normalized }));
+    }
+  }, [api, provider, settings.geminiModel]);
 
   const refresh = useCallback(async () => {
     if (!api) return;
-    const [s, u, c] = await Promise.all([api.getStatus(), api.getUsage(), api.getCacheStats()]);
-    setStatus(s);
+    const [, u, c] = await Promise.all([fetchStatuses(), api.getUsage(), api.getCacheStats()]);
     setUsage(u);
     setCacheStats(c);
     if (u) setLimitInput(String(u.monthlyLimitUsd));
-  }, [api]);
+  }, [api, fetchStatuses]);
 
   const refreshDiagnostics = useCallback(async () => {
     if (!api) return;
@@ -96,6 +136,19 @@ export function ClaudeSettingsSection() {
     if (showDiagnostics) void refreshDiagnostics();
   }, [showDiagnostics, refreshDiagnostics]);
 
+  const switchProvider = (next: AiProviderId) => {
+    if (next === provider) return;
+    setKeyInput('');
+    setKeyValidationError(null);
+    settings.setAiProvider(next);
+  };
+
+  const applyReturnedStatus = (targetProvider: AiProviderId, next: ClaudeStatus | null | undefined) => {
+    const normalized = toProviderStatus(next ?? null);
+    if (!normalized) return;
+    setDualStatus((prev) => ({ ...prev, [targetProvider]: normalized }));
+  };
+
   const saveApiKey = async () => {
     const raw = keyInput.trim();
     if (!api || !raw) return;
@@ -103,19 +156,31 @@ export function ClaudeSettingsSection() {
     setKeyValidationError(null);
     // Clear raw key from React state immediately so failed saves never leave secret text in memory/DOM state.
     setKeyInput('');
-    const validation = validateClaudeApiKey(raw);
+    const validation = validateAiApiKey(provider, raw);
     if (!validation.ok) {
       setKeyValidationError(validation.error);
       setKeyBusy(false);
       return;
     }
     try {
-      const res = await api.setApiKey(validation.key);
+      const res =
+        provider === 'claude'
+          ? await api.setApiKey(validation.key)
+          : await api.setApiKey(validation.key, 'gemini');
       if (res && res.status) {
-        setStatus(res.status);
+        applyReturnedStatus(provider, res.status);
+      }
+      if (res?.ok && api.getDualStatus) {
+        await fetchStatuses();
       }
       if (!res || !res.ok) {
-        if (res?.error === 'too_long' || res?.error === 'invalid_prefix' || res?.error === 'empty_or_invalid') {
+        if (
+          res?.error === 'too_long' ||
+          res?.error === 'invalid_prefix' ||
+          res?.error === 'empty_or_invalid' ||
+          res?.error === 'wrong_provider_gemini' ||
+          res?.error === 'wrong_provider_claude'
+        ) {
           setKeyValidationError(res.error);
         } else if (!res) {
           setKeyValidationError('empty_or_invalid');
@@ -132,8 +197,11 @@ export function ClaudeSettingsSection() {
     setKeyValidationError(null);
     setKeyInput('');
     try {
-      const next = await api.clearApiKey();
-      setStatus(next);
+      const next = provider === 'claude' ? await api.clearApiKey() : await api.clearApiKey('gemini');
+      applyReturnedStatus(provider, next);
+      if (api.getDualStatus) {
+        await fetchStatuses();
+      }
     } finally {
       setKeyBusy(false);
     }
@@ -141,8 +209,17 @@ export function ClaudeSettingsSection() {
 
   const retryRejectedKey = async () => {
     if (!api) return;
-    const next = await api.clearKeyRejection();
-    setStatus(next);
+    const next =
+      provider === 'claude' ? await api.clearKeyRejection() : await api.clearKeyRejection('gemini');
+    applyReturnedStatus(provider, next);
+  };
+
+  const toggleGeminiFreeTier = async (nextFree: boolean) => {
+    settings.setGeminiFreeTier(nextFree);
+    if (api?.setGeminiFreeTier) {
+      const nextUsage = await api.setGeminiFreeTier(nextFree);
+      if (nextUsage) setUsage(nextUsage);
+    }
   };
 
   const saveLimit = async () => {
@@ -156,8 +233,9 @@ export function ClaudeSettingsSection() {
 
   const resetMonth = async () => {
     if (!api) return;
-    const next = await api.resetUsage();
-    setUsage(next);
+    // P1-05: Reset ONLY the currently selected provider's usage ledger.
+    const next = await api.resetUsage(provider);
+    if (next) setUsage(next);
   };
 
   const clearCache = async (scope: 'cache' | 'all') => {
@@ -167,13 +245,71 @@ export function ClaudeSettingsSection() {
     setCacheStats(next);
   };
 
+  const effectiveGeminiFree = usage?.geminiFreeTier ?? settings.geminiFreeTier;
+  const isFreeGemini35 = isGemini && effectiveGeminiFree && settings.geminiModel === GEMINI_35_FLASH_LITE;
+  const activeEstimatedUsd = isGemini ? (usage?.geminiEstimatedUsd ?? 0) : (usage?.estimatedUsd ?? 0);
+  const activeOverBudget = isGemini ? Boolean(usage?.geminiOverBudget) : Boolean(usage?.overBudget);
+  const preservedGeminiPaidUsd = usage?.geminiPaidUsd ?? 0;
   const usagePercent =
     usage && usage.monthlyLimitUsd > 0
-      ? Math.min(100, Math.round((usage.estimatedUsd / usage.monthlyLimitUsd) * 100))
+      ? Math.min(100, Math.round((activeEstimatedUsd / usage.monthlyLimitUsd) * 100))
       : 0;
 
+  // P2-04: Show model-gone notice ONLY for the currently selected model ID.
+  const currentModelGone = status
+    ? status.modelGoneModels !== undefined
+      ? status.modelGoneModels.includes(selectedModel)
+      : status.modelGone
+    : false;
+
+  const statusText = (() => {
+    if (currentModelGone) return t('aiLyrics.statusModelGone');
+    if (status?.keyRejected) return t('aiLyrics.statusKeyRejected');
+    if (status?.hasKey) {
+      return status.keyTail ? t('aiLyrics.statusSavedTail', { tail: status.keyTail }) : t('aiLyrics.statusSaved');
+    }
+    return t('aiLyrics.statusNotSet');
+  })();
+
+  const validationErrorMessage = (() => {
+    if (!keyValidationError) return null;
+    switch (keyValidationError) {
+      case 'wrong_provider_gemini':
+        return t('aiLyrics.keyWrongProviderGemini');
+      case 'wrong_provider_claude':
+        return t('aiLyrics.keyWrongProviderClaude');
+      case 'too_long':
+        return isGemini ? t('aiLyrics.geminiKeyTooLong') : t('aiLyrics.keyTooLong');
+      case 'invalid_prefix':
+        return isGemini ? t('aiLyrics.geminiKeyInvalidPrefix') : t('aiLyrics.keyInvalidPrefix');
+      default:
+        return t('aiLyrics.keyInvalidChars');
+    }
+  })();
+
+  const persistErrorMessage = (() => {
+    const raw = status?.persistError;
+    if (!raw) return null;
+    if (raw.includes('Failed to read API key store')) {
+      return t('aiLyrics.persistStoreReadFailed');
+    }
+    if (raw.includes('OS secure storage unavailable')) {
+      return isGemini ? t('aiLyrics.geminiPersistUnavailable') : t('aiLyrics.persistUnavailable');
+    }
+    if (raw.includes('Failed to encrypt')) {
+      return isGemini ? t('aiLyrics.geminiPersistEncryptFailed') : t('aiLyrics.persistEncryptFailed');
+    }
+    if (raw.includes('Failed to delete')) {
+      return isGemini ? t('aiLyrics.geminiPersistDeleteFailed') : t('aiLyrics.persistDeleteFailed');
+    }
+    if (raw.includes('Failed to write')) {
+      return isGemini ? t('aiLyrics.geminiPersistWriteFailed') : t('aiLyrics.persistWriteFailed');
+    }
+    return raw;
+  })();
+
   return (
-    <div data-claude-settings-section="">
+    <div data-claude-settings-section="" data-ai-provider={provider}>
       <h3 className={section}>{t('aiLyrics.sectionTitle')}</h3>
       <p className={note}>{t('aiLyrics.sectionNote')}</p>
 
@@ -186,27 +322,59 @@ export function ClaudeSettingsSection() {
           <LiquidSwitch checked={settings.claudeEnabled} onChange={settings.setClaudeEnabled} />
         </div>
 
+        <div className={row}>
+          <div className="min-w-0 flex-1">
+            <div className="type-body-emphasized">{t('aiLyrics.providerTitle')}</div>
+            <div className="type-callout text-secondary">{t('aiLyrics.providerDetail')}</div>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label={t('aiLyrics.providerAria')}
+            className="flex flex-none items-center rounded-pill bg-quaternary p-0.5"
+          >
+            {(['claude', 'gemini'] as const).map((id) => {
+              const selected = provider === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`rounded-pill px-3 py-1 type-callout-emphasized transition-colors ${
+                    selected ? 'bg-key-bg text-white' : 'text-secondary hover:text-primary'
+                  }`}
+                  onClick={() => switchProvider(id)}
+                >
+                  {id === 'claude' ? t('aiLyrics.providerClaude') : t('aiLyrics.providerGemini')}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {api && (
           <div className={`${row} flex-col items-stretch gap-2.5`}>
             <div className="flex items-center justify-between gap-2">
-              <span className="type-body-emphasized">{t('aiLyrics.apiKeyTitle')}</span>
-              <span className="type-callout text-secondary">
-                {status?.modelGone
-                  ? t('aiLyrics.statusModelGone')
-                  : status?.keyRejected
-                    ? t('aiLyrics.statusKeyRejected')
-                    : status?.hasKey
-                      ? t('aiLyrics.statusSaved')
-                      : t('aiLyrics.statusNotSet')}
+              <span className="type-body-emphasized">
+                {isGemini ? t('aiLyrics.geminiApiKeyTitle') : t('aiLyrics.apiKeyTitle')}
               </span>
+              <span className="type-callout text-secondary">{statusText}</span>
             </div>
             <div className="flex items-center gap-2">
               <input
                 type="password"
                 autoComplete="off"
                 className={inputClass}
-                aria-label={t('aiLyrics.apiKeyAria')}
-                placeholder={status?.hasKey ? t('aiLyrics.keyPlaceholderReplace') : 'sk-ant-...'}
+                aria-label={isGemini ? t('aiLyrics.geminiApiKeyAria') : t('aiLyrics.apiKeyAria')}
+                placeholder={
+                  status?.hasKey
+                    ? isGemini
+                      ? t('aiLyrics.geminiKeyPlaceholderReplace')
+                      : t('aiLyrics.keyPlaceholderReplace')
+                    : isGemini
+                      ? 'AQ.... / AIza...'
+                      : 'sk-ant-...'
+                }
                 value={keyInput}
                 onChange={(e) => {
                   setKeyValidationError(null);
@@ -232,37 +400,19 @@ export function ClaudeSettingsSection() {
                 </button>
               )}
             </div>
-            {keyValidationError && (
-              <p className="type-callout text-red">
-                {keyValidationError === 'too_long'
-                  ? t('aiLyrics.keyTooLong')
-                  : keyValidationError === 'invalid_prefix'
-                    ? t('aiLyrics.keyInvalidPrefix')
-                    : t('aiLyrics.keyInvalidChars')}
-              </p>
-            )}
+            {validationErrorMessage && <p className="type-callout text-red">{validationErrorMessage}</p>}
             {status?.keyRejected && (
               <div className="flex items-center justify-between gap-2 rounded-[10px] bg-red/15 px-3 py-2 type-callout text-red">
-                <span>{t('aiLyrics.keyRejectedNote')}</span>
+                <span>{isGemini ? t('aiLyrics.geminiKeyRejectedNote') : t('aiLyrics.keyRejectedNote')}</span>
                 <button type="button" className="font-semibold underline" onClick={() => void retryRejectedKey()}>
                   {t('common.retry')}
                 </button>
               </div>
             )}
-            {status?.persistError && (
+            {persistErrorMessage && (
               <div className="flex items-center justify-between gap-2 type-callout text-red">
-                <p>
-                  {status.persistError.includes('OS secure storage unavailable')
-                    ? t('aiLyrics.persistUnavailable')
-                    : status.persistError.includes('Failed to encrypt')
-                      ? t('aiLyrics.persistEncryptFailed')
-                      : status.persistError.includes('Failed to delete')
-                        ? t('aiLyrics.persistDeleteFailed')
-                        : status.persistError.includes('Failed to write')
-                          ? t('aiLyrics.persistWriteFailed')
-                          : status.persistError}
-                </p>
-                {status.persistError.includes('Failed to delete') && status.hasKey && (
+                <p>{persistErrorMessage}</p>
+                {status?.persistError?.includes('Failed to delete') && status.hasKey && (
                   <button
                     type="button"
                     className="flex-none font-semibold underline"
@@ -277,18 +427,48 @@ export function ClaudeSettingsSection() {
           </div>
         )}
 
-        <div className={row}>
-          <span className="type-body-emphasized">{t('aiLyrics.modelTitle')}</span>
-          <select
-            className={selectClass}
-            aria-label={t('aiLyrics.modelAria')}
-            value={settings.claudeModel}
-            onChange={(e) => settings.setClaudeModel(e.currentTarget.value as ClaudeModelId)}
-          >
-            <option value={CLAUDE_HAIKU}>{t('aiLyrics.modelHaiku')}</option>
-            <option value={CLAUDE_SONNET}>{t('aiLyrics.modelSonnet')}</option>
-          </select>
-        </div>
+        {isGemini ? (
+          <>
+            <div className={`${row} flex-col items-stretch gap-1.5`}>
+              <div className="flex items-center justify-between gap-4">
+                <span className="type-body-emphasized">{t('aiLyrics.geminiModelTitle')}</span>
+                <select
+                  className={selectClass}
+                  aria-label={t('aiLyrics.geminiModelAria')}
+                  value={settings.geminiModel}
+                  onChange={(e) => settings.setGeminiModel(e.currentTarget.value as GeminiModelId)}
+                >
+                  <option value={GEMINI_35_FLASH_LITE}>{t('aiLyrics.modelGeminiFlash')}</option>
+                  <option value={GEMINI_FLASH_LITE}>{t('aiLyrics.modelGeminiFlashLite')}</option>
+                </select>
+              </div>
+              {settings.geminiModel === GEMINI_FLASH_LITE && (
+                <p className="type-callout text-secondary">{t('aiLyrics.geminiModelLiteNote')}</p>
+              )}
+            </div>
+
+            <div className={row}>
+              <div className="min-w-0 flex-1">
+                <div className="type-body-emphasized">{t('aiLyrics.geminiFreeTierTitle')}</div>
+                <div className="type-callout text-secondary">{t('aiLyrics.geminiFreeTierDetail')}</div>
+              </div>
+              <LiquidSwitch checked={effectiveGeminiFree} onChange={(on) => void toggleGeminiFreeTier(on)} />
+            </div>
+          </>
+        ) : (
+          <div className={row}>
+            <span className="type-body-emphasized">{t('aiLyrics.modelTitle')}</span>
+            <select
+              className={selectClass}
+              aria-label={t('aiLyrics.modelAria')}
+              value={settings.claudeModel}
+              onChange={(e) => settings.setClaudeModel(e.currentTarget.value as ClaudeModelId)}
+            >
+              <option value={CLAUDE_HAIKU}>{t('aiLyrics.modelHaiku')}</option>
+              <option value={CLAUDE_SONNET}>{t('aiLyrics.modelSonnet')}</option>
+            </select>
+          </div>
+        )}
 
         <div className={row}>
           <span className="type-body-emphasized">{t('aiLyrics.targetLanguageTitle')}</span>
@@ -342,7 +522,9 @@ export function ClaudeSettingsSection() {
             onChange={(e) => settings.setPronunciationMode(e.currentTarget.value as PronunciationMode)}
           >
             <option value="free">{t('aiLyrics.pronunciationFree')}</option>
-            <option value="claude">{t('aiLyrics.pronunciationClaude')}</option>
+            <option value="claude">
+              {isGemini ? t('aiLyrics.pronunciationGemini') : t('aiLyrics.pronunciationClaude')}
+            </option>
             <option value="romaji">{t('aiLyrics.pronunciationRomaji')}</option>
           </select>
         </div>
@@ -381,25 +563,34 @@ export function ClaudeSettingsSection() {
           <div className="min-w-0 flex-1">
             <div className="type-body-emphasized">{t('aiLyrics.songBackgroundTitle')}</div>
             <div className="type-callout text-secondary">{t('aiLyrics.songBackgroundDetail')}</div>
+            {isFreeGemini35 && (
+              <div className="mt-1 type-callout text-secondary" data-gemini-free-search-note="">
+                {t('aiLyrics.geminiFreeSearchUnavailable')}
+              </div>
+            )}
           </div>
           <LiquidSwitch checked={settings.songBackground} onChange={settings.setSongBackground} />
         </div>
 
-        <div className={row}>
-          <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">{t('aiLyrics.widenSearchTitle')}</div>
-            <div className="type-callout text-secondary">{t('aiLyrics.widenSearchDetail')}</div>
-          </div>
-          <LiquidSwitch checked={settings.widenWhenMissing} onChange={settings.setWidenWhenMissing} />
-        </div>
+        {!isGemini && (
+          <>
+            <div className={row}>
+              <div className="min-w-0 flex-1">
+                <div className="type-body-emphasized">{t('aiLyrics.widenSearchTitle')}</div>
+                <div className="type-callout text-secondary">{t('aiLyrics.widenSearchDetail')}</div>
+              </div>
+              <LiquidSwitch checked={settings.widenWhenMissing} onChange={settings.setWidenWhenMissing} />
+            </div>
 
-        <div className={row}>
-          <div className="min-w-0 flex-1">
-            <div className="type-body-emphasized">{t('aiLyrics.sonnetStandInTitle')}</div>
-            <div className="type-callout text-secondary">{t('aiLyrics.sonnetStandInDetail')}</div>
-          </div>
-          <LiquidSwitch checked={settings.sonnetStandIn} onChange={settings.setSonnetStandIn} />
-        </div>
+            <div className={row}>
+              <div className="min-w-0 flex-1">
+                <div className="type-body-emphasized">{t('aiLyrics.sonnetStandInTitle')}</div>
+                <div className="type-callout text-secondary">{t('aiLyrics.sonnetStandInDetail')}</div>
+              </div>
+              <LiquidSwitch checked={settings.sonnetStandIn} onChange={settings.setSonnetStandIn} />
+            </div>
+          </>
+        )}
 
         <div className={`${row} flex-col items-stretch gap-2`}>
           <label className="type-body-emphasized" htmlFor="griffin-listener-instructions">
@@ -418,58 +609,108 @@ export function ClaudeSettingsSection() {
 
       {api && usage && (
         <>
-          <h3 className={section}>{t('aiLyrics.monthlyUsageTitle')}</h3>
+          <h3 className={section}>
+            {isGemini ? t('aiLyrics.geminiUsageTitle') : t('aiLyrics.monthlyUsageTitle')}
+          </h3>
           <div className={group}>
-            <div className={`${row} flex-col items-stretch gap-2.5`}>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="type-body-emphasized">
-                  {usage.month}: {formatUsd(usage.estimatedUsd)}
-                  {usage.monthlyLimitUsd > 0 ? ` / ${formatUsd(usage.monthlyLimitUsd)}` : t('aiLyrics.unlimited')}
-                </span>
-                <span className="type-callout text-secondary">
-                  {t('aiLyrics.tokenCounts', {
-                    input: usage.inputTokens.toLocaleString(),
-                    output: usage.outputTokens.toLocaleString(),
-                  })}
-                </span>
-              </div>
-              {usage.monthlyLimitUsd > 0 && (
-                <div className="h-2 w-full overflow-hidden rounded-full bg-quaternary">
-                  <div
-                    className={`h-full transition-[width] duration-200 ${usage.overBudget ? 'bg-red' : 'bg-key-bg'}`}
-                    style={{ width: `${usagePercent}%` }}
-                  />
+            {isGemini && effectiveGeminiFree ? (
+              <div className={`${row} flex-col items-stretch gap-2`}>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="type-body-emphasized">
+                    {t('aiLyrics.geminiFreeSummary', { count: usage.geminiRequestsToday ?? 0 })}
+                  </span>
+                  <span className="type-callout text-secondary">
+                    {t('aiLyrics.tokenCounts', {
+                      input: (usage.geminiInputTokens ?? 0).toLocaleString(),
+                      output: (usage.geminiOutputTokens ?? 0).toLocaleString(),
+                    })}
+                  </span>
                 </div>
-              )}
-              {usage.previousMonthUsd !== null && (
-                <p className="type-callout text-secondary">
-                  {t('aiLyrics.previousMonth', { amount: formatUsd(usage.previousMonthUsd) })}
-                </p>
-              )}
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="type-callout text-secondary">
+                    {t('aiLyrics.geminiFreeDay', {
+                      day: usage.geminiDay ?? usage.month,
+                      searches: usage.geminiSearchesThisMonth ?? 0,
+                    })}
+                  </p>
+                  <button type="button" className={smallBtn} onClick={() => void resetMonth()}>
+                    {t('common.reset')}
+                  </button>
+                </div>
+                <p className="type-callout text-secondary">{t('aiLyrics.geminiRpdObservedNote')}</p>
+                {preservedGeminiPaidUsd > 0 && (
+                  <p className="type-callout text-secondary">
+                    {t('aiLyrics.geminiPaidPreserved', { amount: formatUsd(preservedGeminiPaidUsd) })}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className={`${row} flex-col items-stretch gap-2.5`}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="type-body-emphasized">
+                      {usage.month}: {formatUsd(activeEstimatedUsd)}
+                      {usage.monthlyLimitUsd > 0 ? ` / ${formatUsd(usage.monthlyLimitUsd)}` : t('aiLyrics.unlimited')}
+                    </span>
+                    <span className="type-callout text-secondary">
+                      {t('aiLyrics.tokenCounts', {
+                        input: (isGemini
+                          ? (usage.geminiPaidInputTokens ?? usage.geminiInputTokens ?? 0)
+                          : usage.inputTokens
+                        ).toLocaleString(),
+                        output: (isGemini
+                          ? (usage.geminiPaidOutputTokens ?? usage.geminiOutputTokens ?? 0)
+                          : usage.outputTokens
+                        ).toLocaleString(),
+                      })}
+                    </span>
+                  </div>
+                  {usage.monthlyLimitUsd > 0 && (
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-quaternary">
+                      <div
+                        className={`h-full transition-[width] duration-200 ${activeOverBudget ? 'bg-red' : 'bg-key-bg'}`}
+                        style={{ width: `${usagePercent}%` }}
+                      />
+                    </div>
+                  )}
+                  {isGemini && (
+                    <p className="type-callout text-secondary">
+                      {settings.geminiModel === GEMINI_FLASH_LITE
+                        ? t('aiLyrics.geminiSearchPricingNote25')
+                        : t('aiLyrics.geminiSearchPricingNote35')}
+                    </p>
+                  )}
+                  {!isGemini && usage.previousMonthUsd !== null && (
+                    <p className="type-callout text-secondary">
+                      {t('aiLyrics.previousMonth', { amount: formatUsd(usage.previousMonthUsd) })}
+                    </p>
+                  )}
+                </div>
 
-            <div className={row}>
-              <div className="flex items-center gap-2">
-                <span className="type-body-emphasized">{t('aiLyrics.monthlyLimitTitle')}</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  aria-label={t('aiLyrics.monthlyLimitAria')}
-                  className="w-24 rounded-[10px] border-0 bg-quaternary px-2.5 py-1 type-callout text-primary outline-none"
-                  value={limitInput}
-                  onChange={(e) => setLimitInput(e.currentTarget.value)}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <button type="button" className={smallBtn} onClick={() => void saveLimit()}>
-                  {t('aiLyrics.saveLimit')}
-                </button>
-                <button type="button" className={smallBtn} onClick={() => void resetMonth()}>
-                  {t('common.reset')}
-                </button>
-              </div>
-            </div>
+                <div className={row}>
+                  <div className="flex items-center gap-2">
+                    <span className="type-body-emphasized">{t('aiLyrics.monthlyLimitTitle')}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      aria-label={t('aiLyrics.monthlyLimitAria')}
+                      className="w-24 rounded-[10px] border-0 bg-quaternary px-2.5 py-1 type-callout text-primary outline-none"
+                      value={limitInput}
+                      onChange={(e) => setLimitInput(e.currentTarget.value)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" className={smallBtn} onClick={() => void saveLimit()}>
+                      {t('aiLyrics.saveLimit')}
+                    </button>
+                    <button type="button" className={smallBtn} onClick={() => void resetMonth()}>
+                      {t('common.reset')}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </>
       )}
@@ -532,7 +773,8 @@ export function ClaudeSettingsSection() {
                   ) : (
                     diagnostics.map((entry, idx) => (
                       <div key={`${entry.at}-${idx}`} className="border-b border-white/5 py-1 last:border-b-0">
-                        <span className="text-primary">{entry.purpose}</span> · {entry.model} ·{' '}
+                        <span className="text-primary">{entry.purpose}</span> · {entry.model}
+                        {entry.modelVersion && entry.modelVersion !== entry.model ? ` (${entry.modelVersion})` : ''} ·{' '}
                         <span className={entry.failure ? 'text-red' : 'text-green'}>
                           {entry.failure ?? 'OK'}
                         </span>

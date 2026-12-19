@@ -641,5 +641,68 @@ describe('OriginalNames', () => {
       expect(second).toEqual({ title: 'Through the Night', artist: 'IU' });
       expect(searchYouTubeMusic).toHaveBeenCalledTimes(2);
     });
+
+    it('isolates Tier 3 upper cache, once dedupe, and failure backoff by (provider, model) while keeping Claude keys unchanged (P2-05)', async () => {
+      let savedEntries: Record<string, unknown> = {};
+      configureOriginalNames({
+        cacheStore: {
+          load: async () => savedEntries as Record<string, never>,
+          save: async (entries) => {
+            savedEntries = { ...entries };
+          },
+        },
+      });
+
+      let activeCtx: { provider: 'claude' | 'gemini'; model: string; settingsGeneration: number } = {
+        provider: 'claude',
+        model: 'claude-haiku-5-5',
+        settingsGeneration: 1,
+      };
+      const receivedContexts: Array<{ provider?: string; model?: string } | undefined> = [];
+
+      const resolver = vi.fn(async (_title: string, _artist: string, _sig?: AbortSignal, ctx?: { provider: string; model: string }) => {
+        receivedContexts.push(ctx);
+        if (ctx?.provider === 'claude') {
+          return { kind: 'unavailable' as const, retryLater: false };
+        }
+        if (ctx?.model === 'gemini-3.5-flash-lite') {
+          return { kind: 'found' as const, title: '抜錨', artist: 'ナナホシ管弦楽団' };
+        }
+        return { kind: 'found' as const, title: '抜錨 (Lite)', artist: 'ナナホシ管弦楽団' };
+      });
+      registerTier3Resolver(resolver, () => ({ ...activeCtx }));
+
+      // 1) Claude non-retryable failure sets backoff ONLY for Claude key
+      expect(await fromTier3('발묘', '나나호시 관현악단')).toBeNull();
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      // 2) Switching to Gemini 3.5 Flash-Lite is NOT blocked by Claude's failure backoff!
+      activeCtx = { provider: 'gemini', model: 'gemini-3.5-flash-lite', settingsGeneration: 2 };
+      expect(await fromTier3('발묘', '나나호시 관현악단')).toEqual({
+        title: '抜錨',
+        artist: 'ナナホシ管弦楽団',
+      });
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(receivedContexts[1]).toMatchObject({ provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+
+      // 3) Switching to Gemini 2.5 Flash-Lite uses a separate model-scoped cache key
+      activeCtx = { provider: 'gemini', model: 'gemini-2.5-flash-lite', settingsGeneration: 3 };
+      expect(await fromTier3('발묘', '나나호시 관현악단')).toEqual({
+        title: '抜錨 (Lite)',
+        artist: 'ナナホシ管弦楽団',
+      });
+      expect(resolver).toHaveBeenCalledTimes(3);
+
+      // Verify Gemini cache keys are model-scoped while Claude keeps legacy prefix without provider/model segment
+      const keys = Object.keys(savedEntries);
+      expect(keys.some((k) => k.startsWith('ai\0gemini\0gemini-3.5-flash-lite\0'))).toBe(true);
+      expect(keys.some((k) => k.startsWith('ai\0gemini\0gemini-2.5-flash-lite\0'))).toBe(true);
+
+      // Verify Claude positive cache still writes legacy `ai\0<cacheKey>\0<takes>` key
+      activeCtx = { provider: 'claude', model: 'claude-haiku-5-5', settingsGeneration: 4 };
+      resolver.mockResolvedValueOnce({ kind: 'found', title: 'Through the Night', artist: 'IU' });
+      expect(await fromTier3('밤편지', '아이유')).toEqual({ title: 'Through the Night', artist: 'IU' });
+      expect(Object.keys(savedEntries).some((k) => k.startsWith('ai\0') && !k.startsWith('ai\0gemini\0'))).toBe(true);
+    });
   });
 });

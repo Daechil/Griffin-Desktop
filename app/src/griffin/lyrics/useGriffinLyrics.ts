@@ -12,12 +12,14 @@ import {
   sameLanguage,
 } from './googleTranslate';
 import { looksAlreadyIn } from './lyricsScript';
-import { resolveTargetLanguage, useGriffinTranslationSettings } from './translationSettings';
+import { activeAiModel, resolveTargetLanguage, useGriffinTranslationSettings } from './translationSettings';
 import type {
+  AiProviderId,
   ClaudeFailure,
   GriffinLineOverlay,
   GriffinLyricsState,
   LyricSlotInput,
+  ReadingEngine,
   TranslationEngine,
 } from './types';
 
@@ -54,7 +56,29 @@ function hashLyricsContent(trackId: string, lines: readonly LyricLine[], slots: 
   return `${trackId}:${lines.length}:${slots.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
 }
 
-function failureLabel(failure: ClaudeFailure | null): string {
+function failureLabel(failure: ClaudeFailure | null, provider: AiProviderId): string {
+  if (provider === 'gemini') {
+    switch (failure) {
+      case 'BUDGET':
+      case 'DAILY_BUDGET':
+        return t('aiLyrics.geminiFailBudget');
+      case 'KEY_REJECTED':
+        return t('aiLyrics.geminiFailKeyRejected');
+      case 'COOLDOWN':
+      case 'RATE_LIMIT':
+      case 'OVERLOADED':
+        return t('aiLyrics.geminiFailBusy');
+      case 'MODEL_GONE':
+        return t('aiLyrics.geminiFailModelGone');
+      case 'REFUSAL':
+        return t('aiLyrics.geminiFailRefusal');
+      case 'TIMEOUT':
+      case 'NETWORK':
+        return t('aiLyrics.geminiFailNetwork');
+      default:
+        return t('aiLyrics.geminiFailGeneric');
+    }
+  }
   switch (failure) {
     case 'BUDGET':
       return t('aiLyrics.failBudget');
@@ -76,6 +100,10 @@ function failureLabel(failure: ClaudeFailure | null): string {
     default:
       return t('aiLyrics.failGeneric');
   }
+}
+
+function providerDisplayName(provider: AiProviderId): string {
+  return provider === 'gemini' ? 'Gemini' : 'Claude';
 }
 
 function applySlotTexts(
@@ -107,8 +135,8 @@ function applySlotTexts(
 }
 
 /**
- * Orchestrates Griffin AI lyrics overlays (translation with Claude -> Google fallback,
- * free/Claude pronunciation reading, Japanese kanji furigana, and song background prefetch).
+ * Orchestrates Griffin AI lyrics overlays (translation with selected Claude/Gemini -> Google fallback,
+ * free/AI pronunciation reading, Japanese kanji furigana, and song background prefetch).
  */
 export function useGriffinLyrics({
   trackId,
@@ -121,6 +149,9 @@ export function useGriffinLyrics({
   const translate = useT();
   const appLocale = useLocale((s) => s.locale);
   const settings = useGriffinTranslationSettings();
+  const provider: AiProviderId = settings.aiProvider;
+  const activeModel = activeAiModel(settings);
+  const settingsGeneration = settings.settingsGeneration;
   const targetLanguage = settings.translationLanguage || appLocale || resolveTargetLanguage(settings.translationLanguage);
   const furiganaScript = settings.furiganaHangul ? 'hangul' : 'hiragana';
 
@@ -133,6 +164,8 @@ export function useGriffinLyrics({
 
   // GRIFFIN: scope overlay toggles and one-shot fresh flags strictly by active lyricsKey (A6, B8).
   const lyricsKey = useMemo(() => hashLyricsContent(trackId, lines, slots), [trackId, lines, slots]);
+  // P2-06: Result & engine ownership key includes `(provider, model)` so switching clears stale overlays immediately while preserving user toggles.
+  const resultOwnerKey = `${lyricsKey}|${provider}|${activeModel}`;
   const autoBasisKey = `${settings.autoTranslate ? 1 : 0}:${targetLanguage}`;
   const autoTranslateDefault = useMemo(
     () => settings.autoTranslate && lines.length > 0 && !looksAlreadyIn(lineTexts, targetLanguage),
@@ -181,6 +214,8 @@ export function useGriffinLyrics({
 
   const currentLyricsKeyRef = useRef(lyricsKey);
   currentLyricsKeyRef.current = lyricsKey;
+  const currentResultOwnerKeyRef = useRef(resultOwnerKey);
+  currentResultOwnerKeyRef.current = resultOwnerKey;
   const furiganaToggleRef = useRef(furiganaToggle);
   furiganaToggleRef.current = furiganaToggle;
 
@@ -188,29 +223,47 @@ export function useGriffinLyrics({
   const [readingLoading, setReadingLoading] = useState(false);
   const [furiganaLoading, setFuriganaLoading] = useState(false);
 
-  const [translationEngine, setTranslationEngine] = useState<TranslationEngine | null>(null);
-  const [readingEngine, setReadingEngine] = useState<'claude' | 'hangul' | 'romaji' | null>(null);
-  const [sourceLanguage, setSourceLanguage] = useState<string | null>(null);
-  const [isSameLanguage, setIsSameLanguage] = useState(false);
-  const [claudeFellBack, setClaudeFellBack] = useState(false);
-  const [claudeFailure, setClaudeFailure] = useState<ClaudeFailure | null>(null);
-  const [sonnetStandIn, setSonnetStandIn] = useState(false);
+  const [translationMeta, setTranslationMeta] = useState<{
+    ownerKey: string;
+    sourceLanguage: string | null;
+    isSameLanguage: boolean;
+    claudeFellBack: boolean;
+    failedProvider: AiProviderId;
+    claudeFailure: ClaudeFailure | null;
+    sonnetStandIn: boolean;
+  } | null>(null);
 
   const [translationMap, setTranslationMap] = useState<{
-    lyricsKey: string;
+    ownerKey: string;
     slots: LyricSlotInput[];
     texts: string[];
+    engine: TranslationEngine;
   } | null>(null);
   const [readingMap, setReadingMap] = useState<{
-    lyricsKey: string;
+    ownerKey: string;
     slots: LyricSlotInput[];
     texts: string[];
+    engine: ReadingEngine;
   } | null>(null);
   const [furiganaMap, setFuriganaMap] = useState<{
-    lyricsKey: string;
+    ownerKey: string;
     slots: LyricSlotInput[];
     texts: Array<string | null>;
   } | null>(null);
+
+  const activeTranslation = translationMap && translationMap.ownerKey === resultOwnerKey ? translationMap : null;
+  const activeReading = readingMap && readingMap.ownerKey === resultOwnerKey ? readingMap : null;
+  const activeFurigana = furiganaMap && furiganaMap.ownerKey === resultOwnerKey ? furiganaMap : null;
+  const activeMeta = translationMeta && translationMeta.ownerKey === resultOwnerKey ? translationMeta : null;
+
+  const translationEngine: TranslationEngine | null = activeTranslation ? activeTranslation.engine : null;
+  const readingEngine: ReadingEngine | null = activeReading ? activeReading.engine : null;
+  const sourceLanguage = activeMeta?.sourceLanguage ?? null;
+  const isSameLanguage = activeMeta?.isSameLanguage ?? false;
+  const claudeFellBack = activeMeta?.claudeFellBack ?? false;
+  const failedProvider = activeMeta?.failedProvider ?? provider;
+  const claudeFailure = activeMeta?.claudeFailure ?? null;
+  const sonnetStandIn = activeMeta?.sonnetStandIn ?? false;
 
   // Track/lyrics-content change cleanup: discard stale per-key toggles, forced pronunciation, and pending one-shot requests (B8).
   const prevLyricsKeyRef = useRef<string>('');
@@ -227,16 +280,10 @@ export function useGriffinLyrics({
     setTranslationMap(null);
     setReadingMap(null);
     setFuriganaMap(null);
-    setTranslationEngine(null);
-    setReadingEngine(null);
-    setSourceLanguage(null);
-    setIsSameLanguage(false);
-    setClaudeFellBack(false);
-    setClaudeFailure(null);
-    setSonnetStandIn(false);
+    setTranslationMeta(null);
   }, [lyricsKey]);
 
-  // Translation effect (Claude IPC -> automatic Google Translate fallback)
+  // Translation effect (Selected AI IPC -> automatic Google Translate fallback)
   useEffect(() => {
     if (suppressRequests || !translationOn || !trackId || slots.length === 0) {
       setTranslating(false);
@@ -246,13 +293,24 @@ export function useGriffinLyrics({
     const controller = new AbortController();
     let cancelled = false;
     const activeLyricsKey = lyricsKey;
+    const activeOwnerKey = resultOwnerKey;
     const isFresh = freshNonce > 0 && freshNonce > consumedFreshSeqRef.current;
 
+    const isStillCurrent = () =>
+      !cancelled &&
+      currentLyricsKeyRef.current === activeLyricsKey &&
+      currentResultOwnerKeyRef.current === activeOwnerKey;
+
     setTranslating(true);
-    setIsSameLanguage(false);
-    setClaudeFellBack(false);
-    setClaudeFailure(null);
-    setSonnetStandIn(false);
+    setTranslationMeta({
+      ownerKey: activeOwnerKey,
+      sourceLanguage: null,
+      isSameLanguage: false,
+      claudeFellBack: false,
+      failedProvider: provider,
+      claudeFailure: null,
+      sonnetStandIn: false,
+    });
 
     void (async () => {
       let fellBack = false;
@@ -261,8 +319,9 @@ export function useGriffinLyrics({
 
       if (settings.claudeEnabled && claudeApi) {
         try {
-          const status = await claudeApi.getStatus();
-          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+          const status =
+            provider === 'claude' ? await claudeApi.getStatus() : await claudeApi.getStatus('gemini');
+          if (!isStillCurrent()) return;
           if (status.hasKey) {
             // GRIFFIN: consume one-shot fresh flag immediately before invoking IPC (B8).
             if (isFresh) consumedFreshSeqRef.current = Math.max(consumedFreshSeqRef.current, freshNonce);
@@ -271,7 +330,8 @@ export function useGriffinLyrics({
               song: { trackId, title, artist, album },
               slots,
               targetLanguage,
-              model: settings.claudeModel,
+              provider,
+              model: activeModel,
               speech: settings.translationSpeech,
               mode: settings.translationMode,
               sonnetStandIn: settings.sonnetStandIn,
@@ -280,19 +340,40 @@ export function useGriffinLyrics({
               widenWhenMissing: settings.widenWhenMissing,
               fresh: isFresh,
               claudeEnabled: settings.claudeEnabled,
+              settingsGeneration,
             });
-            if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+            if (!isStillCurrent()) return;
             if (res.ok && res.texts && res.texts.length === slots.length) {
               const src = res.sourceLanguage ?? 'und';
-              setSourceLanguage(src);
               if (sameLanguage(src, targetLanguage)) {
-                setIsSameLanguage(true);
+                // P2-06: Clear translation map & engine on same-language branch so no stale badge remains.
                 setTranslationMap(null);
+                setTranslationMeta({
+                  ownerKey: activeOwnerKey,
+                  sourceLanguage: src,
+                  isSameLanguage: true,
+                  claudeFellBack: false,
+                  failedProvider: provider,
+                  claudeFailure: null,
+                  sonnetStandIn: false,
+                });
               } else {
                 const keptOwn = keepOwnLines(slots, res.texts, targetLanguage);
-                setTranslationMap({ lyricsKey: activeLyricsKey, slots, texts: keptOwn });
-                setTranslationEngine('claude');
-                setSonnetStandIn(Boolean(res.sonnetStandIn));
+                setTranslationMap({
+                  ownerKey: activeOwnerKey,
+                  slots,
+                  texts: keptOwn,
+                  engine: res.provider ?? provider,
+                });
+                setTranslationMeta({
+                  ownerKey: activeOwnerKey,
+                  sourceLanguage: src,
+                  isSameLanguage: false,
+                  claudeFellBack: false,
+                  failedProvider: provider,
+                  claudeFailure: null,
+                  sonnetStandIn: Boolean(res.sonnetStandIn),
+                });
               }
               setTranslating(false);
               return;
@@ -301,34 +382,59 @@ export function useGriffinLyrics({
             failure = res.failure ?? 'ERROR';
           }
         } catch {
-          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+          if (!isStillCurrent()) return;
           fellBack = true;
           failure = 'ERROR';
         }
       }
 
-      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+      if (!isStillCurrent()) return;
       if (isFresh) consumedFreshSeqRef.current = Math.max(consumedFreshSeqRef.current, freshNonce);
-      // Automatic Google Translate fallback (or primary when Claude is disabled / has no key)
+      // Automatic Google Translate fallback (or primary when AI is disabled / has no key)
       const gRes = await googleTranslateLyrics(trackId, lines, targetLanguage, {
         fresh: isFresh,
         signal: controller.signal,
       });
-      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
-      setClaudeFellBack(fellBack);
-      setClaudeFailure(failure);
+      if (!isStillCurrent()) return;
 
       if (gRes.kind === 'same_language') {
-        setSourceLanguage(gRes.language);
-        setIsSameLanguage(true);
         setTranslationMap(null);
+        setTranslationMeta({
+          ownerKey: activeOwnerKey,
+          sourceLanguage: gRes.language,
+          isSameLanguage: true,
+          claudeFellBack: fellBack,
+          failedProvider: provider,
+          claudeFailure: failure,
+          sonnetStandIn: false,
+        });
       } else if (gRes.kind === 'translated') {
-        setSourceLanguage(gRes.sourceLanguage);
-        setTranslationMap({ lyricsKey: activeLyricsKey, slots: gRes.slots, texts: gRes.texts });
-        setTranslationEngine('google');
+        setTranslationMap({
+          ownerKey: activeOwnerKey,
+          slots: gRes.slots,
+          texts: gRes.texts,
+          engine: 'google',
+        });
+        setTranslationMeta({
+          ownerKey: activeOwnerKey,
+          sourceLanguage: gRes.sourceLanguage,
+          isSameLanguage: false,
+          claudeFellBack: fellBack,
+          failedProvider: provider,
+          claudeFailure: failure,
+          sonnetStandIn: false,
+        });
       } else {
         setTranslationMap(null);
-        setTranslationEngine(null);
+        setTranslationMeta({
+          ownerKey: activeOwnerKey,
+          sourceLanguage: null,
+          isSameLanguage: false,
+          claudeFellBack: fellBack,
+          failedProvider: provider,
+          claudeFailure: failure,
+          sonnetStandIn: false,
+        });
       }
       setTranslating(false);
     })();
@@ -341,6 +447,7 @@ export function useGriffinLyrics({
     suppressRequests,
     translationOn,
     lyricsKey,
+    resultOwnerKey,
     trackId,
     title,
     artist,
@@ -348,8 +455,10 @@ export function useGriffinLyrics({
     lines,
     slots,
     targetLanguage,
+    provider,
+    activeModel,
+    settingsGeneration,
     settings.claudeEnabled,
-    settings.claudeModel,
     settings.translationSpeech,
     settings.translationMode,
     settings.sonnetStandIn,
@@ -359,7 +468,7 @@ export function useGriffinLyrics({
     freshNonce,
   ]);
 
-  // Pronunciation / Reading effect (free HangulReading, Claude reading, or Romaji)
+  // Pronunciation / Reading effect (free HangulReading, AI reading, or Romaji)
   useEffect(() => {
     if (suppressRequests || !readingOn || !trackId || slots.length === 0) {
       setReadingLoading(false);
@@ -369,17 +478,24 @@ export function useGriffinLyrics({
     const controller = new AbortController();
     let cancelled = false;
     const activeLyricsKey = lyricsKey;
+    const activeOwnerKey = resultOwnerKey;
     const isFreshReading = readingFreshNonce > 0 && readingFreshNonce > consumedReadingFreshSeqRef.current;
+    const isStillCurrent = () =>
+      !cancelled &&
+      currentLyricsKeyRef.current === activeLyricsKey &&
+      currentResultOwnerKeyRef.current === activeOwnerKey;
+
     setReadingLoading(true);
 
     void (async () => {
       const claudeApi = desktop?.griffinClaude;
-      const wantClaude = (settings.pronunciationMode === 'claude' || forceClaudeReading) && settings.claudeEnabled && claudeApi;
+      const wantAi = (settings.pronunciationMode === 'claude' || forceClaudeReading) && settings.claudeEnabled && claudeApi;
 
-      if (wantClaude) {
+      if (wantAi) {
         try {
-          const status = await claudeApi.getStatus();
-          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+          const status =
+            provider === 'claude' ? await claudeApi.getStatus() : await claudeApi.getStatus('gemini');
+          if (!isStillCurrent()) return;
           if (status.hasKey) {
             // GRIFFIN: consume one-shot fresh flag immediately before invoking IPC (B8).
             if (isFreshReading) {
@@ -390,26 +506,32 @@ export function useGriffinLyrics({
               song: { trackId, title, artist, album },
               slots,
               targetLanguage,
-              model: settings.claudeModel,
+              provider,
+              model: activeModel,
               sonnetStandIn: settings.sonnetStandIn,
               listenerInstructions: settings.listenerInstructions,
               fresh: isFreshReading,
               claudeEnabled: settings.claudeEnabled,
+              settingsGeneration,
             });
-            if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+            if (!isStillCurrent()) return;
             if (res.ok && res.texts && res.texts.length === slots.length) {
-              setReadingMap({ lyricsKey: activeLyricsKey, slots, texts: res.texts });
-              setReadingEngine('claude');
+              setReadingMap({
+                ownerKey: activeOwnerKey,
+                slots,
+                texts: res.texts,
+                engine: res.provider ?? provider,
+              });
               setReadingLoading(false);
               return;
             }
           }
         } catch {
-          if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+          if (!isStillCurrent()) return;
         }
       }
 
-      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+      if (!isStillCurrent()) return;
       if (isFreshReading) {
         consumedReadingFreshSeqRef.current = Math.max(consumedReadingFreshSeqRef.current, readingFreshNonce);
       }
@@ -418,13 +540,16 @@ export function useGriffinLyrics({
         toHangul,
         signal: controller.signal,
       });
-      if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+      if (!isStillCurrent()) return;
       if (gRes.kind === 'romanized') {
-        setReadingMap({ lyricsKey: activeLyricsKey, slots: gRes.slots, texts: gRes.texts });
-        setReadingEngine(gRes.usedHangul ? 'hangul' : 'romaji');
+        setReadingMap({
+          ownerKey: activeOwnerKey,
+          slots: gRes.slots,
+          texts: gRes.texts,
+          engine: gRes.usedHangul ? 'hangul' : 'romaji',
+        });
       } else {
         setReadingMap(null);
-        setReadingEngine(null);
       }
       setReadingLoading(false);
     })();
@@ -439,6 +564,7 @@ export function useGriffinLyrics({
     forceClaudeReading,
     readingFreshNonce,
     lyricsKey,
+    resultOwnerKey,
     trackId,
     title,
     artist,
@@ -446,14 +572,16 @@ export function useGriffinLyrics({
     lines,
     slots,
     targetLanguage,
+    provider,
+    activeModel,
+    settingsGeneration,
     settings.pronunciationMode,
     settings.claudeEnabled,
-    settings.claudeModel,
     settings.sonnetStandIn,
     settings.listenerInstructions,
   ]);
 
-  // Furigana effect (Japanese kanji lines only, via Claude IPC; cache-only when Claude is disabled)
+  // Furigana effect (Japanese kanji lines only, via selected AI IPC; cache-only when AI is disabled)
   useEffect(() => {
     if (suppressRequests || !furiganaOn || !trackId || slots.length === 0 || !furiganaAvailable) {
       setFuriganaLoading(false);
@@ -468,6 +596,12 @@ export function useGriffinLyrics({
 
     let cancelled = false;
     const activeLyricsKey = lyricsKey;
+    const activeOwnerKey = resultOwnerKey;
+    const isStillCurrent = () =>
+      !cancelled &&
+      currentLyricsKeyRef.current === activeLyricsKey &&
+      currentResultOwnerKeyRef.current === activeOwnerKey;
+
     // GRIFFIN: verify current lyricsKey & active toggle ownership immediately before dispatching paid furigana IPC (A6).
     if (
       currentLyricsKeyRef.current !== activeLyricsKey ||
@@ -482,30 +616,32 @@ export function useGriffinLyrics({
 
     void (async () => {
       try {
-        if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+        if (!isStillCurrent()) return;
         const res = await claudeApi.furigana({
           trackId,
           song: { trackId, title, artist, album },
           slots,
           script: furiganaScript,
-          model: settings.claudeModel,
+          provider,
+          model: activeModel,
           sonnetStandIn: settings.sonnetStandIn,
           claudeEnabled: settings.claudeEnabled,
           cacheOnly: !settings.claudeEnabled,
+          settingsGeneration,
         });
-        if (cancelled || currentLyricsKeyRef.current !== activeLyricsKey) return;
+        if (!isStillCurrent()) return;
         if (res.ok && res.texts && res.texts.length === slots.length) {
           const verified = res.texts.map((text, idx) =>
             checkedFurigana(slots[idx]!.text, text, furiganaScript),
           );
-          setFuriganaMap({ lyricsKey: activeLyricsKey, slots, texts: verified });
+          setFuriganaMap({ ownerKey: activeOwnerKey, slots, texts: verified });
         } else {
           setFuriganaMap(null);
         }
       } catch {
-        if (!cancelled) setFuriganaMap(null);
+        if (isStillCurrent()) setFuriganaMap(null);
       } finally {
-        if (!cancelled) setFuriganaLoading(false);
+        if (isStillCurrent()) setFuriganaLoading(false);
       }
     })();
 
@@ -517,43 +653,57 @@ export function useGriffinLyrics({
     furiganaOn,
     furiganaAvailable,
     lyricsKey,
+    resultOwnerKey,
     trackId,
     title,
     artist,
     album,
     slots,
     furiganaScript,
+    provider,
+    activeModel,
+    settingsGeneration,
     settings.claudeEnabled,
-    settings.claudeModel,
     settings.sonnetStandIn,
   ]);
 
   // Build unified per-line overlay array aligned 1:1 with `lines`
   const overlays = useMemo<GriffinLineOverlay[]>(() => {
     let acc: GriffinLineOverlay[] = Array.from({ length: lines.length }, () => ({}));
-    if (translationOn && translationMap && translationMap.lyricsKey === lyricsKey) {
-      acc = applySlotTexts(lines.length, translationMap.slots, translationMap.texts, 'translation', acc);
+    if (translationOn && activeTranslation) {
+      acc = applySlotTexts(lines.length, activeTranslation.slots, activeTranslation.texts, 'translation', acc);
     }
-    if (readingOn && readingMap && readingMap.lyricsKey === lyricsKey) {
-      acc = applySlotTexts(lines.length, readingMap.slots, readingMap.texts, 'reading', acc);
+    if (readingOn && activeReading) {
+      acc = applySlotTexts(lines.length, activeReading.slots, activeReading.texts, 'reading', acc);
     }
-    if (furiganaOn && furiganaMap && furiganaMap.lyricsKey === lyricsKey) {
-      const strs = furiganaMap.texts.map((v) => v ?? '');
-      acc = applySlotTexts(lines.length, furiganaMap.slots, strs, 'furigana', acc).map((ov) => ({
+    if (furiganaOn && activeFurigana) {
+      const strs = activeFurigana.texts.map((v) => v ?? '');
+      acc = applySlotTexts(lines.length, activeFurigana.slots, strs, 'furigana', acc).map((ov) => ({
         ...ov,
         furigana: ov.furigana || null,
         backgroundFurigana: ov.backgroundFurigana || null,
       }));
     }
     return acc;
-  }, [lines.length, lyricsKey, translationOn, translationMap, readingOn, readingMap, furiganaOn, furiganaMap]);
+  }, [lines.length, translationOn, activeTranslation, readingOn, activeReading, furiganaOn, activeFurigana]);
 
   const statusMessage = useMemo(() => {
     if (translationOn && isSameLanguage) return translate('aiLyrics.alreadyTargetLang');
-    if (translationOn && claudeFellBack) return failureLabel(claudeFailure);
+    if (translationOn && claudeFellBack) return failureLabel(claudeFailure, failedProvider);
     if (translationOn && sonnetStandIn) return translate('aiLyrics.sonnetStandInNotice');
     return null;
-  }, [translationOn, isSameLanguage, claudeFellBack, claudeFailure, sonnetStandIn, translate, appLocale]);
+  }, [translationOn, isSameLanguage, claudeFellBack, claudeFailure, failedProvider, sonnetStandIn, translate, appLocale]);
+
+  const engineBadge = useMemo(() => {
+    // P2-06: Only display the badge when an active translation/reading owned by the current (provider, model) actually exists.
+    if (translationOn && activeTranslation && (translationEngine === 'claude' || translationEngine === 'gemini')) {
+      return translate('aiLyrics.badgeTranslatedBy', { provider: providerDisplayName(translationEngine) });
+    }
+    if (readingOn && activeReading && (readingEngine === 'claude' || readingEngine === 'gemini')) {
+      return translate('aiLyrics.badgeReadingBy', { provider: providerDisplayName(readingEngine) });
+    }
+    return null;
+  }, [translationOn, activeTranslation, translationEngine, readingOn, activeReading, readingEngine, translate, appLocale]);
 
   const toggleTranslation = useCallback(() => {
     setTranslationToggle((prev) => {
@@ -591,6 +741,7 @@ export function useGriffinLyrics({
   }, [furiganaAvailable, lyricsKey]);
 
   return {
+    aiProvider: provider,
     translationOn,
     readingOn,
     furiganaOn,
@@ -607,6 +758,7 @@ export function useGriffinLyrics({
     furiganaAvailable,
     overlays,
     statusMessage,
+    engineBadge,
     toggleTranslation,
     retranslateFresh,
     toggleReading,

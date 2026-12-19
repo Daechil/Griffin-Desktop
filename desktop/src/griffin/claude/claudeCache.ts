@@ -37,7 +37,7 @@ export interface CachedTranslationEntry {
   sourceLanguage: string;
   targetLanguage: string;
   texts: string[];
-  engine: 'claude' | 'google';
+  engine: 'claude' | 'gemini' | 'google';
   sonnetStandIn?: boolean;
 }
 

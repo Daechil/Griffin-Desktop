@@ -27,6 +27,7 @@ export interface GriffinLyricsViewProps {
   isLightPanel: boolean;
   subLineSize: SubLineSize;
   statusMessage?: string | null;
+  engineBadge?: string | null;
   loading?: boolean;
   onRetranslate?: () => void;
   /** Optional seek callback override (primarily for tests); defaults to `usePlayer.getState().seek`. */
@@ -149,6 +150,7 @@ export function GriffinLyricsView({
   isLightPanel,
   subLineSize,
   statusMessage,
+  engineBadge,
   loading = false,
   onRetranslate,
   onSeek,
@@ -416,13 +418,27 @@ export function GriffinLyricsView({
         manualScrollUntilRef.current = performance.now() + 4_000;
       }}
     >
-      {(statusMessage || loading) && (
+      {(statusMessage || engineBadge || loading) && (
         <div
           className={`mb-4 flex items-center justify-between gap-2 rounded-[10px] px-3 py-1.5 text-[12px] ${
             isLightPanel ? 'bg-black/[0.05] text-[#55555a]' : 'bg-white/[0.08] text-white/75'
           }`}
         >
-          <span>{loading ? t('aiLyrics.updating') : statusMessage}</span>
+          <div className="flex min-w-0 items-center gap-2">
+            {engineBadge && !loading && (
+              <span
+                data-griffin-engine-badge=""
+                className={`flex-none rounded-pill px-2 py-0.5 text-[11px] font-semibold ${
+                  isLightPanel ? 'bg-black/[0.08] text-[#222225]' : 'bg-white/[0.14] text-white'
+                }`}
+              >
+                {engineBadge}
+              </span>
+            )}
+            {(loading || statusMessage) && (
+              <span className="truncate">{loading ? t('aiLyrics.updating') : statusMessage}</span>
+            )}
+          </div>
           {onRetranslate && !loading && (
             <button
               type="button"

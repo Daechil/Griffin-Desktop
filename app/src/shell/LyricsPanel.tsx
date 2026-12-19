@@ -575,6 +575,7 @@ export function LyricsView({
           isLightPanel={isLightPanel}
           subLineSize={subLineSize}
           statusMessage={griffin.statusMessage}
+          engineBadge={griffin.engineBadge}
           loading={griffin.translating || griffin.readingLoading || griffin.furiganaLoading}
           onRetranslate={griffin.retranslateFresh}
           avoidWindowControls={avoidWindowControls}
@@ -604,7 +605,11 @@ export function LyricsView({
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
             griffin.readingOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
           }`}
-          title={t('lyrics.pronounceTitle')}
+          // GRIFFIN: generalize hold/right-click pronunciation tooltip to the active AI provider (P2-08)
+          title={t('lyrics.pronounceTitle', {
+            provider:
+              griffin.aiProvider === 'gemini' ? t('aiLyrics.providerGemini') : t('aiLyrics.providerClaude'),
+          })}
           aria-label={t('lyrics.pronounce')}
           aria-pressed={griffin.readingOn}
           onClick={() => {

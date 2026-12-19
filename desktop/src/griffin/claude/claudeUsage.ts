@@ -1,17 +1,35 @@
 /**
- * Exact 1:1 TypeScript port of Griffin-Desktop `DesktopClaudeUsage.kt`.
+ * Monthly AI token, search, and cost tracker for Claude and Gemini.
  *
- * Tracks monthly token and web-search usage per model, computes USD cost,
- * rolls over automatically on calendar month change (preserving only the
- * immediately preceding month's USD total), and enforces the monthly budget cap.
+ * - Claude: tracks monthly token and web-search usage per model, computes USD cost,
+ *   rolls over automatically on calendar month change (preserving only the immediately
+ *   preceding month's USD total), and enforces the monthly budget cap.
+ * - Gemini: supports "Gemini 무료 티어 사용 중" (default ON -> $0 estimated USD + daily
+ *   observed 2xx request counter reset at Pacific Time midnight `America/Los_Angeles`;
+ *   OFF -> paid-tier-only per-model token & grounding search USD estimation).
+ * - Free-tier and paid-tier Gemini usage are tracked in separate ledgers so switching
+ *   free -> paid -> free never converts historical free usage into paid cap spending
+ *   and never erases previously accrued paid spending.
  */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { AiProviderId } from '@bitchord/shared/griffin/aiKey';
 
 export const CLAUDE_HAIKU = 'claude-haiku-5-5';
 export const CLAUDE_SONNET = 'claude-sonnet-5-5';
+/** Default Gemini model (Google auto-routed `gemini-2.5-flash` here from 2026-12-01). */
+export const GEMINI_35_FLASH_LITE = 'gemini-3.5-flash-lite';
+/** Secondary lightweight Gemini 2.5 model. */
+export const GEMINI_FLASH_LITE = 'gemini-2.5-flash-lite';
+/** Legacy 2.5 Flash model ID preserved solely for historical usage & diagnostic records. */
+export const GEMINI_LEGACY_25_FLASH = 'gemini-2.5-flash';
 export const WEB_SEARCH_MODEL = 'web_search';
+/** Legacy / default Gemini search billing key ($14 / 1,000 queries). */
+export const GEMINI_SEARCH_MODEL = 'gemini_search';
+export const GEMINI_SEARCH_MODEL_PREFIX = 'gemini_search:';
+export const GEMINI_SEARCH_35_MODEL = `${GEMINI_SEARCH_MODEL_PREFIX}${GEMINI_35_FLASH_LITE}`;
+export const GEMINI_SEARCH_25_MODEL = `${GEMINI_SEARCH_MODEL_PREFIX}${GEMINI_FLASH_LITE}`;
 export const DEFAULT_LIMIT_USD = 5.0;
 
 export const BATCH_MODEL_SUFFIX = ':batch';
@@ -25,18 +43,61 @@ export interface ClaudeUsageData {
   previousMonthUsd: number | null;
 }
 
+export interface GeminiUsageData {
+  month: string;
+  /** Pacific Time (`America/Los_Angeles`) date key `YYYY-MM-DD` for RPD tracking. */
+  day: string;
+  /** Observed 2xx Gemini responses in this app for `day` (PT). */
+  requestsToday: number;
+  /** Total observed Gemini grounding search units this month (free + paid). */
+  searchesThisMonth: number;
+  /** Observed distinct search queries this month for Gemini 3.5 models. */
+  searches35ThisMonth: number;
+  /** Observed grounded prompts today (PT) for Gemini 2.5 models. */
+  searches25Today: number;
+  /** Observed grounded prompts this month for Gemini 2.5 models. */
+  searches25ThisMonth: number;
+  /** Total Gemini tokens & search units across both free and paid tiers (for stats). */
+  inputByModel: Record<string, number>;
+  outputByModel: Record<string, number>;
+  /** Paid-tier-only Gemini tokens & search units (exclusively used for paid USD & cap enforcement). */
+  paidInputByModel: Record<string, number>;
+  paidOutputByModel: Record<string, number>;
+  /** Paid-tier-only Gemini grounding search units this month. */
+  paidSearchesThisMonth: number;
+}
+
 export interface ClaudeUsageSnapshot extends ClaudeUsageData {
   inputTokens: number;
   outputTokens: number;
   estimatedUsd: number;
   monthlyLimitUsd: number;
   overBudget: boolean;
+  geminiFreeTier: boolean;
+  geminiDay: string;
+  geminiRequestsToday: number;
+  geminiSearchesThisMonth: number;
+  geminiSearches35ThisMonth: number;
+  geminiSearches25Today: number;
+  geminiSearches25ThisMonth: number;
+  geminiInputTokens: number;
+  geminiOutputTokens: number;
+  geminiPaidInputTokens: number;
+  geminiPaidOutputTokens: number;
+  geminiPaidSearchesThisMonth: number;
+  /** Paid-tier-only estimated USD preserved regardless of the current free-tier toggle. */
+  geminiPaidUsd: number;
+  /** Displayed Gemini spend: $0 when free tier is ON, otherwise `geminiPaidUsd`. */
+  geminiEstimatedUsd: number;
+  geminiOverBudget: boolean;
 }
 
 interface UsageStoreFile {
-  version: 1;
+  version: 1 | 2 | 3;
   usage: ClaudeUsageData;
   monthlyLimitUsd: number;
+  geminiFreeTier?: boolean;
+  gemini?: Partial<GeminiUsageData>;
 }
 
 export function stripSuffix(value: string, suffix: string): string {
@@ -59,6 +120,22 @@ export function baseModel(model: string): string {
   );
 }
 
+export function isGemini35PricingModel(model: string): boolean {
+  return model === GEMINI_35_FLASH_LITE || model.startsWith('gemini-3.5-');
+}
+
+export function isGeminiSearchKey(model: string): boolean {
+  return model === GEMINI_SEARCH_MODEL || model.startsWith(GEMINI_SEARCH_MODEL_PREFIX);
+}
+
+/** Returns the model-scoped Gemini search billing key for usage ledgers. */
+export function geminiSearchUsageKey(model: string): string {
+  if (isGemini35PricingModel(model)) return GEMINI_SEARCH_35_MODEL;
+  if (model === GEMINI_FLASH_LITE) return GEMINI_SEARCH_25_MODEL;
+  if (model === GEMINI_LEGACY_25_FLASH) return GEMINI_SEARCH_MODEL;
+  return GEMINI_SEARCH_35_MODEL;
+}
+
 /** Dollars per million input and output tokens, by model; Haiku rates for anything unknown. */
 export function pricePerMillion(model: string): readonly [number, number] {
   if (model.endsWith(BATCH_MODEL_SUFFIX)) {
@@ -67,6 +144,9 @@ export function pricePerMillion(model: string): readonly [number, number] {
   }
   if (model.endsWith(CACHE_READ_SUFFIX)) {
     const base = stripSuffix(model, CACHE_READ_SUFFIX);
+    if (base === GEMINI_35_FLASH_LITE) return [0.03, 0.0];
+    if (base === GEMINI_FLASH_LITE) return [0.01, 0.0];
+    if (base === GEMINI_LEGACY_25_FLASH) return [0.03, 0.0];
     const factor = base === CLAUDE_SONNET ? 0.05 : 0.1;
     return [pricePerMillion(base)[0] * factor, 0.0];
   }
@@ -75,17 +155,33 @@ export function pricePerMillion(model: string): readonly [number, number] {
     return [pricePerMillion(base)[0] * 1.25, 0.0];
   }
   if (model === CLAUDE_SONNET) return [2.0, 10.0];
-  // $10 per 1,000 searches, tallied 1 per search as if a token.
+  if (model === GEMINI_35_FLASH_LITE) return [0.30, 2.50];
+  if (model === GEMINI_FLASH_LITE) return [0.10, 0.40];
+  // Historical Gemini 2.5 Flash pricing preserved for past ledger records.
+  if (model === GEMINI_LEGACY_25_FLASH) return [0.30, 2.50];
+  // $10 per 1,000 Anthropic searches, tallied 1 per search as if a token.
   if (model === WEB_SEARCH_MODEL) return [10_000.0, 0.0];
+  // Legacy / Gemini 3.5 grounding search billing: $14 per 1,000 distinct search queries.
+  if (model === GEMINI_SEARCH_MODEL || model === GEMINI_SEARCH_35_MODEL) return [14_000.0, 0.0];
+  // Gemini 2.5 Flash-Lite grounding search billing: $35 per 1,000 grounded prompts.
+  if (model === GEMINI_SEARCH_25_MODEL) return [35_000.0, 0.0];
+  if (model.startsWith(GEMINI_SEARCH_MODEL_PREFIX)) {
+    const suffix = model.slice(GEMINI_SEARCH_MODEL_PREFIX.length);
+    return isGemini35PricingModel(suffix) ? [14_000.0, 0.0] : [35_000.0, 0.0];
+  }
   return [0.10, 0.50];
 }
 
-/** Full-price input tokens only: excludes web_search and prompt cache read/write entries. */
+/** Full-price input tokens only: excludes search entries and prompt cache read/write entries. */
 export function computeInputTokens(inputByModel: Record<string, number>): number {
   let sum = 0;
   for (const [model, count] of Object.entries(inputByModel)) {
     const unbatched = stripSuffix(model, BATCH_MODEL_SUFFIX);
-    if (unbatched !== WEB_SEARCH_MODEL && baseModel(model) === unbatched) {
+    if (
+      unbatched !== WEB_SEARCH_MODEL &&
+      !isGeminiSearchKey(unbatched) &&
+      baseModel(model) === unbatched
+    ) {
       sum += count;
     }
   }
@@ -104,7 +200,9 @@ export function isUsageEmpty(usage: ClaudeUsageData): boolean {
   return noIn && noOut;
 }
 
-export function computeEstimatedUsd(usage: ClaudeUsageData): number {
+export function computeEstimatedUsd(
+  usage: ClaudeUsageData | GeminiUsageData | Pick<ClaudeUsageData, 'inputByModel' | 'outputByModel'>,
+): number {
   const models = new Set([...Object.keys(usage.inputByModel), ...Object.keys(usage.outputByModel)]);
   let total = 0;
   for (const model of models) {
@@ -120,6 +218,38 @@ export function currentYearMonth(date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   return `${y}-${m}`;
+}
+
+export function currentYearMonthDay(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+const PACIFIC_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
+ * Returns `YYYY-MM-DD` in Pacific Time (`America/Los_Angeles`), where Google Gemini
+ * daily RPD quotas reset at midnight (16:00 KST during PDT, 17:00 KST during PST).
+ */
+export function currentPacificYearMonthDay(date = new Date()): string {
+  const parts = PACIFIC_DATE_FORMATTER.formatToParts(date);
+  let y = '';
+  let m = '';
+  let d = '';
+  for (const part of parts) {
+    if (part.type === 'year') y = part.value;
+    else if (part.type === 'month') m = part.value;
+    else if (part.type === 'day') d = part.value;
+  }
+  if (y && m && d) return `${y}-${m}-${d}`;
+  return currentYearMonthDay(date);
 }
 
 function isImmediatelyPreviousMonth(older: string, newer: string): boolean {
@@ -143,26 +273,54 @@ export interface ClaudeUsageOptions {
   /** Pass `null` for pure in-memory mode (tests). */
   filePath: string | null;
   monthProvider?: () => string;
+  dayProvider?: () => string;
+  initialGeminiFreeTier?: boolean;
+}
+
+function emptyGeminiUsage(month: string, day: string): GeminiUsageData {
+  return {
+    month,
+    day,
+    requestsToday: 0,
+    searchesThisMonth: 0,
+    searches35ThisMonth: 0,
+    searches25Today: 0,
+    searches25ThisMonth: 0,
+    inputByModel: {},
+    outputByModel: {},
+    paidInputByModel: {},
+    paidOutputByModel: {},
+    paidSearchesThisMonth: 0,
+  };
 }
 
 export class ClaudeUsageTracker {
   private readonly filePath: string | null;
   private readonly monthProvider: () => string;
+  private readonly dayProvider: () => string;
   private usage: ClaudeUsageData;
+  private gemini: GeminiUsageData;
+  private geminiFreeTier: boolean;
   private monthlyLimitUsd: number = DEFAULT_LIMIT_USD;
   private dirty = false;
   private reservationSeq = 0;
-  private readonly reservations = new Map<number, number>();
+  private readonly reservationsByProvider: Record<AiProviderId, Map<number, number>> = {
+    claude: new Map(),
+    gemini: new Map(),
+  };
 
   constructor(options: ClaudeUsageOptions) {
     this.filePath = options.filePath;
     this.monthProvider = options.monthProvider ?? (() => currentYearMonth());
+    this.dayProvider = options.dayProvider ?? (() => currentPacificYearMonthDay());
+    this.geminiFreeTier = options.initialGeminiFreeTier ?? true;
     this.usage = {
       month: this.monthProvider(),
       inputByModel: {},
       outputByModel: {},
       previousMonthUsd: null,
     };
+    this.gemini = emptyGeminiUsage(this.monthProvider(), this.dayProvider());
     this.loadFromDisk();
     this.rolloverIfNeeded();
   }
@@ -191,21 +349,110 @@ export class ClaudeUsageTracker {
     if (searches > 0) this.record(WEB_SEARCH_MODEL, searches, 0);
   }
 
+  /**
+   * Records one completed Gemini 2xx request:
+   * - Always increments today's observed PT RPD counter (`requestsToday`) and total stats.
+   * - Records into the paid-tier ledger ONLY when `freeTier` (snapshotted at request start) is `false`.
+   */
+  recordGemini(opts: {
+    model: string;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    thoughtsTokens?: number | null;
+    cachedTokens?: number | null;
+    searches?: number | null;
+    freeTier?: boolean;
+  }): void {
+    this.rolloverIfNeeded();
+    const isFree = opts.freeTier ?? this.geminiFreeTier;
+    const rawIn = Math.max(0, Math.trunc(opts.inputTokens ?? 0));
+    const rawCached = Math.min(rawIn, Math.max(0, Math.trunc(opts.cachedTokens ?? 0)));
+    const billableIn = Math.max(0, rawIn - rawCached);
+    const rawOut = Math.max(0, Math.trunc(opts.outputTokens ?? 0));
+    const rawThoughts = Math.max(0, Math.trunc(opts.thoughtsTokens ?? 0));
+    // Gemini bills thinking tokens at the output token rate.
+    const billableOut = rawOut + rawThoughts;
+    const rawSearches = Math.max(0, Math.trunc(opts.searches ?? 0));
+    const is35 = isGemini35PricingModel(opts.model);
+    // Gemini 2.5 Flash-Lite bills at most 1 grounded prompt per request.
+    const searches = is35 ? rawSearches : rawSearches > 0 ? 1 : 0;
+    const searchKey = geminiSearchUsageKey(opts.model);
+
+    const applyToLedger = (
+      baseIn: Record<string, number>,
+      baseOut: Record<string, number>,
+    ): { nextIn: Record<string, number>; nextOut: Record<string, number> } => {
+      const nextIn = { ...baseIn };
+      const nextOut = { ...baseOut };
+      if (billableIn > 0) {
+        nextIn[opts.model] = (nextIn[opts.model] ?? 0) + billableIn;
+      }
+      if (rawCached > 0) {
+        const cacheKey = cacheModel(opts.model, CACHE_READ_SUFFIX);
+        nextIn[cacheKey] = (nextIn[cacheKey] ?? 0) + rawCached;
+      }
+      if (billableOut > 0) {
+        nextOut[opts.model] = (nextOut[opts.model] ?? 0) + billableOut;
+      }
+      if (searches > 0) {
+        nextIn[searchKey] = (nextIn[searchKey] ?? 0) + searches;
+      }
+      return { nextIn, nextOut };
+    };
+
+    const totalLedger = applyToLedger(this.gemini.inputByModel, this.gemini.outputByModel);
+    const paidLedger = isFree
+      ? { nextIn: this.gemini.paidInputByModel, nextOut: this.gemini.paidOutputByModel }
+      : applyToLedger(this.gemini.paidInputByModel, this.gemini.paidOutputByModel);
+
+    this.gemini = {
+      ...this.gemini,
+      requestsToday: this.gemini.requestsToday + 1,
+      searchesThisMonth: this.gemini.searchesThisMonth + searches,
+      searches35ThisMonth: this.gemini.searches35ThisMonth + (is35 ? searches : 0),
+      searches25Today: this.gemini.searches25Today + (!is35 && opts.model === GEMINI_FLASH_LITE ? searches : 0),
+      searches25ThisMonth: this.gemini.searches25ThisMonth + (!is35 && opts.model === GEMINI_FLASH_LITE ? searches : 0),
+      inputByModel: totalLedger.nextIn,
+      outputByModel: totalLedger.nextOut,
+      paidInputByModel: paidLedger.nextIn,
+      paidOutputByModel: paidLedger.nextOut,
+      paidSearchesThisMonth: this.gemini.paidSearchesThisMonth + (isFree ? 0 : searches),
+    };
+    this.persist();
+  }
+
+  setGeminiFreeTier(freeTier: boolean): void {
+    this.geminiFreeTier = Boolean(freeTier);
+    this.persist();
+  }
+
+  isGeminiFreeTier(): boolean {
+    return this.geminiFreeTier;
+  }
+
   setMonthlyLimitUsd(limitUsd: number): void {
     const clean = Number.isFinite(limitUsd) && limitUsd >= 0 ? limitUsd : 0.0;
     this.monthlyLimitUsd = clean;
     this.persist();
   }
 
-  /** Clears this month's tallies while preserving `previousMonthUsd`. */
-  resetCurrentMonth(): void {
+  /**
+   * Clears this month's tallies for the specified provider only (`'claude'` or `'gemini'`),
+   * or both when explicitly passed `'all'`. Preserves `previousMonthUsd` and `monthlyLimitUsd`.
+   */
+  resetCurrentMonth(provider: AiProviderId | 'all' = 'all'): void {
     this.rolloverIfNeeded();
-    this.usage = {
-      month: this.monthProvider(),
-      inputByModel: {},
-      outputByModel: {},
-      previousMonthUsd: this.usage.previousMonthUsd,
-    };
+    if (provider === 'claude' || provider === 'all') {
+      this.usage = {
+        month: this.monthProvider(),
+        inputByModel: {},
+        outputByModel: {},
+        previousMonthUsd: this.usage.previousMonthUsd,
+      };
+    }
+    if (provider === 'gemini' || provider === 'all') {
+      this.gemini = emptyGeminiUsage(this.monthProvider(), this.dayProvider());
+    }
     this.persist();
   }
 
@@ -214,44 +461,73 @@ export class ClaudeUsageTracker {
     return this.snapshot();
   }
 
-  private reservedUsdTotal(): number {
+  private reservedUsdTotal(provider: AiProviderId): number {
     let sum = 0;
-    for (const amount of this.reservations.values()) sum += amount;
+    for (const amount of this.reservationsByProvider[provider].values()) sum += amount;
     return sum;
+  }
+
+  /** Computes paid-tier-only Gemini spending (never includes free-tier requests). */
+  geminiPaidUsd(): number {
+    this.rolloverIfNeeded();
+    return computeEstimatedUsd({
+      inputByModel: this.gemini.paidInputByModel,
+      outputByModel: this.gemini.paidOutputByModel,
+    });
   }
 
   /**
    * Atomically reserves estimated in-flight USD against the monthly cap before sending a request.
    * Returns a release handle if budget allows, or `null` if over budget.
+   * Gemini free-tier requests always succeed with zero USD reservation.
    */
-  tryReserveBudget(estimatedUsd = 0): (() => void) | null {
+  tryReserveBudget(
+    estimatedUsd = 0,
+    provider: AiProviderId = 'claude',
+    freeTierOverride?: boolean,
+  ): (() => void) | null {
     this.rolloverIfNeeded();
+    const isGeminiFree = provider === 'gemini' && (freeTierOverride ?? this.geminiFreeTier);
+    if (isGeminiFree) {
+      return () => {};
+    }
     const safeEstimate = Number.isFinite(estimatedUsd) && estimatedUsd > 0 ? estimatedUsd : 0;
-    const current = computeEstimatedUsd(this.usage) + this.reservedUsdTotal();
+    const baseUsd = provider === 'gemini' ? this.geminiPaidUsd() : computeEstimatedUsd(this.usage);
+    const current = baseUsd + this.reservedUsdTotal(provider);
     if (this.monthlyLimitUsd > 0 && current >= this.monthlyLimitUsd) {
       return null;
     }
     const id = ++this.reservationSeq;
-    this.reservations.set(id, safeEstimate);
+    const map = this.reservationsByProvider[provider];
+    map.set(id, safeEstimate);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.reservations.delete(id);
+      map.delete(id);
     };
   }
 
-  isOverBudget(): boolean {
+  isOverBudget(provider: AiProviderId = 'claude'): boolean {
     this.rolloverIfNeeded();
+    if (provider === 'gemini') {
+      if (this.geminiFreeTier) return false;
+      return (
+        this.monthlyLimitUsd > 0 &&
+        this.geminiPaidUsd() + this.reservedUsdTotal('gemini') >= this.monthlyLimitUsd
+      );
+    }
     return (
       this.monthlyLimitUsd > 0 &&
-      computeEstimatedUsd(this.usage) + this.reservedUsdTotal() >= this.monthlyLimitUsd
+      computeEstimatedUsd(this.usage) + this.reservedUsdTotal('claude') >= this.monthlyLimitUsd
     );
   }
 
   snapshot(): ClaudeUsageSnapshot {
     this.rolloverIfNeeded();
     const estimatedUsd = computeEstimatedUsd(this.usage);
+    const geminiPaidUsd = this.geminiPaidUsd();
+    const geminiEstimatedUsd = this.geminiFreeTier ? 0 : geminiPaidUsd;
     return {
       month: this.usage.month,
       inputByModel: { ...this.usage.inputByModel },
@@ -262,6 +538,21 @@ export class ClaudeUsageTracker {
       estimatedUsd,
       monthlyLimitUsd: this.monthlyLimitUsd,
       overBudget: this.monthlyLimitUsd > 0 && estimatedUsd >= this.monthlyLimitUsd,
+      geminiFreeTier: this.geminiFreeTier,
+      geminiDay: this.gemini.day,
+      geminiRequestsToday: this.gemini.requestsToday,
+      geminiSearchesThisMonth: this.gemini.searchesThisMonth,
+      geminiSearches35ThisMonth: this.gemini.searches35ThisMonth,
+      geminiSearches25Today: this.gemini.searches25Today,
+      geminiSearches25ThisMonth: this.gemini.searches25ThisMonth,
+      geminiInputTokens: computeInputTokens(this.gemini.inputByModel),
+      geminiOutputTokens: computeOutputTokens(this.gemini.outputByModel),
+      geminiPaidInputTokens: computeInputTokens(this.gemini.paidInputByModel),
+      geminiPaidOutputTokens: computeOutputTokens(this.gemini.paidOutputByModel),
+      geminiPaidSearchesThisMonth: this.gemini.paidSearchesThisMonth,
+      geminiPaidUsd,
+      geminiEstimatedUsd,
+      geminiOverBudget: !this.geminiFreeTier && this.monthlyLimitUsd > 0 && geminiPaidUsd >= this.monthlyLimitUsd,
     };
   }
 
@@ -272,15 +563,47 @@ export class ClaudeUsageTracker {
 
   private rolloverIfNeeded(): void {
     const month = this.monthProvider();
-    if (this.usage.month === month) return;
-    const isPrev = isImmediatelyPreviousMonth(this.usage.month, month);
-    this.usage = {
-      month,
-      inputByModel: {},
-      outputByModel: {},
-      previousMonthUsd: isPrev ? computeEstimatedUsd(this.usage) : null,
-    };
-    this.persist();
+    const day = this.dayProvider();
+    let changed = false;
+
+    if (this.usage.month !== month) {
+      const isPrev = isImmediatelyPreviousMonth(this.usage.month, month);
+      this.usage = {
+        month,
+        inputByModel: {},
+        outputByModel: {},
+        previousMonthUsd: isPrev ? computeEstimatedUsd(this.usage) : null,
+      };
+      changed = true;
+    }
+
+    if (this.gemini.month !== month) {
+      this.gemini = {
+        ...this.gemini,
+        month,
+        searchesThisMonth: 0,
+        searches35ThisMonth: 0,
+        searches25ThisMonth: 0,
+        inputByModel: {},
+        outputByModel: {},
+        paidInputByModel: {},
+        paidOutputByModel: {},
+        paidSearchesThisMonth: 0,
+      };
+      changed = true;
+    }
+
+    if (this.gemini.day !== day) {
+      this.gemini = {
+        ...this.gemini,
+        day,
+        requestsToday: 0,
+        searches25Today: 0,
+      };
+      changed = true;
+    }
+
+    if (changed) this.persist();
   }
 
   private loadFromDisk(): void {
@@ -301,6 +624,39 @@ export class ClaudeUsageTracker {
       if (typeof parsed.monthlyLimitUsd === 'number' && Number.isFinite(parsed.monthlyLimitUsd) && parsed.monthlyLimitUsd >= 0) {
         this.monthlyLimitUsd = parsed.monthlyLimitUsd;
       }
+      if (typeof parsed.geminiFreeTier === 'boolean') {
+        this.geminiFreeTier = parsed.geminiFreeTier;
+      }
+      if (parsed.gemini && typeof parsed.gemini === 'object') {
+        const g = parsed.gemini;
+        const totalIn = sanitizeMap(g.inputByModel);
+        const totalOut = sanitizeMap(g.outputByModel);
+        const hasPaidLedger = g.paidInputByModel !== undefined || g.paidOutputByModel !== undefined;
+        // Upgrading v2 -> v3: only treat historical v2 totals as paid if free tier was already OFF.
+        const paidIn = hasPaidLedger ? sanitizeMap(g.paidInputByModel) : this.geminiFreeTier ? {} : { ...totalIn };
+        const paidOut = hasPaidLedger ? sanitizeMap(g.paidOutputByModel) : this.geminiFreeTier ? {} : { ...totalOut };
+        const searchesThisMonth = safeNonNegInt(g.searchesThisMonth);
+        const paidSearchesThisMonth =
+          g.paidSearchesThisMonth !== undefined
+            ? safeNonNegInt(g.paidSearchesThisMonth)
+            : this.geminiFreeTier
+              ? 0
+              : searchesThisMonth;
+        this.gemini = {
+          month: typeof g.month === 'string' ? g.month : this.monthProvider(),
+          day: typeof g.day === 'string' ? g.day : this.dayProvider(),
+          requestsToday: safeNonNegInt(g.requestsToday),
+          searchesThisMonth,
+          searches35ThisMonth: safeNonNegInt(g.searches35ThisMonth),
+          searches25Today: safeNonNegInt(g.searches25Today),
+          searches25ThisMonth: safeNonNegInt(g.searches25ThisMonth),
+          inputByModel: totalIn,
+          outputByModel: totalOut,
+          paidInputByModel: paidIn,
+          paidOutputByModel: paidOut,
+          paidSearchesThisMonth,
+        };
+      }
     } catch {
       // Missing or corrupt file starts fresh.
     }
@@ -317,9 +673,11 @@ export class ClaudeUsageTracker {
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const payload: UsageStoreFile = {
-        version: 1,
+        version: 3,
         usage: this.usage,
         monthlyLimitUsd: this.monthlyLimitUsd,
+        geminiFreeTier: this.geminiFreeTier,
+        gemini: this.gemini,
       };
       const tmpPath = `${this.filePath}.tmp`;
       writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
@@ -329,6 +687,10 @@ export class ClaudeUsageTracker {
       // Ignore disk errors so runtime usage tracking never throws.
     }
   }
+}
+
+function safeNonNegInt(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0;
 }
 
 function sanitizeMap(raw: unknown): Record<string, number> {

@@ -39,6 +39,7 @@ export interface ClaudeDiagnosticsEntry {
   at: number;
   purpose: string;
   model: string;
+  modelVersion?: string | null;
   failure: ClaudeFailure | null;
   httpCode: number | null;
   stopReason: string | null;
@@ -85,6 +86,7 @@ const ALLOWED_FAILURES: ReadonlySet<ClaudeFailure> = new Set([
 ]);
 
 const ALLOWED_STOP_REASONS: ReadonlySet<string> = new Set([
+  // Anthropic stop_reason values
   'end_turn',
   'max_tokens',
   'stop_sequence',
@@ -92,13 +94,38 @@ const ALLOWED_STOP_REASONS: ReadonlySet<string> = new Set([
   'pause_turn',
   'refusal',
   'model_context_window_exceeded',
+  // Gemini finishReason & promptFeedback.blockReason values
+  'STOP',
+  'MAX_TOKENS',
+  'SAFETY',
+  'RECITATION',
+  'PROHIBITED_CONTENT',
+  'BLOCKLIST',
+  'SPII',
+  'IMAGE_SAFETY',
+  'OTHER',
+  'MALFORMED_FUNCTION_CALL',
+  'FINISH_REASON_UNSPECIFIED',
   'unknown_stop_reason',
 ]);
 
 const ALLOWED_MODELS: ReadonlySet<string> = new Set([
   'claude-haiku-5-5',
   'claude-sonnet-5-5',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  // Historical 2.5 Flash entries preserved verbatim on disk load (never overwritten).
+  'gemini-2.5-flash',
 ]);
+
+const SAFE_MODEL_VERSION_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+
+export function sanitizeModelVersion(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_MODEL_VERSION_RE.test(trimmed)) return null;
+  return trimmed;
+}
 
 const ALLOWED_DETAIL_LITERALS: ReadonlySet<string> = new Set([
   'every line blank',
@@ -112,9 +139,11 @@ const ALLOWED_DETAIL_LITERALS: ReadonlySet<string> = new Set([
   'timeout',
   'network_type_error',
   'network_error',
+  'redirect_blocked',
   'not sent: key_rejected',
   'not sent: monthly_budget_reached',
   'refusal_other',
+  'prompt_blocked',
   // Anthropic fixed error & refusal codes
   'invalid_request_error',
   'authentication_error',
@@ -130,6 +159,22 @@ const ALLOWED_DETAIL_LITERALS: ReadonlySet<string> = new Set([
   'safety',
   'copyright',
   'policy',
+  // Gemini gRPC error status & refusal literals
+  'RESOURCE_EXHAUSTED',
+  'PERMISSION_DENIED',
+  'UNAUTHENTICATED',
+  'INVALID_ARGUMENT',
+  'NOT_FOUND',
+  'UNAVAILABLE',
+  'INTERNAL',
+  'DEADLINE_EXCEEDED',
+  'FAILED_PRECONDITION',
+  'RECITATION',
+  'SAFETY',
+  'PROHIBITED_CONTENT',
+  'BLOCKLIST',
+  'SPII',
+  'IMAGE_SAFETY',
 ]);
 
 const ALLOWED_DETAIL_PATTERNS: readonly RegExp[] = [
@@ -188,10 +233,13 @@ export function reconstructDiagnosticsEntry(raw: unknown): ClaudeDiagnosticsEntr
       ? (src.failure as ClaudeFailure)
       : null;
 
+  const modelVersion = sanitizeModelVersion(src.modelVersion);
+
   return {
     at: Math.trunc(src.at),
     purpose,
     model,
+    ...(modelVersion ? { modelVersion } : {}),
     failure,
     httpCode: safeHttpCode(src.httpCode),
     stopReason: sanitizeStopReason(src.stopReason),
