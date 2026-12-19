@@ -8,6 +8,21 @@
 - 수동 릴리스 워크플로(.github/workflows/windows-release.yml)가 가장 위 항목의 태그와 본문을 자동으로 추출해 GitHub Release를 생성해요.
 -->
 
+## v3.0.0-beta.2 · 2026-12-19
+
+### [AI 가사] Gemini · Claude 단일 제공자 택1 지원
+- **Gemini 단일 제공자 및 신규 키 형식**: 기존 Claude에 더해 Google Gemini(`gemini-3.5-flash-lite` 기본, `gemini-2.5-flash-lite` 선택)를 단일 제공자로 선택할 수 있고, 신규 `AQ.` 및 기존 `AIza` API 키를 모두 지원해요.
+- **보안 저장소 · 티어 분리 장부 · 일일 집계**: OS 보안 저장소(`safeStorage`) `v2` fail-closed 보존, 제공자별 사용 기록 초기화 분리, 무료/유료 요금 티어 분리 장부, 태평양 시간(PT) 자정 기준 일일 RPD 집계, 모델별 캐시·검색 단가 추정 안내를 적용했어요.
+- **무료 티어 검색 가드 & Grounding 출처 검증**: 무료 `gemini-3.5-flash-lite`에서는 미지원인 새 Google 검색 곡 배경 요청을 사전 건너뛰고(기존 저장 배경·일반 번역·발음·해설은 유지), Grounding 청크의 검증된 공개 HTTPS 호스트만 출처로 채택해요.
+- **전환 경합 차단 & IPC 가드 유지**: 제공자·모델 전환 시 이전 제공자로의 늦은 전송·오버레이 잔류·원어명 캐시 충돌을 차단하고, 22개 IPC 채널에 `fromPage` 보안 검증을 유지했어요.
+
+### [무손실] Laya 신뢰성 개선 · Muzo 사용자 키 애드온 · 진단 보강
+- **브로커 신뢰성 & 선제 토큰 갱신**: 브로커 429 공유 스로틀·순차 조회, 브로커/카탈로그 UA 분리, 1차 거절 세션 복구·엄격한 503 재시도, 선제 조기 갱신(1시간 전 `renewEarly`)과 `TidalTokenCache.reject`를 반영했어요.
+- **Muzo 사용자 키 애드온 & 미스 진단**: 사용자 키 기반 Muzo 무손실 애드온(`safeStorage` 암호화·HTTPS 수동 리다이렉트·42B FLAC 검증·CDN 페일오버), 세션 실패 외부 소스 LRU 캐시, 15분 컷오프, 마스킹된 `NerdStats` 미스 사유를 추가했어요.
+
+### [UI] Windows 가사·오버레이·전체 화면 레이아웃 다듬기
+- **패널·오버레이·전체 화면 여백 정리**: Windows 우측 사이드 패널 `ProviderPicker`/`KaraokeNote` 여백, 비디오 오버레이 캡슐, `GriffinLyricsView` 페이드 마스크, `BuiltInLosslessSection` 줄바꿈 및 `FullScreenPlayer` `NerdStats` 여백을 정리하고 발음 도움말의 제공자 표기를 일반화했어요.
+
 ## v3.0.0-beta.1 · 2026-12-18
 
 > [BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) v1.11(Electron 45 + React 19 + TypeScript) 위로 Griffin Desktop을 전면 재구축한 첫 v3 베타 릴리스예요. 기존 Compose v2.x 소스는 `legacy-compose-v2` 브랜치에 보존되어 있어요.

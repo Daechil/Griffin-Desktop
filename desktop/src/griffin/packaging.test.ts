@@ -427,7 +427,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     }
   }, 120_000);
 
-  it('extracts v3.0.0-beta.1 tag and non-empty release notes from CHANGELOG.md matching windows-release.yml parser', () => {
+  it('extracts the latest desktop version tag and non-empty release notes from CHANGELOG.md matching windows-release.yml parser', () => {
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'windows-release.yml'), 'utf8');
     const changelog = readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8');
     const desktopPkg = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8')) as { version: string };
@@ -443,8 +443,7 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(tagHeading).toBeDefined();
     const extractedTag = tagHeading!.trim().split(/\s+/)[1];
     expect(extractedTag).toBe(`v${desktopPkg.version}`);
-    expect(extractedTag).toBe('v3.0.0-beta.1');
-    expect(extractedTag).toMatch(/^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$/);
+    expect(extractedTag).toMatch(/^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?$/);
 
     // 2) Mirror: awk -v tag="$TAG" notes extractor
     const noteLines: string[] = [];
@@ -463,13 +462,9 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
 
     const notes = noteLines.join('\n').trim();
     expect(notes.length).toBeGreaterThan(200);
-    // Verify all Phases 0-4 and hardening sections are captured cleanly under the v3.0.0-beta.1 heading.
-    expect(notes).toContain('### [기반]');
-    expect(notes).toContain('### [매칭]');
-    expect(notes).toContain('### [무손실]');
-    expect(notes).toContain('### [UI · 현지화]');
-    expect(notes).toContain('### [AI 가사]');
-    expect(notes).toContain('### [보안 · 패키징]');
+    // Verify structured section headings under the latest version heading and preserve beta.1 history.
+    expect(notes).toMatch(/^###\s+\[/m);
+    expect(changelog).toContain('## v3.0.0-beta.1');
     // Korean 해요체 tone check (no formal 합쇼체 endings).
     expect(notes).not.toMatch(/(?:습니다|습니까|하십시오|합니다|됩니다|입니다|드립니다|바랍니다)/);
   });
