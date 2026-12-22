@@ -601,7 +601,7 @@ async function save(
       if (!path) throw new Error('the app refused the file');
       // GRIFFIN (P2-6): if cancelled while writing to disk, delete the partial/cancelled file and never mark downloaded.
       if (isCurrent && !isCurrent()) {
-        await desktop.downloads.remove(path).catch(() => {});
+        await desktop.downloads.remove?.(path).catch(() => {});
         return false;
       }
       const [lyricsExt, animatedArtExt] = await Promise.all([
@@ -609,7 +609,7 @@ async function save(
         saveAnimatedArtSidecar(track, animatedArt, path, name),
       ]);
       if (isCurrent && !isCurrent()) {
-        await desktop.downloads.remove(path).catch(() => {});
+        await desktop.downloads.remove?.(path).catch(() => {});
         return false;
       }
       setDownloadedEntry(id, path, {
