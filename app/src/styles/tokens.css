@@ -148,6 +148,13 @@
   --skeleton-shimmer: #ffffff99;
 }
 
+/* GRIFFIN: the player pill has two rows in narrow windows (PlayerBar.tsx). */
+@media (min-width: 640px) and (max-width: 899.98px) {
+  :root {
+    --player-pill-height: 92px;
+  }
+}
+
 @media (min-width: 1000px) {
   :root {
     --body-gutter: 40px;

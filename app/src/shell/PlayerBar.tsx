@@ -146,16 +146,19 @@ export function PlayerBar() {
 
   return (
     // The side panel overlays the page; shift the pill left via transform on wide screens.
+    // GRIFFIN: below 1200px the panel ends above the pill (SidePanel.tsx) instead of squeezing it, and
+    // below 900px the pill is two rows (track on top, buttons under it; its height is in tokens.css).
+    // The buttons' column is at least their width, so long names truncate instead of running under them.
     <div
-      className="pointer-events-none absolute right-0 bottom-(--player-bottom-offset) left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-1)] flex justify-center px-5 duration-(--duration-panel) ease-panel min-[1280px]:transition-transform min-[1280px]:will-change-transform min-[1280px]:data-[panel-open=true]:-translate-x-[calc(var(--side-panel-width)/2)] max-[1279px]:transition-[padding-inline-end] max-[1279px]:data-[panel-open=true]:pe-[calc(var(--side-panel-width)+20px)] max-sm:hidden"
+      className="pointer-events-none absolute right-0 bottom-(--player-bottom-offset) left-(--web-navigation-width) z-[calc(var(--z-web-chrome)-1)] flex justify-center px-5 duration-(--duration-panel) ease-panel min-[1280px]:transition-transform min-[1280px]:will-change-transform min-[1280px]:data-[panel-open=true]:-translate-x-[calc(var(--side-panel-width)/2)] max-[1279px]:transition-[padding-inline-end] min-[1200px]:max-[1280px]:data-[panel-open=true]:pe-[calc(var(--side-panel-width)+20px)] max-sm:hidden"
       data-panel-open={sidePanel !== null}
     >
       {/* Untransformed wrapper so FullScreenPlayer always measures the resting pill bounds. */}
-      <div data-player-pill className="relative h-(--player-pill-height) w-[min(668px,100%)] rounded-pill">
+      <div data-player-pill className="relative h-(--player-pill-height) w-[min(668px,100%)] rounded-pill max-[900px]:rounded-[28px]">
         <div
           data-pill-catching={catching || undefined}
           onAnimationEnd={() => setCatching(false)}
-          className={`glass-pill group/pill relative size-full rounded-pill px-4 ${
+          className={`glass-pill group/pill relative size-full rounded-pill px-4 max-[900px]:rounded-[28px] ${
             hidden ? 'pointer-events-none invisible' : 'pointer-events-auto visible'
           } ${hasTrack ? 'cursor-pointer' : ''}`}
           style={{
@@ -182,13 +185,13 @@ export function PlayerBar() {
           }}
         >
           <div
-            className="grid size-full grid-cols-[184px_minmax(180px,427px)_minmax(57px,auto)] items-center"
+            className="grid size-full grid-cols-[184px_minmax(180px,427px)_minmax(max-content,auto)] items-center max-[900px]:grid-cols-[184px_minmax(0,1fr)] max-[900px]:grid-rows-[54px_34px] max-[900px]:content-center"
             style={{
               opacity: contentHidden ? 0 : 1,
               transition: contentHidden ? 'opacity 0.08s ease-out' : 'opacity 0.2s ease-out',
             }}
           >
-        <div data-pill-transport className="mr-2 flex items-center justify-between">
+        <div data-pill-transport className="mr-2 flex items-center justify-between max-[900px]:col-start-1 max-[900px]:row-start-2">
           <button
             className={toggle}
             aria-label={t('common.shuffle')}
@@ -228,12 +231,12 @@ export function PlayerBar() {
           </button>
         </div>
 
-        <div className="h-full min-w-0 px-4">
+        <div className="h-full min-w-0 px-4 max-[900px]:col-span-2 max-[900px]:row-start-1 max-[900px]:px-0">
           <Lcd />
         </div>
 
         <div
-          className="group/actions relative flex items-center justify-end gap-[9px]"
+          className="group/actions relative flex items-center justify-end gap-[9px] max-[900px]:col-start-2 max-[900px]:row-start-2"
           data-volume-open={volumeOpen || undefined}
           // A moment's grace: the level sits a few pixels from the speaker, and the
           // pointer crossing that gap (or overshooting the bar) shouldn't close it.

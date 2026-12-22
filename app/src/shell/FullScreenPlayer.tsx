@@ -253,7 +253,7 @@ function getPillClipPath(): string {
   const right = Math.max(0, window.innerWidth - r.right);
   const bottom = Math.max(0, window.innerHeight - r.bottom);
   const left = Math.max(0, r.left);
-  return `inset(${top}px ${right}px ${bottom}px ${left}px round ${Math.round(r.height / 2)}px)`;
+  return `inset(${top}px ${right}px ${bottom}px ${left}px round ${Math.min(Math.round(r.height / 2), 28)}px)`; // GRIFFIN: 28px corners for the two-row pill
 }
 
 const OPEN_CLIP = 'inset(0px 0px 0px 0px round 0px)';
