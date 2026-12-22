@@ -677,7 +677,7 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     const wordSyncedTtml =
       '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.0" end="3.0"><span begin="1.0" end="2.0">抜錨</span> <span begin="2.0" end="3.0">を見て</span></p></div></body></tt>';
     qc.setQueryData(
-      ['lyrics', 'karaoke-1', '抜錨', 'ナナホシ管弦楽団', null, null, null, order, lyricsSettings.preferSyllables],
+      ['lyrics', 'karaoke-1', '抜錨', 'ナナホシ管弦楽団', null, 200, null, null, order, lyricsSettings.preferSyllables],
       {
         source: 'apple',
         ttml: wordSyncedTtml,

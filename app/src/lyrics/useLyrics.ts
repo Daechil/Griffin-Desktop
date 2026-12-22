@@ -49,22 +49,21 @@ export function useLyrics() {
   const title = credits?.title || shownTitle;
   const artist = credits?.artist || shownArtist;
   const album = credits ? credits.album : (track?.album?.name ?? null);
+  // GRIFFIN: part of the key: a length that is only known once the song loads picks between two versions.
+  const durationSec = usePlayer((s) => s.queue[s.index]?.track.durationSec || s.nowPlaying?.durationSec || 0);
   const only = useLyricsUi((s) => (videoId ? s.picked[videoId] : undefined));
   const downloadedPath = useDownloads((s) => (videoId ? (s.downloaded[videoId] ?? null) : null));
   const order = useLyricsSettings((s) => s.order.filter((id) => !s.disabled.includes(id)).join(','));
   const preferSyllables = useLyricsSettings((s) => s.preferSyllables);
 
   return useQuery<LyricsResult | null>({
-    queryKey: ['lyrics', videoId, title, artist, album, only ?? null, downloadedPath, order, preferSyllables],
+    queryKey: ['lyrics', videoId, title, artist, album, durationSec, only ?? null, downloadedPath, order, preferSyllables],
     enabled: !!videoId && !!title,
     staleTime: Infinity,
     gcTime: 30 * 60_000,
     retry: false,
-    queryFn: () => {
-      const player = usePlayer.getState();
-      const entry = player.queue[player.index];
-      const durationSec = entry?.track.durationSec || player.nowPlaying?.durationSec || 0;
-      return lookupLyrics(
+    queryFn: () =>
+      lookupLyrics(
         {
           videoId: videoId!,
           title,
@@ -73,7 +72,6 @@ export function useLyrics() {
           album,
         },
         { ...(only && { only }), onSource: (source, state) => reportState(videoId!, source, state) },
-      );
-    },
+      ),
   });
 }

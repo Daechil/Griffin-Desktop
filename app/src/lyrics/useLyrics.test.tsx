@@ -57,5 +57,18 @@ it('looks a Music Only song up by the recording’s credits, and any other by th
   // The album alone tells two releases of a song apart for some providers.
   await act(async () => play({ ...plain, videoId: 'other', album: { name: 'Live', id: null } }));
   expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'other', album: 'Live' });
+
+  // So does the length, which a song may only get once it has loaded.
+  const unknown = { ...plain, videoId: 'late', durationSec: null };
+  await act(async () => {
+    play(unknown);
+    usePlayer.setState((s) => ({ nowPlaying: { ...s.nowPlaying!, durationSec: 0 } }));
+  });
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'late', durationMs: 0 });
+  await act(async () => play({ ...unknown, durationSec: 180 }));
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'late', durationMs: 180_000 });
+  const asked = lookupLyrics.mock.calls.length;
+  await act(async () => play({ ...unknown, durationSec: 180 }));
+  expect(lookupLyrics).toHaveBeenCalledTimes(asked);
   act(() => root.unmount());
 });
