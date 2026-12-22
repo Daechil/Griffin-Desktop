@@ -588,23 +588,33 @@ async function sungSpans(videoId: string) {
   );
 }
 
+/**
+ * GRIFFIN: where a blend or fade to [videoId] lands in the queue as it is now. Null once something else
+ * comes next, or playback is to stop after this song: the song in front then plays on.
+ */
+function landingOn(videoId: string) {
+  const plan = stopAfterTrack ? null : planNext(true);
+  if (plan?.kind !== 'index') return null;
+  const entry = plan.queue[plan.index]!;
+  return entry.track.videoId === videoId ? { ...plan, entry } : null;
+}
+
 /** The blend's midpoint: the incoming track is the one playing now, as far as everything else knows. */
-function automixHandoff() {
-  if (!decks) return;
+function automixHandoff(): boolean {
   const loaded = mixLoaded;
   mixLoaded = null;
-  const plan = planNext(true);
-  const entry = plan?.kind === 'index' ? plan.queue[plan.index] : undefined;
-  if (!plan || plan.kind !== 'index' || !entry || !loaded || entry.track.videoId !== loaded.videoId) {
+  const next = loaded && landingOn(loaded.videoId);
+  if (!next) {
     trackLog.w('automix handoff found the queue moved; playing on', loaded?.videoId ?? null);
-    graph?.dj.cancel();
-    return;
+    void decks?.[1 - active]?.engine.stop().catch(() => {});
+    return false;
   }
   active = 1 - active;
-  usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing' }));
-  applyTrack(loaded.track, entry.track);
+  usePlayer.setState((s) => ({ queue: next.queue, index: next.index, deck: s.deck + 1, status: 'playing' }));
+  applyTrack(loaded.track, next.entry.track);
   afterTrackStarted();
   intent();
+  return true;
 }
 
 /**

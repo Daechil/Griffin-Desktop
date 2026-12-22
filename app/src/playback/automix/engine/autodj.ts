@@ -50,8 +50,11 @@ export interface AutomixHost {
   next(): QueuedTrack | null;
   /** Loads [videoId] onto the back deck, paused. Resolves false if it can't play. */
   loadBack(videoId: string): Promise<boolean>;
-  /** The blend's midpoint: the incoming track becomes the one playing, as far as the app knows. */
-  handoff(): void;
+  /**
+   * The blend's midpoint: the incoming track becomes the one playing, as far as the app knows.
+   * GRIFFIN: false when the queue has moved on from it; the mix is then dropped.
+   */
+  handoff(): boolean;
   /** The blend is over: the old deck can let go of its track. */
   finished(): void;
   /** BitChord: the two stretch decks the loop mix plays on (built on first use). */
@@ -280,9 +283,16 @@ export class AutoDJ {
   /** The outgoing track ran out before the midpoint (a stalled stream): hand over now. */
   forceHandoff(): boolean {
     if (!this.blend || this.blend.handedOff) return false;
-    this.blend.handedOff = true;
-    this.host.handoff();
-    return true;
+    return this.handOff(this.blend);
+  }
+
+  /** GRIFFIN: hands over to the incoming track, or drops the mix so the outgoing song plays on alone. */
+  private handOff(blend: { handedOff: boolean }): boolean {
+    blend.handedOff = true;
+    if (this.host.handoff()) return true;
+    blend.handedOff = false; // cancel() settles on the song still in front
+    this.cancel();
+    return false;
   }
 
   private currentAnalysis(): TrackAnalysis | null {
@@ -297,10 +307,7 @@ export class AutoDJ {
 
       if (this.state === 'scheduled' && this.plan && this.blend) {
         const handoffAt = this.loopTimes?.handoffAt ?? this.plan.t0 + this.plan.durationSec / 2;
-        if (!this.blend.handedOff && now >= handoffAt) {
-          this.blend.handedOff = true;
-          this.host.handoff();
-        }
+        if (!this.blend.handedOff && now >= handoffAt && !this.handOff(this.blend)) return;
         if (now > this.plan.t0 + this.plan.durationSec + 0.3) this.completeTransition();
         this.push();
         return;

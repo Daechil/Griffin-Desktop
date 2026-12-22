@@ -1,0 +1,165 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Track } from '@/data/music/types';
+import { extensionQueryKey } from '@/extension/useExtension';
+import { queryClient } from '@/lib/queryClient';
+import type { AutomixHost } from '@/playback/automix/engine/autodj';
+import type { LoadedTrack } from '@/playback/youtube/engine';
+import { PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
+import { deferred, type Deferred } from '@/testing/deferred';
+
+/** Every load waits here for the test to answer it. */
+const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
+const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
+const automix = vi.hoisted(() => ({ host: null as null | AutomixHost }));
+const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Track[]; seedIsVideo: boolean }> }));
+const fetchAudioVersion = vi.hoisted(() => vi.fn());
+
+vi.mock('@/playback/youtube/engine', () => ({
+  YouTubeEngine: class {
+    constructor(private readonly audio: HTMLAudioElement) {}
+    load(videoId: string) {
+      const done = deferred<LoadedTrack>();
+      loads.push({ videoId, audio: this.audio, done });
+      return done.promise;
+    }
+    stop = async () => void stopped.push(this.audio);
+    isExclusiveActive = () => false;
+    isPaused = () => false;
+    promotePrefetched = () => {};
+    durationSec = () => 100;
+    currentTimeSec = () => 0;
+  },
+}));
+vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo: () => {} }));
+vi.mock('@/data/music/api', () => ({
+  fetchAudioVersion,
+  fetchRadio: () => (radio.answer = deferred()).promise,
+}));
+vi.mock('@/playback/automix', () => ({
+  analyzer: {},
+  createAutomixGraph: (audios: unknown[], host: (decks: unknown[]) => AutomixHost) => {
+    automix.host = host(audios);
+    const gain = { setTargetAtTime: () => {} };
+    return {
+      ctx: { currentTime: 0, resume: async () => {} },
+      master: { gain },
+      decks: audios.map(() => ({ fader: { gain } })),
+      dj: { cancel: () => {}, stop: () => {}, start: () => {} },
+    };
+  },
+}));
+
+const { connectPlayer, karaokeRoute, setStopAfterTrack, usePlayer } = await import('./player');
+
+const track = (videoId: string, over: Partial<Track> = {}): Track => ({
+  videoId,
+  title: videoId,
+  artists: [{ name: 'Artist', id: null }],
+  album: null,
+  durationSec: 100,
+  explicit: null,
+  thumbnail: null,
+  index: null,
+  plays: null,
+  ...over,
+});
+const source = { title: 'List', type: 'playlist' as const, id: 'PL' };
+const queued = () => usePlayer.getState().queue.map((e) => e.track.videoId);
+const playing = () => usePlayer.getState().queue[usePlayer.getState().index]?.track.videoId;
+/** Lets answers already given run through. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Waits for [videoId]'s load to be asked for and takes it off the list, for the test to answer. */
+async function loading(videoId: string) {
+  await vi.waitFor(() => expect(loads.some((l) => l.videoId === videoId)).toBe(true));
+  const [load] = loads.splice(loads.findIndex((l) => l.videoId === videoId), 1);
+  const track = { videoId, title: videoId, author: '', durationSec: 100, thumbnails: [], client: 'test', format: '', stream: {}, loudnessDb: null };
+  return {
+    audio: load!.audio,
+    answer: () => load!.done.resolve(track as never),
+    fail: () => load!.done.reject(new Error('gone')),
+  };
+}
+
+/** Plays the first of [ids], and returns its element, two seconds from its end. */
+async function playList(...ids: string[]) {
+  usePlayer.getState().playTracks(ids.map((id) => track(id)), 0, source);
+  const first = await loading(ids[0]!);
+  first.answer();
+  await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+  Object.defineProperty(first.audio, 'duration', { value: 100, configurable: true });
+  Object.defineProperty(first.audio, 'currentTime', { value: 98, writable: true, configurable: true });
+  usePlayer.setState({ status: 'playing' });
+  return first.audio;
+}
+
+/** Lets the wait before the next song's prefetch pass. */
+async function untilPrefetch() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    usePlayer.setState((s) => ({ queue: [...s.queue] }));
+    await vi.advanceTimersByTimeAsync(PREFETCH_GRACE_MS + 1);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/** The front song comes within the crossfade's length of its end. */
+function nearEnd(audio: HTMLAudioElement) {
+  usePlayer.setState({ crossfadeSec: 5 });
+  audio.dispatchEvent(new Event('timeupdate'));
+}
+
+beforeEach(() => {
+  loads.length = 0;
+  stopped.length = 0;
+  radio.answer = null;
+  setStopAfterTrack(null);
+  queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt'] } });
+  usePlayer.setState({
+    queue: [],
+    index: -1,
+    shuffle: false,
+    autoplay: false,
+    automix: false,
+    crossfadeSec: 0,
+    repeat: 'off',
+    preferMusicOnly: false,
+    nowPlaying: null,
+    radioActive: false,
+    status: 'idle',
+  });
+});
+
+describe('AutoMix’s hand-over', () => {
+  const blendInto = async (videoId: string) => {
+    await karaokeRoute();
+    const loaded = automix.host!.loadBack(videoId);
+    const back = await loading(videoId);
+    back.answer();
+    await loaded;
+    return back.audio;
+  };
+
+  it('moves on to the song it blended in', async () => {
+    await playList('a', 'b');
+    await blendInto('b');
+    expect(automix.host!.handoff()).toBe(true);
+    expect(playing()).toBe('b');
+  });
+
+  it.each([
+    ['the song was removed', () => usePlayer.getState().removeAt(1)],
+    ['this one is to repeat', () => usePlayer.setState({ repeat: 'one' })],
+    ['playback stops after this song', () => setStopAfterTrack(() => {})],
+  ])('is refused, and the second deck stopped, when %s', async (_, change) => {
+    await playList('a', 'b', 'c');
+    const back = await blendInto('b');
+    stopped.length = 0;
+    change();
+    expect(automix.host!.handoff()).toBe(false);
+    expect(playing()).toBe('a');
+    expect(stopped).toEqual([back]);
+  });
+});
