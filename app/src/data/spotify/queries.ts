@@ -102,7 +102,8 @@ class PlaylistJob {
         .catch(() => null)
         .then((found) => {
           const rows = [...this.state.rows];
-          rows[index] = found ?? pendingTrack(track, 'missing');
+          // GRIFFIN: a copy each: a song that is in the list twice is found by its own row.
+          rows[index] = found ? { ...found } : pendingTrack(track, 'missing');
           this.emit({ rows });
         })
         .finally(() => {
