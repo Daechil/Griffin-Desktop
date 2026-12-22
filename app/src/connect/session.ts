@@ -641,6 +641,11 @@ export function startConnect(): () => void {
       const remote = useConnect.getState().remote;
       if (!remote) return false;
       const { tracks: sent, index } = windowOf(tracks, startIndex);
+      if (given) {
+        // GRIFFIN: picked before the phone played what it was given: this comes back instead.
+        const from = PHONE_SOURCE(phone()?.name ?? i18nT('devices.yourPhone'));
+        given = { queue: tracks.map((t) => asEntry(t, 'context', from)), index: startIndex, sec: startSec, playing: true };
+      }
       void send(remote, { t: 'load', tracks: sent, index, positionMs: Math.round(startSec * 1000), playing: true, repeat: usePlayer.getState().repeat });
       return true;
     },

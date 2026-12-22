@@ -462,6 +462,28 @@ describe('music a phone was given but has not said it plays', () => {
     expect(told()).toEqual([1, 2].map(() => ({ songs: ['a', 'c'], index: 0, positionMs: 98_000 })));
   });
 
+  const picks: [string, () => unknown, string[], number][] = [
+    ['a song of a list', () => usePlayer.getState().playTracks([track('x'), track('y')], 1, source), ['x', 'y'], 1],
+    ['a radio', () => usePlayer.getState().startRadio(track('x')), ['x', 'radioSong01'], 0],
+  ];
+
+  it.each(picks)('makes way for %s picked meanwhile, here and on a further phone', async (_, pick, songs, index) => {
+    useConnect.setState({ snapshot: { devices: [phone, tablet] } as never });
+    api.fetchRadio.mockResolvedValue({ candidates: [{ track: track('radioSong01', { artists: [{ name: 'Other', id: null }] }), isVideo: false }], seedIsVideo: false });
+    await handOver();
+    usePlayer.setState({ status: 'paused' });
+    await pick();
+    sent.length = 0;
+    await transferTo('tablet');
+    expect(told()).toEqual([{ songs, index, positionMs: 0 }]);
+    takeBack();
+    const { audio, startSec, finish } = await loading(songs[index]!);
+    expect(startSec).toBe(0);
+    expect(rows()).toEqual(songs);
+    finish.resolve();
+    await vi.waitFor(() => expect(sounding()).toEqual([audio]));
+  });
+
   it.each(endings)('is the phone’s from then on: that comes here when it %s', async (_, happens) => {
     await handOver();
     reports();
