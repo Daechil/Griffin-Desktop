@@ -49,18 +49,21 @@ let loaded = false;
 let dirty = false;
 let writing: ReturnType<typeof setTimeout> | undefined;
 
+/** GRIFFIN: a name or id from the file; null when it is missing or blank. */
+const text = (value: unknown): string | null => (typeof value === 'string' && value.trim()) || null;
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.flatMap((v) => text(v) ?? []) : []);
+
 function creditsOf(t: Partial<SavedCredits>): SavedCredits {
+  const album = text(t.album?.name);
   return {
-    title: typeof t.title === 'string' ? t.title : '',
+    title: text(t.title) ?? '',
     artists: Array.isArray(t.artists)
-      ? t.artists
-          .filter((a): a is SavedCredits['artists'][number] => !!a && typeof a.name === 'string')
-          .map((a) => ({ name: a.name, id: typeof a.id === 'string' ? a.id : null }))
+      ? t.artists.flatMap((a) => {
+          const name = text(a?.name);
+          return name ? { name, id: text(a.id) } : [];
+        })
       : [],
-    album:
-      t.album && typeof t.album === 'object' && typeof t.album.name === 'string'
-        ? { name: t.album.name, id: typeof t.album.id === 'string' ? t.album.id : null }
-        : null,
+    album: album ? { name: album, id: text(t.album?.id) } : null,
   };
 }
 
@@ -72,18 +75,14 @@ function normalize(raw: unknown): SavedPlayback | null {
   const matchAs = t.matchAs && typeof t.matchAs === 'object' ? creditsOf(t.matchAs) : null;
   const pos = Number(obj.positionSec);
   const dur = Number(obj.durationSec);
-  const aliasVideoIds = Array.isArray(obj.aliasVideoIds)
-    ? obj.aliasVideoIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-    : [];
-  const recentVideoIds = Array.isArray(obj.recentVideoIds)
-    ? obj.recentVideoIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-    : [];
+  const aliasVideoIds = texts(obj.aliasVideoIds);
+  const recentVideoIds = texts(obj.recentVideoIds);
   return {
     accountId: typeof obj.accountId === 'string' ? obj.accountId : null,
     track: {
       videoId: t.videoId,
       ...creditsOf(t),
-      ...(matchAs?.title.trim() && matchAs.artists.length > 0 && { matchAs }),
+      ...(matchAs?.title && matchAs.artists.length > 0 && { matchAs }),
       durationSec: typeof t.durationSec === 'number' && Number.isFinite(t.durationSec) && t.durationSec > 0 ? t.durationSec : null,
       explicit: Boolean(t.explicit),
       thumbnail: typeof t.thumbnail === 'string' ? t.thumbnail : null,

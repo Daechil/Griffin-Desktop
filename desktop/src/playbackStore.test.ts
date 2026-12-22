@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -67,6 +67,31 @@ describe('playbackStore', () => {
       expect(save({ matchAs: broken })?.track).toEqual(track);
     }
     expect(save({})?.track).toEqual(track);
+  });
+
+  it('reads a file from before, and drops blank names and ids from a damaged one', async () => {
+    const dir = join(musicDir, 'Griffin', 'config');
+    mkdirSync(dir, { recursive: true });
+    const read = async (raw: string) => {
+      writeFileSync(join(dir, 'playback.json'), raw);
+      vi.resetModules();
+      return (await import('./playbackStore')).playbackGet();
+    };
+    const track = { videoId: 'cut', title: 'Song', artists: [{ name: 'Artist', id: 'UC1' }], album: null, durationSec: 200 };
+    const old = await read(JSON.stringify({ accountId: null, track, positionSec: 5, durationSec: 200, source: null, savedAt: 1 }));
+    expect(old).toMatchObject({ track, positionSec: 5 });
+    expect(old).not.toHaveProperty('aliasVideoIds');
+    expect(old!.track).not.toHaveProperty('matchAs');
+
+    const damaged = await read(
+      JSON.stringify({
+        track: { ...track, artists: [{ name: ' ', id: 'UC1' }, { name: ' Artist ', id: ' ' }], matchAs: { title: 'Song', artists: [{ name: '  ' }] } },
+        aliasVideoIds: [' ', 'mv-row', 3],
+      }),
+    );
+    expect(damaged).toMatchObject({ track: { artists: [{ name: 'Artist', id: null }] }, aliasVideoIds: ['mv-row'] });
+    expect(damaged!.track).not.toHaveProperty('matchAs');
+    expect(await read('{"track":{"videoId":"cu')).toBeNull();
   });
 
   it('writes immediately on playbackSaveNow and ignores invalid payloads', () => {
