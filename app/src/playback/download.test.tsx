@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolvedAddonStream } from '@/addons/resolve';
 import type { Track } from '@/data/music/types';
 import type { LyricsResult } from '@/lyrics/repository';
+import { getSessionFailedSources } from '@/griffin/lossless/losslessState';
 import { writeLrc } from '@/lyrics/lrc';
 import { deferred, type Deferred } from '@/testing/deferred';
 import { assembleFlacFromCmaf, parseDashSegments, parseHlsSegments } from './manifestFile';
@@ -23,7 +24,7 @@ const mockDesktopReveal = vi.fn();
 const mockFetchTrackAudio = vi.fn();
 const mockAddonStreamFor = vi.fn();
 const mockStreamForKey = vi.fn();
-const mockLookupLyrics = vi.fn<() => Promise<LyricsResult | null>>();
+const mockLookupLyrics = vi.fn<(...args: unknown[]) => Promise<LyricsResult | null>>();
 const mockDownloadAnimatedSongArt = vi.fn();
 const mockToast = vi.fn();
 let mockPickedLyrics: Record<string, string> = {};
@@ -391,6 +392,28 @@ describe('downloadTrack', () => {
       'lrc',
       '[00:01.00]Never gonna give you up',
     );
+  });
+
+  it('remembers a failed source under the recording’s credits, and looks its lyrics up by them', async () => {
+    const failed: string[] = [];
+    const credits = { title: 'Catalogue Song', artist: 'Catalogue Artist' };
+    mockAddonStreamFor.mockImplementation(async (target: { title: string; artist: string }) => {
+      expect(target).toMatchObject(credits);
+      // As the resolver does: a source that failed for these credits isn't offered again.
+      if (getSessionFailedSources(target).has('src-1')) return null;
+      failed.push('src-1');
+      return { url: 'https://cdn.example.com/a.flac', transport: null, format: { codec: 'flac', kbps: null, sampleRateHz: null, bitDepth: null }, configId: 'src-1', sourceName: 'S' };
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503, body: null }));
+    mockFetchTrackAudio.mockResolvedValue({ bytes: new ArrayBuffer(16), mime: 'audio/mp4' });
+    mockLookupLyrics.mockResolvedValue(null);
+
+    const matchAs = { title: credits.title, artists: [{ id: null, name: credits.artist }], album: null };
+    await downloadTrack({ ...track, videoId: 'audio-cut', title: 'Song (Official Video)', matchAs });
+
+    expect(failed).toEqual(['src-1']);
+    expect(mockLookupLyrics).toHaveBeenCalledWith(expect.objectContaining({ videoId: 'audio-cut', ...credits }), expect.anything());
+    expect(mockDesktopSave.mock.calls[0]![0]).toBe('Rick Astley - Song (Official Video)');
   });
 
   it('refuses src: addon tracks cleanly when addon forbids downloads', async () => {

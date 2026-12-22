@@ -209,6 +209,20 @@ describe('chooseSignedInResume', () => {
     expect(chosen?.lastYtVideoId).toBe('phoneSong99');
   });
 
+  it('keeps a Music Only song’s shown credits, matching credits and list row across a restart', () => {
+    const local = { ...song, title: 'Song (Official Video)', matchAs: { title: 'Song', artists: song.artists, album: null } };
+    const saved = { accountId: '0:own', track: local, aliasVideoIds: ['video-row'], positionSec: 12, durationSec: 200, source: null, savedAt: 1000 };
+    // History has the same recording, nothing, or the song seen before this one.
+    for (const [head, lastYtVideoId] of [[song, null], [null, null], [phoneSong, phoneSong.videoId]] as const) {
+      const chosen = chooseSignedInResume(head, { ...saved, lastYtVideoId }, '0:own')!;
+      expect(chosen).toMatchObject({ track: local, aliasVideoIds: ['video-row'], positionSec: 12 });
+      expect(playerModule.restoreLastPlayback({ ...chosen, replace: true })).toBe(true);
+      const { queue, nowPlaying } = usePlayer.getState();
+      expect(queue[0]).toMatchObject({ track: local, aliasVideoIds: ['video-row'] });
+      expect(nowPlaying).toMatchObject({ title: 'Song (Official Video)', aliasVideoIds: ['video-row'] });
+    }
+  });
+
   it('falls back to local playback when YouTube history has no track', () => {
     const localSaved = {
       accountId: '0:own',

@@ -53,6 +53,7 @@ function appendRecentIds(current: readonly string[], ids: readonly (string | und
 
 export interface ResumeChoice {
   track: Track;
+  aliasVideoIds?: string[] | undefined;
   positionSec: number;
   source?: QueueSource | null;
   lastYtVideoId?: string | null;
@@ -82,14 +83,16 @@ export function chooseSignedInResume(
         Boolean(localSaved.aliasVideoIds?.includes(ytTrack.videoId));
       if (sameTrackAsYt) {
         return {
+          // GRIFFIN: a Music Only row keeps the credits it was picked with and those it is matched by.
           track:
-            localSaved.track.videoId === ytTrack.videoId
+            localSaved.track.videoId === ytTrack.videoId && !localSaved.track.matchAs
               ? {
                   ...ytTrack,
                   durationSec: ytTrack.durationSec ?? localSaved.track.durationSec,
                   thumbnail: ytTrack.thumbnail ?? localSaved.track.thumbnail,
                 }
               : localSaved.track,
+          aliasVideoIds: localSaved.aliasVideoIds,
           positionSec: localSaved.positionSec,
           source: localSaved.source,
           lastYtVideoId: ytTrack.videoId,
@@ -101,6 +104,7 @@ export function chooseSignedInResume(
       if (ytSeenLocallyBefore) {
         return {
           track: localSaved.track,
+          aliasVideoIds: localSaved.aliasVideoIds,
           positionSec: localSaved.positionSec,
           source: localSaved.source,
           lastYtVideoId: ytTrack.videoId,
@@ -118,6 +122,7 @@ export function chooseSignedInResume(
   if (localMatchesAccount) {
     return {
       track: localSaved.track,
+      aliasVideoIds: localSaved.aliasVideoIds,
       positionSec: localSaved.positionSec,
       source: localSaved.source,
       lastYtVideoId: localSaved.lastYtVideoId ?? null,
@@ -266,6 +271,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
           applyRestore(
             {
               track: localSaved.track,
+              aliasVideoIds: localSaved.aliasVideoIds,
               positionSec: localSaved.positionSec,
               source: localSaved.source,
             },
@@ -680,6 +686,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       const next: SavedPlayback = {
         accountId: activeId,
         track: choice.track,
+        ...(choice.aliasVideoIds && { aliasVideoIds: choice.aliasVideoIds }),
         positionSec: choice.positionSec,
         durationSec: choice.track.durationSec ?? 0,
         source: choice.source ?? RECENT_SOURCE,

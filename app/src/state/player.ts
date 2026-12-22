@@ -1,5 +1,6 @@
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
+import { lookupCredits } from '@/data/music/credits';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
@@ -589,10 +590,8 @@ async function sungSpans(videoId: string) {
   const found = await Promise.race([
     lookupLyrics({
       videoId,
-      title: track.title,
-      artist: artistNames(track),
+      ...lookupCredits(track),
       durationMs: Math.round((track.durationSec ?? 0) * 1000),
-      album: track.album?.name ?? null,
     }).catch(() => null),
     new Promise<null>((r) => setTimeout(() => r(null), LYRICS_WAIT_MS)),
   ]);
@@ -709,13 +708,9 @@ function extensionReady(): boolean {
 const artistNames = (track: Pick<Track, 'artists'>) => track.artists.map((a) => a.name).join(', ');
 
 /** What the engine needs to find a queued track on an addon. */
-/** What a source is looked up by: a Music Only row is matched as its catalogue song (GRIFFIN). */
 export function metaOf(track: Track): TrackMeta {
-  const credits = track.matchAs ?? track;
   return {
-    title: credits.title,
-    artist: artistNames(credits),
-    album: credits.album?.name ?? null,
+    ...lookupCredits(track),
     durationSec: track.durationSec,
     artworkUrl: track.thumbnail,
     // GRIFFIN: propagate explicit flag (null when unknown) to TrackMatcher (P1-8)
@@ -2870,11 +2865,14 @@ export const connectPlayer = {
  */
 export function restoreLastPlayback({
   track,
+  aliasVideoIds,
   positionSec,
   source,
   replace = false,
 }: {
   track: Track;
+  /** GRIFFIN: the row's ids before Music Only swapped it, so the list it came from still knows it. */
+  aliasVideoIds?: string[] | undefined;
   positionSec: number;
   source?: QueueSource | null;
   replace?: boolean;
@@ -2893,9 +2891,9 @@ export function restoreLastPlayback({
   radioRestore = null;
   radioToken++;
   restoredTrackActive = true;
-  const nowPlaying = hintOf(track);
+  const nowPlaying = hintOf(track, aliasVideoIds);
   usePlayer.setState((s) => ({
-    queue: [asEntry(track, 'context', source ?? { title: 'Continue Listening', type: 'other' })],
+    queue: [{ ...asEntry(track, 'context', source ?? { title: 'Continue Listening', type: 'other' }), aliasVideoIds }],
     index: 0,
     nowPlaying,
     status: 'paused',
@@ -2935,7 +2933,7 @@ export async function prefetchRestoredTrack(): Promise<void> {
         job.videoId = entry.track.videoId;
         applyingPrefetch = true;
         try {
-          usePlayer.setState({ nowPlaying: hintOf(entry.track) });
+          usePlayer.setState({ nowPlaying: hintOf(entry.track, entry.aliasVideoIds) });
           updateMediaSession(usePlayer.getState().nowPlaying);
         } finally {
           applyingPrefetch = false;

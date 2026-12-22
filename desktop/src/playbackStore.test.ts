@@ -54,6 +54,21 @@ describe('playbackStore', () => {
     expect(playbackGet()?.lastYtVideoId).toBe('prevYt12345');
   });
 
+  it('keeps what a Music Only song is matched as and its row ids, drops a broken one, and reads files without', () => {
+    const track = { videoId: 'cut', title: 'Song (MV)', artists: [], album: null, durationSec: 200, explicit: false, thumbnail: null, index: null, plays: null };
+    const matchAs = { title: 'Song', artists: [{ name: 'Artist', id: null }], album: { name: 'Album', id: 'MPREb_1' } };
+    const save = (extra: object) => playbackSet({ accountId: null, track: { ...track, ...extra }, aliasVideoIds: ['mv-row', 7], positionSec: 1, durationSec: 200, source: null, savedAt: 1 });
+
+    expect(save({ matchAs })).toMatchObject({ track: { title: 'Song (MV)', matchAs }, aliasVideoIds: ['mv-row'] });
+    playbackFlush();
+    expect(JSON.parse(readFileSync(join(musicDir, 'Griffin', 'config', 'playback.json'), 'utf8')).track.matchAs).toEqual(matchAs);
+
+    for (const broken of ['Song', { title: 3, artists: matchAs.artists }, { title: 'Song', artists: 'Artist' }, null]) {
+      expect(save({ matchAs: broken })?.track).toEqual(track);
+    }
+    expect(save({})?.track).toEqual(track);
+  });
+
   it('writes immediately on playbackSaveNow and ignores invalid payloads', () => {
     playbackSet({ invalid: true });
     playbackFlush();

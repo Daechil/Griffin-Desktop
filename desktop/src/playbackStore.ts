@@ -3,11 +3,16 @@ import { readConfigJson, writeConfigJson } from './appPaths';
 
 const PLAYBACK_FILE = 'playback.json';
 
-export interface SavedPlaybackTrack {
-  videoId: string;
+interface SavedCredits {
   title: string;
   artists: { name: string; id: string | null }[];
   album: { name: string; id: string | null } | null;
+}
+
+export interface SavedPlaybackTrack extends SavedCredits {
+  videoId: string;
+  /** GRIFFIN: the catalogue song a Music Only row is matched to sources as (Track.matchAs in the app). */
+  matchAs?: SavedCredits;
   durationSec: number | null;
   explicit: boolean;
   thumbnail: string | null;
@@ -44,11 +49,27 @@ let loaded = false;
 let dirty = false;
 let writing: ReturnType<typeof setTimeout> | undefined;
 
+function creditsOf(t: Partial<SavedCredits>): SavedCredits {
+  return {
+    title: typeof t.title === 'string' ? t.title : '',
+    artists: Array.isArray(t.artists)
+      ? t.artists
+          .filter((a): a is SavedCredits['artists'][number] => !!a && typeof a.name === 'string')
+          .map((a) => ({ name: a.name, id: typeof a.id === 'string' ? a.id : null }))
+      : [],
+    album:
+      t.album && typeof t.album === 'object' && typeof t.album.name === 'string'
+        ? { name: t.album.name, id: typeof t.album.id === 'string' ? t.album.id : null }
+        : null,
+  };
+}
+
 function normalize(raw: unknown): SavedPlayback | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Partial<SavedPlayback>;
   const t = obj.track as Partial<SavedPlaybackTrack> | undefined;
   if (!t || typeof t !== 'object' || typeof t.videoId !== 'string' || !t.videoId) return null;
+  const matchAs = t.matchAs && typeof t.matchAs === 'object' ? creditsOf(t.matchAs) : null;
   const pos = Number(obj.positionSec);
   const dur = Number(obj.durationSec);
   const aliasVideoIds = Array.isArray(obj.aliasVideoIds)
@@ -61,16 +82,8 @@ function normalize(raw: unknown): SavedPlayback | null {
     accountId: typeof obj.accountId === 'string' ? obj.accountId : null,
     track: {
       videoId: t.videoId,
-      title: typeof t.title === 'string' ? t.title : '',
-      artists: Array.isArray(t.artists)
-        ? t.artists
-            .filter((a): a is SavedPlaybackTrack['artists'][number] => !!a && typeof a.name === 'string')
-            .map((a) => ({ name: a.name, id: typeof a.id === 'string' ? a.id : null }))
-        : [],
-      album:
-        t.album && typeof t.album === 'object' && typeof t.album.name === 'string'
-          ? { name: t.album.name, id: typeof t.album.id === 'string' ? t.album.id : null }
-          : null,
+      ...creditsOf(t),
+      ...(matchAs?.title.trim() && matchAs.artists.length > 0 && { matchAs }),
       durationSec: typeof t.durationSec === 'number' && Number.isFinite(t.durationSec) && t.durationSec > 0 ? t.durationSec : null,
       explicit: Boolean(t.explicit),
       thumbnail: typeof t.thumbnail === 'string' ? t.thumbnail : null,

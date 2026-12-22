@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { proxied } from '@/addons/media';
 import { addonStreamFor, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { isLossless } from '@/addons/format';
+import { lookupCredits } from '@/data/music/credits';
 import { noteSessionSourceFailed } from '@/griffin/lossless/losslessResolve';
 import { fetchTrackLinks } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
@@ -375,6 +376,15 @@ async function fetchAddonAudio(
 
 const DOWNLOADABLE_SEGMENTED_CODECS = new Set(['flac', 'alac', 'aac', 'he-aac', 'm4a', 'mp4']);
 
+/** GRIFFIN: what sources are searched for and what a failed one is remembered under: the same credits for both. */
+const lookupTarget = (track: Track) => ({
+  ...lookupCredits(track),
+  durationSec: track.durationSec,
+  // GRIFFIN: pass explicit flag and videoId for TrackMatcher / Tier 1 OriginalNames lookup (P1-8)
+  isExplicit: typeof track.explicit === 'boolean' ? track.explicit : null,
+  videoId: track.videoId,
+});
+
 async function addonCopy(
   track: Track,
   quality: DownloadQuality,
@@ -382,21 +392,7 @@ async function addonCopy(
 ): Promise<ResolvedAddonStream | null> {
   if (isAddonKey(track.videoId)) return streamForKey(track.videoId, { fresh: true, forDownload: true });
   if (quality === 'high' || quality === 'standard') return null;
-  // GRIFFIN: a Music Only row is looked up as its catalogue song (Track.matchAs).
-  const credits = track.matchAs ?? track;
-  const stream = await addonStreamFor(
-    {
-      title: credits.title,
-      artist: credits.artists.map((a) => a.name).join(', '),
-      album: credits.album?.name ?? null,
-      durationSec: track.durationSec,
-      // GRIFFIN: pass explicit flag and videoId for TrackMatcher / Tier 1 OriginalNames lookup (P1-8)
-      isExplicit: typeof track.explicit === 'boolean' ? track.explicit : null,
-      videoId: track.videoId,
-    },
-    signal,
-    { forDownload: true, requireLossless: quality === 'lossless' },
-  );
+  const stream = await addonStreamFor(lookupTarget(track), signal, { forDownload: true, requireLossless: quality === 'lossless' });
   if (!stream) return null;
   // A segmented (DASH/HLS) copy is only assembled into a file for these codecs: anything else is left to YouTube's copy.
   if (stream.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(stream.format.codec ?? '')) return null;
@@ -459,16 +455,13 @@ async function resolveActiveLyrics(track: Track): Promise<LyricsResult | null> {
   const only =
     pickedMap[track.videoId] ??
     (np && (np.videoId === track.videoId || np.aliasVideoIds?.includes(track.videoId)) ? pickedMap[np.videoId] : undefined);
-  const artist = track.artists.map((a) => a.name).join(', ');
   const durationSec = track.durationSec || (np?.videoId === track.videoId ? np.durationSec : 0);
   return withTimeout(
     lookupLyrics(
       {
         videoId: track.videoId,
-        title: track.title,
-        artist,
+        ...lookupCredits(track),
         durationMs: Math.round((durationSec || 0) * 1000),
-        album: track.album?.name ?? null,
       },
       { ...(only && { only }), ignoreLocal: true },
     ),
@@ -728,11 +721,6 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       if (!isCurrent()) return false;
     }
     let file: { bytes: Uint8Array; ext: string } | null = null;
-    const failoverTarget = {
-      title: track.title,
-      artist: initialArtists,
-      videoId: track.videoId,
-    };
     const maxAddonDownloadAttempts = isAddonKey(id) ? 1 : 4;
     for (let attempt = 0; attempt < maxAddonDownloadAttempts && !file; attempt++) {
       const stream = await addonCopy(track, quality, abort.signal).catch((error: unknown) => {
@@ -745,7 +733,7 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       trackLog.i(`download: from ${stream.sourceName}`, id);
       file = await fetchAddonAudio(stream, abort.signal, updateProgress).catch((error: unknown) => {
         if (abort.signal.aborted || isAddonKey(id)) throw error;
-        noteSessionSourceFailed(failoverTarget, stream.configId);
+        noteSessionSourceFailed(lookupTarget(track), stream.configId);
         trackLog.w(`download: ${stream.sourceName} transfer failed, trying next lossless source: ${String(error)}`, id);
         return null;
       });

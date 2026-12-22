@@ -1,0 +1,57 @@
+// @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+import type { Track } from '@/data/music/types';
+import { asEntry } from '@/playback/queue/timeline';
+import { usePlayer } from '@/state/player';
+import { useLyrics } from './useLyrics';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const lookupLyrics = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null));
+vi.mock('./repository', () => ({ lookupLyrics, forgetLyrics: () => {} }));
+
+function Panel() {
+  useLyrics();
+  return null;
+}
+
+it('looks a Music Only song up by the recording’s credits, and any other by the ones shown', async () => {
+  const video: Track = {
+    videoId: 'cut',
+    title: 'Song (Official Video)',
+    artists: [{ name: 'Uploader', id: null }],
+    album: null,
+    durationSec: 200,
+    explicit: null,
+    thumbnail: null,
+    index: null,
+    plays: null,
+    matchAs: { title: 'Song', artists: [{ name: 'Artist', id: null }], album: { name: 'Album', id: null } },
+  };
+  const play = (track: Track) =>
+    usePlayer.setState({
+      queue: [asEntry(track, 'context', null)],
+      index: 0,
+      nowPlaying: { videoId: track.videoId, title: track.title, artist: 'Uploader', durationSec: 200 } as never,
+    });
+  const root = createRoot(document.createElement('div'));
+  const client = new QueryClient();
+  await act(async () => {
+    play(video);
+    root.render(
+      <QueryClientProvider client={client}>
+        <Panel />
+      </QueryClientProvider>,
+    );
+  });
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'cut', title: 'Song', artist: 'Artist', album: 'Album' });
+  expect(usePlayer.getState().nowPlaying?.title).toBe('Song (Official Video)');
+
+  const { matchAs: _, ...plain } = video;
+  await act(async () => play({ ...plain, videoId: 'other' }));
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'other', title: 'Song (Official Video)', artist: 'Uploader', album: null });
+  act(() => root.unmount());
+});

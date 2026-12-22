@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { create } from 'zustand';
+import { lookupCredits } from '@/data/music/credits';
 import { usePlayer } from '@/state/player';
 import { queryClient } from '@/lib/queryClient';
 import { onGranted } from './http';
@@ -40,8 +41,13 @@ function reportState(videoId: string, source: LyricsSourceId, state: SourceState
 /** The playing track's lyrics, from the provider chain or the provider picked for it. */
 export function useLyrics() {
   const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? null);
-  const title = usePlayer((s) => s.nowPlaying?.title ?? '');
-  const artist = usePlayer((s) => s.nowPlaying?.artist ?? '');
+  // GRIFFIN: a Music Only row is looked up as its catalogue song; the video's credits are only shown.
+  const track = usePlayer((s) => s.queue[s.index]?.track ?? null);
+  const credits = track?.matchAs && track.videoId === videoId ? lookupCredits(track) : null;
+  const shownTitle = usePlayer((s) => s.nowPlaying?.title ?? '');
+  const shownArtist = usePlayer((s) => s.nowPlaying?.artist ?? '');
+  const title = credits?.title || shownTitle;
+  const artist = credits?.artist || shownArtist;
   const only = useLyricsUi((s) => (videoId ? s.picked[videoId] : undefined));
   const downloadedPath = useDownloads((s) => (videoId ? (s.downloaded[videoId] ?? null) : null));
   const order = useLyricsSettings((s) => s.order.filter((id) => !s.disabled.includes(id)).join(','));
@@ -63,7 +69,7 @@ export function useLyrics() {
           title,
           artist,
           durationMs: Math.round(durationSec * 1000),
-          album: entry?.track.album?.name ?? null,
+          album: credits ? credits.album : (entry?.track.album?.name ?? null),
         },
         { ...(only && { only }), onSource: (source, state) => reportState(videoId!, source, state) },
       );
