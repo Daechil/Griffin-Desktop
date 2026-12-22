@@ -346,6 +346,59 @@ describe('YouTubeEngine addon recovery', () => {
     expect(noteSessionSourceFailedMock).toHaveBeenCalledTimes(sourceFails ? 1 : 0);
   });
 
+  describe.each([
+    ['refused stream', { current: { videoId: 'vid-1', client: 'VISIONOS', signed: false } }],
+    ['return to the original', { addonPlaying: { key: 'vid-1', configId: 'cfg-1', sourceName: 'TestAddon', meta: null, retried: false } }],
+  ])('a song loaded again after a %s', (kind, playing) => {
+    const reloading = () => {
+      const engine = new YouTubeEngine(makeAudio());
+      const answers: { resolve: (track: LoadedTrack) => void; reject: (error: Error) => void }[] = [];
+      const inner = engine as unknown as { generation: number; onShakaError: (e: unknown) => void };
+      const load = vi.fn(() => {
+        inner.generation++;
+        return new Promise<LoadedTrack>((resolve, reject) => answers.push({ resolve, reject }));
+      });
+      Object.assign(engine, { load, ...playing });
+      if (kind === 'refused stream') inner.onShakaError({ severity: 2, code: 1001, data: ['', 403] });
+      else engine.revertToOriginal();
+      expect(load).toHaveBeenCalledTimes(1);
+      const stop = vi.spyOn(engine, 'stop');
+      const fatal = (engine.onFatal = vi.fn());
+      const recovered = (engine.onRecovered = vi.fn());
+      return { engine, answer: answers[0]!, stop, fatal, recovered };
+    };
+    const settled = () => new Promise((r) => setTimeout(r, 0));
+
+    it.each([
+      ['the phone took over', true, (engine: YouTubeEngine) => void engine.stop()],
+      ['the phone took over', false, (engine: YouTubeEngine) => void engine.stop()],
+      ['a new song plays', true, (engine: YouTubeEngine) => void engine.load('vid-2')],
+      ['a new song plays', false, (engine: YouTubeEngine) => void engine.load('vid-2')],
+    ])('says and stops nothing once %s (failed: %s)', async (_, failed, meanwhile) => {
+      const { engine, answer, stop, fatal, recovered } = reloading();
+      meanwhile(engine);
+      stop.mockClear();
+      if (failed) answer.reject(new Error('network'));
+      else answer.resolve(sampleLoaded('VISIONOS'));
+      await settled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(fatal).not.toHaveBeenCalled();
+      expect(recovered).not.toHaveBeenCalled();
+    });
+
+    it('is heard of otherwise', async () => {
+      const failing = reloading();
+      failing.answer.reject(new Error('network'));
+      await settled();
+      expect(failing.stop).toHaveBeenCalledTimes(1);
+      expect(failing.fatal).toHaveBeenCalledTimes(1);
+      const loading = reloading();
+      loading.answer.resolve(sampleLoaded('VISIONOS'));
+      await settled();
+      expect(loading.recovered).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('falls back to YouTube when the fresh addon retry finds no stream', async () => {
     const engine = new YouTubeEngine(makeAudio());
     const recovered: LoadedTrack[] = [];

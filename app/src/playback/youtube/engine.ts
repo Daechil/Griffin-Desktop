@@ -992,10 +992,22 @@ export class YouTubeEngine {
 
   /** The same track from YouTube's own copy, where it was. */
   private resumeOnYouTube(videoId: string, meta: TrackMeta | null, at: number, wasPlaying: boolean) {
-    this.load(videoId, { startSec: at, autoplay: wasPlaying, meta, youtubeOnly: true })
-      .then((track) => this.onRecovered(track))
+    this.reload(videoId, { startSec: at, autoplay: wasPlaying, meta, youtubeOnly: true });
+  }
+
+  /**
+   * GRIFFIN: loads the playing track again. A failure needn't be a SupersededError when another
+   * load, or a stop, came meanwhile: the generation tells whose engine this is by then.
+   */
+  private reload(videoId: string, options: LoadOptions) {
+    const loaded = this.load(videoId, options);
+    const generation = this.generation;
+    loaded
+      .then((track) => {
+        if (generation === this.generation) this.onRecovered(track);
+      })
       .catch((failure: unknown) => {
-        if (failure instanceof SupersededError) return;
+        if (generation !== this.generation || failure instanceof SupersededError) return;
         void this.stop();
         this.onFatal(videoId, describe(failure), failure instanceof UnplayableError);
       });
@@ -1628,13 +1640,7 @@ export class YouTubeEngine {
     excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
     const resumeAt = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
-    this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying })
-      .then((track) => this.onRecovered(track))
-      .catch((failure: unknown) => {
-        if (failure instanceof SupersededError) return;
-        void this.stop();
-        this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
-      });
+    this.reload(current.videoId, { startSec: resumeAt, autoplay: wasPlaying });
   }
 
   private clearLocalAudio(): void {
