@@ -1,3 +1,4 @@
+import { isContainerOnly } from '@/addons/format';
 import { fallbackExclusiveCapabilities } from '@/desktop';
 import { qualityOf } from '@/shell/quality';
 import type { AudioPipelineRuntime, NowPlaying } from '@/state/player';
@@ -53,7 +54,9 @@ export function formatChannels(channels: number | null | undefined): string {
   return t('pipeline.surround', { count: channels });
 }
 
-function isLosslessCodec(codec: string | null | undefined, bitDepth: number | null | undefined): boolean {
+/** Null when only the container is known, which says neither. */
+function isLosslessCodec(codec: string | null | undefined, bitDepth: number | null | undefined): boolean | null {
+  if (isContainerOnly(codec)) return null;
   // GRIFFIN: upstream BitChord-PC 51ab086b — a known codec decides; a bit depth only counts when
   // the codec is unknown, since addons and exclusive sessions report one for lossy streams too.
   if (codec?.trim()) return LOSSLESS_CODECS.has(codec.trim().toUpperCase());
@@ -107,10 +110,12 @@ function bitExactVerdict(input: AudioPipelineInput): string {
   const { nowPlaying, runtime, volume, muted, mixing, platform } = input;
   const stream = nowPlaying?.stream ?? null;
   if (!stream) return '—';
+  const lossless = isLosslessCodec(stream.codec, stream.bitDepth);
+  if (lossless === null) return t('pipeline.verdictUnknown');
   const ext = runtime.exclusive;
   if (ext?.active) {
     const caps = fallbackExclusiveCapabilities(platform);
-    if (!isLosslessCodec(stream.codec, stream.bitDepth)) {
+    if (!lossless) {
       return t('pipeline.verdictPassThrough', {
         codec: stream.codec ?? t('pipeline.verdictSourceFallback'),
         backend: caps.backendLabel,
@@ -122,7 +127,7 @@ function bitExactVerdict(input: AudioPipelineInput): string {
       rate: formatSampleRate(ext.outputSampleRateHz),
     });
   }
-  if (!isLosslessCodec(stream.codec, stream.bitDepth)) {
+  if (!lossless) {
     return t('pipeline.verdictLossy');
   }
   if (muted) return t('pipeline.verdictMuted');
@@ -169,7 +174,7 @@ export function buildAudioPipeline(input: AudioPipelineInput): AudioPipelineMode
       ? `${stream.codec} (itag ${stream.itag})`
       : (stream.codec ?? nowPlaying?.format ?? '—');
 
-  const bitDepthValue = lossless && stream?.bitDepth ? `${stream.bitDepth}-bit` : '—';
+  const bitDepthValue = lossless !== false && stream?.bitDepth ? `${stream.bitDepth}-bit` : '—';
   const sampleRateValue = formatSampleRate(stream?.sampleRateHz);
   const bitrateValue = stream?.bitrateKbps ? `${stream.bitrateKbps} kbps` : '—';
   const pcmRateValue =

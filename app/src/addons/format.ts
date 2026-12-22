@@ -16,6 +16,8 @@ const LOSSLESS_CODECS = new Set(['flac', 'alac', 'wav', 'aiff', 'ape', 'wv', 'ds
 const ATMOS_CODECS = new Set(['eac3-joc', 'ec3-joc', 'dolby-atmos']);
 
 export const isLossless = (f: StreamFormat): boolean | null => (f.codec ? LOSSLESS_CODECS.has(f.codec) : null);
+/** GRIFFIN: an MP4 file named in the codec's place: AAC, ALAC and FLAC all come in one. */
+export const isContainerOnly = (codec: string | null | undefined): boolean => /^(mp4|m4a)$/i.test(codec?.trim() ?? '');
 export const isDolbyAtmos = (f: StreamFormat): boolean => !!f.codec && ATMOS_CODECS.has(f.codec);
 
 /** "FLAC · 24-bit · 96 kHz", "MP3 · 320 kbps": whichever parts are known. */

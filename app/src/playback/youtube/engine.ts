@@ -19,7 +19,7 @@ import {
   setActiveExclusivePlayhead,
   startExclusiveForAddon,
 } from '@/playback/exclusiveTransport';
-import { isLossless, summary } from '@/addons/format';
+import { isContainerOnly, isLossless, summary } from '@/addons/format';
 import { mimeTypeFor, MEDIA_SCHEME, proxied } from '@/addons/media';
 import { addonStreamFor, clearAddonLookups, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { activeAddons, ensureAddonsLoaded, lengthSlackSec, useAddons } from '@/addons/store';
@@ -1204,7 +1204,7 @@ export class YouTubeEngine {
       addon: { configId: resolved.configId, name: resolved.sourceName },
       format: summary(format),
       stream: {
-        codec: format.codec?.toUpperCase() ?? codecName(variant?.audioCodec ?? null),
+        codec: addonCodecName(format.codec, variant?.audioCodec ?? null),
         itag: null,
         bitrateKbps: format.kbps ?? (variant ? Math.round((variant.audioBandwidth ?? variant.bandwidth) / 1000) || null : null),
         sampleRateHz: format.sampleRateHz ?? variant?.audioSamplingRate ?? null,
@@ -1790,6 +1790,11 @@ export class YouTubeEngine {
     }
     collectGarbage();
   }
+}
+
+/** GRIFFIN: what the addon says it serves, unless that only names the container and the player knows better. */
+export function addonCodecName(stated: string | null, decoded: string | null): string | null {
+  return (isContainerOnly(stated) ? codecName(decoded) : null) ?? stated?.toUpperCase() ?? codecName(decoded);
 }
 
 /** The codec under its usual name rather than its RFC 6381 string (the phone's codecLabel). */

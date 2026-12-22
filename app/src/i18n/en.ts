@@ -241,6 +241,7 @@ export const en = {
   'pipeline.verdictSourceFallback': 'source',
   'pipeline.verdictYes': 'Yes — {backend} ({bits}-bit · {rate})',
   'pipeline.verdictLossy': 'No — lossy compressed source',
+  'pipeline.verdictUnknown': 'Unknown — the source didn’t name its codec',
   'pipeline.verdictMuted': 'No — output muted',
   'pipeline.verdictVolume': 'No — digital volume ({pct}%)',
   'pipeline.verdictMixGain': 'No — active mix gain',

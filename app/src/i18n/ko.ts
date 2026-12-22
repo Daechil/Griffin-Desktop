@@ -243,6 +243,7 @@ export const ko: Record<I18nKey, string> = {
   'pipeline.verdictSourceFallback': '소스',
   'pipeline.verdictYes': '예 — {backend} ({bits}-bit · {rate})',
   'pipeline.verdictLossy': '아니요 — 손실 압축 음원이에요',
+  'pipeline.verdictUnknown': '알 수 없음 — 소스가 코덱을 알려주지 않았어요',
   'pipeline.verdictMuted': '아니요 — 출력이 음소거돼 있어요',
   'pipeline.verdictVolume': '아니요 — 디지털 볼륨 조절 중이에요 ({pct}%)',
   'pipeline.verdictMixGain': '아니요 — 믹스 게인이 켜져 있어요',
