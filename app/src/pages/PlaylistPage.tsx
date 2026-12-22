@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import { AlbumActions, playlistShareUrl, useTrackListControls } from '@/components/music/AlbumActions';
 import { DetailHeader } from '@/components/music/DetailHeader';
-import { playList, shuffleList } from '@/components/music/play';
+import { playList, resumePlaylistFill, shuffleList } from '@/components/music/play';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { loadWholePlaylist, PLAYLIST_PAGE_LIMIT, usePlaylist, useYouTubeReady } from '@/data/music/queries';
@@ -39,8 +39,9 @@ function Playlist({ id }: { id: string }) {
 
   const sorted = controls.sortOrder !== 'default';
   const needsAll = sorted || controls.searchOpen || menuOpen;
-  const loadingAll =
-    needsAll && hasNextPage && !isFetchNextPageError && (playlist.data?.pages.length ?? 0) < PLAYLIST_PAGE_LIMIT;
+  // Past the limit the list is only ever read by scrolling: what's there is then all there is to sort or search.
+  const capped = hasNextPage && (playlist.data?.pages.length ?? 0) >= PLAYLIST_PAGE_LIMIT;
+  const loadingAll = needsAll && hasNextPage && !isFetchNextPageError && !capped;
   useEffect(() => {
     if (!loadingAll) return;
     let active = true;
@@ -55,8 +56,17 @@ function Playlist({ id }: { id: string }) {
   if (!playlist.data || !header) return <PlaylistSkeleton />;
 
   const context = { source: { title: header.title, type: 'playlist' as const, id } };
+  const retry = () => {
+    void fetchNextPage();
+    resumePlaylistFill(id);
+  };
+  const incomplete = !hasNextPage
+    ? null
+    : isFetchNextPageError
+      ? { reason: t('states.loadMoreError'), onRetry: retry }
+      : { reason: t(capped ? 'page.playlistPartial' : 'page.playlistLoadingMore') };
   // A sorted list is only right once it is whole: hold it rather than play or show part of it.
-  const sorting = sorted && loadingAll;
+  const sorting = sorted && hasNextPage && !capped;
   return (
     <>
       <DetailHeader
@@ -82,15 +92,17 @@ function Playlist({ id }: { id: string }) {
             onCloseSearch={controls.closeSearch}
             kind="playlist"
             shareUrl={playlistShareUrl(id)}
-            loading={loadingAll}
+            incomplete={incomplete}
             onMenuOpenChange={setMenuOpen}
           />
         }
       />
       {sorting ? (
-        <div className="flex justify-center py-5 type-callout text-secondary" role="status">
-          {t('page.playlistLoadingMore')}
-        </div>
+        !isFetchNextPageError && (
+          <div className="flex justify-center py-5 type-callout text-secondary" role="status">
+            {t('page.playlistLoadingMore')}
+          </div>
+        )
       ) : controls.visibleTracks.length > 0 || !controls.normalizedQuery ? (
         <TrackList
           tracks={controls.visibleTracks}
@@ -104,14 +116,19 @@ function Playlist({ id }: { id: string }) {
           }
         />
       ) : (
-        !loadingAll && (
+        (!hasNextPage || capped) && (
           <div className="mx-(--body-gutter) py-10 text-center type-body text-secondary">
             {t('page.albumNoMatches', { query: controls.searchQuery.trim() })}
           </div>
         )
       )}
       {isFetchingNextPage && !sorting && <div className="flex justify-center py-5 type-callout text-secondary">{t('page.playlistLoadingMore')}</div>}
-      {playlist.isFetchNextPageError && <LoadMoreError onRetry={() => void fetchNextPage()} />}
+      {needsAll && capped && !isFetchNextPageError && (
+        <div className="flex justify-center py-5 type-callout text-secondary" role="status">
+          {t('page.playlistPartial')}
+        </div>
+      )}
+      {isFetchNextPageError && <LoadMoreError onRetry={retry} />}
       <footer className={detailFooter}>
         <p>{header.meta}</p>
       </footer>

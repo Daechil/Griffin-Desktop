@@ -5,7 +5,7 @@ import { useNavigate, useParams } from 'react-router';
 import { AlbumActions, spotifyPlaylistShareUrl, useTrackListControls } from '@/components/music/AlbumActions';
 import { DetailHeader, detailButton } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
-import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
+import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { createPlaylist } from '@/data/music/api';
 import { useSignedIn } from '@/data/music/queries';
@@ -65,6 +65,13 @@ function SpotifyPlaylist({ id }: { id: string }) {
     explicit: false,
     library: null,
   };
+  // GRIFFIN: whole-list actions wait for every page and every match.
+  const failed = rows.status === 'error';
+  const incomplete = failed
+    ? { reason: t('states.loadMoreError'), onRetry: rows.retry }
+    : rows.status === 'loading' || rows.matching > 0
+      ? { reason: t('page.playlistLoadingMore') }
+      : null;
   const context = { source: { title: info.data.name, type: 'playlist' as const, id: `spotify:${id}` }, list: rows.rows };
 
   return (
@@ -72,10 +79,10 @@ function SpotifyPlaylist({ id }: { id: string }) {
       <DetailHeader
         info={headerInfo}
         source={context.source}
-        canPlay={playable.length > 0}
+        canPlay={playable.length > 0 && (controls.sortOrder === 'default' || !incomplete)}
         onPlay={() => playList(playable, 0, context)}
         onShuffle={() => shuffleList(playable, context)}
-        extra={<ImportButton title={info.data.name} videoIds={playable.map((t) => t.videoId)} ready={rows.matching === 0} />}
+        extra={<ImportButton title={info.data.name} videoIds={playable.map((t) => t.videoId)} waiting={incomplete && (failed ? incomplete.reason : t('spotify.importMatching'))} />}
         rightActions={
           <AlbumActions
             albumId={`spotify:${id}`}
@@ -93,7 +100,7 @@ function SpotifyPlaylist({ id }: { id: string }) {
             onCloseSearch={controls.closeSearch}
             kind="playlist"
             shareUrl={spotifyPlaylistShareUrl(id)}
-            loading={rows.matching > 0}
+            incomplete={incomplete}
           />
         }
       />
@@ -104,9 +111,7 @@ function SpotifyPlaylist({ id }: { id: string }) {
           source={context.source}
           onPlayTrack={
             controls.normalizedQuery
-              ? (track) => {
-                  if (!track.unavailable) playList(playable, Math.max(0, playable.indexOf(track)), context);
-                }
+              ? (track) => playList(playable, Math.max(0, playable.indexOf(track)), context)
               : undefined
           }
         />
@@ -115,6 +120,7 @@ function SpotifyPlaylist({ id }: { id: string }) {
           {t('page.albumNoMatches', { query: controls.searchQuery.trim() })}
         </div>
       )}
+      {failed && <LoadMoreError onRetry={rows.retry} />}
       <footer className={detailFooter}>
         <p>{t('spotify.footer')}</p>
       </footer>
@@ -123,7 +129,7 @@ function SpotifyPlaylist({ id }: { id: string }) {
 }
 
 /** Keeps the matched songs as a private YouTube Music playlist; asks once before writing to the account. */
-function ImportButton({ title, videoIds, ready }: { title: string; videoIds: string[]; ready: boolean }) {
+function ImportButton({ title, videoIds, waiting }: { title: string; videoIds: string[]; waiting: string | null }) {
   const t = useT();
   const ytSignedIn = useSignedIn();
   const navigate = useNavigate();
@@ -133,8 +139,8 @@ function ImportButton({ title, videoIds, ready }: { title: string; videoIds: str
     onSuccess: (playlistId) => navigate(`/playlist/${encodeURIComponent(`VL${playlistId}`)}`),
   });
   if (!ytSignedIn) return null;
-  const label = !ready
-    ? t('spotify.importMatching')
+  const label = waiting
+    ? waiting
     : create.isPending
       ? t('spotify.importing')
       : create.isError
@@ -147,7 +153,7 @@ function ImportButton({ title, videoIds, ready }: { title: string; videoIds: str
       className={confirming ? detailButton.pill : detailButton.circle}
       aria-label={label}
       title={label}
-      disabled={!ready || !videoIds.length || create.isPending}
+      disabled={!!waiting || !videoIds.length || create.isPending}
       onClick={() => (confirming ? (setConfirming(false), create.mutate()) : setConfirming(true))}
       onBlur={() => setConfirming(false)}
     >

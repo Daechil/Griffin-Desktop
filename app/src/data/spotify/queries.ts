@@ -49,6 +49,7 @@ export interface SpotifyRows {
 class PlaylistJob {
   state: SpotifyRows = { status: 'loading', error: null, rows: [], total: 0, matching: 0 };
   private source: SpotifyTrack[] = [];
+  private offset = 0;
   private readonly listeners = new Set<() => void>();
   private fetching = false;
   private readonly inFlight = new Set<number>();
@@ -74,19 +75,23 @@ class PlaylistJob {
   }
 
   private start() {
-    if (this.state.status === 'loading' && !this.fetching && !this.source.length) {
+    if (this.state.status === 'loading' && !this.fetching) {
       this.fetching = true;
-      fetchSpotifyTracks(this.playlistId, (soFar, total) => {
+      const onPage = (soFar: SpotifyTrack[], total: number, offset: number) => {
         this.source = soFar;
+        this.offset = offset;
         // Rows already matched keep their match; new ones join as pending.
         const rows = soFar.map((t, i) => this.state.rows[i] ?? pendingTrack(t));
         this.emit({ rows, total });
         this.pump();
-      })
-        .then(() => this.emit({ status: 'ready' }))
-        .catch((error: unknown) => this.emit({ status: this.source.length ? 'ready' : 'error', error }))
+      };
+      // GRIFFIN: a later page that fails is an error too, with the rows so far kept: the list isn't whole.
+      fetchSpotifyTracks(this.playlistId, onPage, { tracks: this.source, offset: this.offset })
+        .then(
+          () => this.emit({ status: 'ready' }),
+          (error: unknown) => this.emit({ status: 'error', error }),
+        )
         .finally(() => (this.fetching = false));
-      return;
     }
     this.pump();
   }

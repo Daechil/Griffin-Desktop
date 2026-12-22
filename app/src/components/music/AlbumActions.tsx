@@ -1,5 +1,6 @@
 import { ChevronRight, MoreHorizontal, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import {
   AddToPlaylistIcon,
@@ -76,6 +77,12 @@ const KIND_KEYS = {
   },
 } satisfies Record<string, Record<string, I18nKey>>;
 
+/** Why a list isn't whole yet, and how to try again if that is because a page failed. */
+export interface Incomplete {
+  reason: string;
+  onRetry?: () => void;
+}
+
 /** Sort and in-list search, shared by the album and playlist pages. */
 export function useTrackListControls(tracks: Track[]) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -118,18 +125,25 @@ export function useTrackListControls(tracks: Track[]) {
   };
 }
 
-/** Apple-style batch download row inside Album ⋯ menu: live progress + tap-to-cancel, or Downloaded + Remove. */
+/**
+ * Apple-style batch download row inside Album ⋯ menu: live progress + tap-to-cancel, or Downloaded + Remove.
+ * GRIFFIN: a playlist only says Downloaded: its songs may have been saved on their own or for another list.
+ */
 function AlbumDownloadMenuRow({
   albumId,
   albumTitle,
   playableTracks,
-  loading,
+  kind,
+  incomplete,
+  onDownload,
   onClose,
 }: {
   albumId: string;
   albumTitle: string;
   playableTracks: Track[];
-  loading: boolean;
+  kind: 'album' | 'playlist';
+  incomplete: Incomplete | null;
+  onDownload: (tracks: Track[]) => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -152,11 +166,18 @@ function AlbumDownloadMenuRow({
   // GRIFFIN: songs being saved by another action aren't this button's to start.
   const remainingCount = songsToDownload(uniqueTracks, { downloaded, active }).length;
 
+  // GRIFFIN: each saved file is looked for once while the menu is open, and not before the list is whole.
+  const verified = useRef(new Set<string>());
+  const settled = !incomplete && !batch;
   useEffect(() => {
-    const existingIds = uniqueTracks.filter((t) => t.videoId in downloaded).map((t) => t.videoId);
-    if (!existingIds.length) return;
-    void Promise.all(existingIds.map((id) => verifyDownloadedTrack(id)));
-  }, [uniqueTracks, downloaded]);
+    if (!settled) return;
+    for (const { videoId } of uniqueTracks) {
+      const path = downloaded[videoId];
+      if (!path || verified.current.has(path)) continue;
+      verified.current.add(path);
+      void verifyDownloadedTrack(videoId);
+    }
+  }, [uniqueTracks, downloaded, settled]);
 
   useEffect(() => {
     if (batch) {
@@ -199,9 +220,9 @@ function AlbumDownloadMenuRow({
   }
 
   // Not before the whole list is in: "all" would mean the pages loaded so far.
-  if (loading) {
+  if (incomplete) {
     return (
-      <MenuItem icon={<DownloadIcon size={17} />} description={t('page.playlistLoadingMore')} disabled onSelect={() => {}}>
+      <MenuItem icon={<DownloadIcon size={17} />} description={incomplete.reason} disabled onSelect={() => {}}>
         {t('albumActions.downloadAll')}
       </MenuItem>
     );
@@ -215,7 +236,8 @@ function AlbumDownloadMenuRow({
             <DownloadedIcon size={17} />
           </span>
         }
-        trailing={<span className="type-caption-1 font-medium text-primary">{t('common.remove')}</span>}
+        disabled={kind === 'playlist'}
+        trailing={kind === 'album' && <span className="type-caption-1 font-medium text-primary">{t('common.remove')}</span>}
         onSelect={() => {
           onClose();
           void removeAlbumDownloads(albumTitle, uniqueTracks);
@@ -231,7 +253,7 @@ function AlbumDownloadMenuRow({
       icon={<DownloadIcon size={17} />}
       description={remainingCount > 0 && remainingCount < uniqueTracks.length ? t('albumActions.remaining', { remaining: remainingCount, total: uniqueTracks.length }) : null}
       disabled={remainingCount === 0}
-      onSelect={() => void downloadAlbum(albumId, albumTitle, uniqueTracks)}
+      onSelect={() => onDownload(uniqueTracks)}
     >
       {uniqueTracks.length > 0 && remainingCount === 0 ? t('albumActions.downloading') : t('albumActions.downloadAll')}
     </MenuItem>
@@ -244,7 +266,9 @@ function AlbumMenuItems({
   playableTracks,
   context,
   shareUrl,
-  loading,
+  kind,
+  incomplete,
+  onDownload,
   onClose,
 }: {
   albumId: string;
@@ -252,7 +276,9 @@ function AlbumMenuItems({
   playableTracks: Track[];
   context: ListContext;
   shareUrl: string;
-  loading: boolean;
+  kind: 'album' | 'playlist';
+  incomplete: Incomplete | null;
+  onDownload: (tracks: Track[]) => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -264,7 +290,7 @@ function AlbumMenuItems({
     [playableTracks],
   );
 
-  if (view === 'playlists') {
+  if (view === 'playlists' && !incomplete) {
     return <PlaylistChoices videoId={addableIds} onDone={onClose} onBack={() => setView('main')} />;
   }
 
@@ -272,7 +298,15 @@ function AlbumMenuItems({
 
   return (
     <>
-      {signedIn && !loading && addableIds.length > 0 && (
+      {incomplete?.onRetry && (
+        <>
+          <MenuItem description={incomplete.reason} onSelect={incomplete.onRetry}>
+            {t('common.retry')}
+          </MenuItem>
+          <MenuSeparator />
+        </>
+      )}
+      {signedIn && !incomplete && addableIds.length > 0 && (
         <>
           <MenuItem
             icon={<AddToPlaylistIcon size={17} />}
@@ -286,7 +320,7 @@ function AlbumMenuItems({
       )}
       <MenuItem
         icon={<PlayNextIcon size={17} />}
-        disabled={loading || playableTracks.length === 0}
+        disabled={!!incomplete || playableTracks.length === 0}
         onSelect={() => {
           onClose();
           if (playNext(playableTracks, context.source)) toast(t('albumActions.playingNextToast'));
@@ -296,7 +330,7 @@ function AlbumMenuItems({
       </MenuItem>
       <MenuItem
         icon={<PlayLastIcon size={17} />}
-        disabled={loading || playableTracks.length === 0}
+        disabled={!!incomplete || playableTracks.length === 0}
         onSelect={() => {
           onClose();
           if (addToQueue(playableTracks, context.source)) toast(t('albumActions.addedToQueueToast'));
@@ -309,7 +343,9 @@ function AlbumMenuItems({
         albumId={albumId}
         albumTitle={albumTitle}
         playableTracks={playableTracks}
-        loading={loading}
+        kind={kind}
+        incomplete={incomplete}
+        onDownload={onDownload}
         onClose={onClose}
       />
       <MenuSeparator />
@@ -346,7 +382,7 @@ export function AlbumActions({
   onCloseSearch,
   kind = 'album',
   shareUrl = albumShareUrl(albumId),
-  loading = false,
+  incomplete = null,
   onMenuOpenChange,
 }: {
   albumId: string;
@@ -364,8 +400,8 @@ export function AlbumActions({
   onCloseSearch: () => void;
   kind?: 'album' | 'playlist';
   shareUrl?: string;
-  /** The list is still arriving: whole-list actions wait for it. */
-  loading?: boolean;
+  /** Part of the list is missing: whole-list actions wait for it. */
+  incomplete?: Incomplete | null;
   onMenuOpenChange?: (open: boolean) => void;
 }) {
   const t = useT();
@@ -384,6 +420,15 @@ export function AlbumActions({
   );
   const batchFraction = collectionDownloadProgress(batch, activeDownloads);
   const batchPct = Math.round(batchFraction * 100);
+
+  // GRIFFIN: a playlist can be thousands of songs, so its download says how many it would be and asks first.
+  const [toDownload, setToDownload] = useState<Track[] | null>(null);
+  const downloadCount = useDownloads((s) => (toDownload ? songsToDownload(toDownload, s).length : 0));
+  const onDownload = (tracks: Track[]) => {
+    if (kind === 'album') return void downloadAlbum(albumId, albumTitle, tracks);
+    closeMore();
+    setToDownload(tracks);
+  };
 
   const menuOpen = moreAnchor !== null;
   useEffect(() => onMenuOpenChange?.(menuOpen), [menuOpen, onMenuOpenChange]);
@@ -554,10 +599,27 @@ export function AlbumActions({
             playableTracks={playableTracks}
             context={context}
             shareUrl={shareUrl}
-            loading={loading}
+            kind={kind}
+            incomplete={incomplete}
+            onDownload={onDownload}
             onClose={closeMore}
           />
         </Menu>
+      )}
+      {toDownload && (
+        <ConfirmDialog
+          title={t('albumActions.downloadConfirmTitle')}
+          confirmLabel={t('trackMenu.download')}
+          onCancel={() => setToDownload(null)}
+          onConfirm={() => {
+            setToDownload(null);
+            void downloadAlbum(albumId, albumTitle, toDownload);
+          }}
+        >
+          {downloadCount === 1
+            ? t('albumActions.downloadConfirmBodyOne', { title: albumTitle })
+            : t('albumActions.downloadConfirmBody', { title: albumTitle, count: downloadCount })}
+        </ConfirmDialog>
       )}
     </>
   );
