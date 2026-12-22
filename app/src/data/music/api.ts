@@ -54,22 +54,29 @@ async function orEnd<T>(nextPage: () => Promise<Paged<T>>, empty: T): Promise<Pa
   }
 }
 
+const MAX_CONSECUTIVE_EMPTY_HOME_PAGES = 3;
+
 // GRIFFIN: upstream BitChord-PC e640f5ab + 1e5e0f4e (parse /browse directly to tolerate MusicGridCarouselShelfView)
 async function homeBrowse(
   yt: Awaited<ReturnType<typeof getMusicClient>>,
   args: { browseId: 'FEmusic_home' } | { continuation: string },
+  state: { emptyStreak: number; seenTokens: ReadonlySet<string> },
 ): Promise<Paged<Shelf[]>> {
   const response = await yt.actions.execute('/browse', { ...args, client: 'YTMUSIC', parse: true });
   const { shelves, continuation } = mapHomeResponse(response);
-  return {
-    data: shelves,
-    next: continuation ? () => orEnd(() => homeBrowse(yt, { continuation }), []) : null,
-  };
+  const emptyStreak = shelves.length === 0 ? state.emptyStreak + 1 : 0;
+  let next: (() => Promise<Paged<Shelf[]>>) | null = null;
+  if (continuation && emptyStreak < MAX_CONSECUTIVE_EMPTY_HOME_PAGES && !state.seenTokens.has(continuation)) {
+    const seenTokens = new Set(state.seenTokens);
+    seenTokens.add(continuation);
+    next = () => orEnd(() => homeBrowse(yt, { continuation }, { emptyStreak, seenTokens }), []);
+  }
+  return { data: shelves, next };
 }
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
   const yt = await getMusicClient();
-  return homeBrowse(yt, { browseId: 'FEmusic_home' });
+  return homeBrowse(yt, { browseId: 'FEmusic_home' }, { emptyStreak: 0, seenTokens: new Set() });
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */

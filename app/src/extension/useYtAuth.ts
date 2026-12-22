@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { notifyManager, useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { DetectedExtension, YtAuthState } from '@bitchord/shared/bridge';
 import { queryClient } from '@/lib/queryClient';
@@ -51,7 +51,8 @@ export function noteMusicIdentity(identity: string): void {
 
 function resetMusic(): void {
   musicIdentity = null;
-  void queryClient.cancelQueries({ queryKey: ['music'] }).then(() => queryClient.resetQueries({ queryKey: ['music'] }));
+  // Query.reset() silently cancels any in-flight fetch synchronously and clears stale data before refetching.
+  void queryClient.resetQueries({ queryKey: ['music'] });
 }
 
 /**
@@ -60,13 +61,16 @@ function resetMusic(): void {
  * feed, the library, playlists, and the resolver's verdicts.
  */
 function adopt(state: YtAuthState): void {
-  queryClient.setQueryData(ytAuthQueryKey, state);
   const identity = identityOf(state);
+  // Batch auth update + music reset so feed pages never flash a wrong state between the two.
+  notifyManager.batch(() => {
+    queryClient.setQueryData(ytAuthQueryKey, state);
+    if (musicIdentity !== null && identity !== musicIdentity) resetMusic();
+  });
   if (lastIdentity !== null && identity !== lastIdentity) {
     // Loaded on demand: the resolver pulls in BotGuard, which the shell shouldn't.
     void import('@/playback/youtube/resolver').then((m) => m.onSessionChanged());
   }
-  if (musicIdentity !== null && identity !== musicIdentity) resetMusic();
   lastIdentity = identity;
 }
 
@@ -85,7 +89,10 @@ export async function ensureYtAuth(): Promise<YtAuthState> {
   return queryClient.fetchQuery({ queryKey: ytAuthQueryKey, queryFn: () => readAuth(false), staleTime: 30_000 });
 }
 
-export type YtAuthStatus = { state: 'checking' } | { state: 'unavailable' } | { state: 'ready'; auth: YtAuthState };
+export type YtAuthStatus =
+  | { state: 'checking' }
+  | { state: 'unavailable' }
+  | { state: 'ready'; auth: YtAuthState; unreadable?: boolean };
 
 export function useYtAuth(): YtAuthStatus {
   const extension = useExtension();
@@ -109,7 +116,7 @@ export function useYtAuth(): YtAuthStatus {
 
   if (extension.state === 'checking' || (enabled && query.isPending)) return { state: 'checking' };
   if (!enabled) return { state: 'unavailable' };
-  return { state: 'ready', auth: query.data ?? SIGNED_OUT };
+  return { state: 'ready', auth: query.data ?? SIGNED_OUT, ...(query.isError && { unreadable: true }) };
 }
 
 /** Switches the channel requests act as. */

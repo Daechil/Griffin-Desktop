@@ -9,18 +9,31 @@ import { AccountButton } from '@/shell/AccountButton';
  * signed out it offers the sign-in, otherwise a retry. [skeleton] stands in
  * while the answer isn't final yet (a fetch in flight, or auth still unread).
  */
-export function EmptyFeed({ pending, skeleton, onRetry }: { pending: boolean; skeleton: ReactNode; onRetry: () => void }) {
+export function EmptyFeed({
+  pending,
+  skeleton,
+  onRetry,
+  failed = false,
+}: {
+  pending: boolean;
+  skeleton: ReactNode;
+  onRetry: () => void;
+  failed?: boolean;
+}) {
   const t = useT();
   const status = useYtAuth();
-  if (pending || status.state === 'checking') return skeleton;
-  if (status.state === 'ready' && !status.auth.signedIn) {
-    return (
-      <EmptyState title={t('states.emptyFeedSignInTitle')} detail={t('states.emptyFeedSignInDetail')}>
-        <div className="mt-3 flex w-full justify-center">
-          <AccountButton />
-        </div>
-      </EmptyState>
-    );
+  if (pending) return skeleton;
+  if (!failed) {
+    if (status.state === 'checking') return skeleton;
+    if (status.state === 'ready' && !status.unreadable && !status.auth.signedIn) {
+      return (
+        <EmptyState title={t('states.emptyFeedSignInTitle')} detail={t('states.emptyFeedSignInDetail')}>
+          <div className="mt-3 flex w-full justify-center">
+            <AccountButton />
+          </div>
+        </EmptyState>
+      );
+    }
   }
   return (
     <EmptyState title={t('states.emptyFeedTitle')} detail={t('states.emptyFeedDetail')}>

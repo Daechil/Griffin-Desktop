@@ -7,6 +7,7 @@ import { EmptyFeed } from '@/griffin/EmptyFeed';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
 import { NewSkeleton } from '@/skeletons/PageSkeletons';
+import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
 
 /** New: YouTube Music's Explore (new albums and singles, trending, new videos). */
 export default function NewPage() {
@@ -36,7 +37,11 @@ export default function NewPage() {
       <PageHeader title={t('nav.new')} />
       <Shelves shelves={explore.data} />
       {explore.data.length === 0 && (
-        <EmptyFeed pending={explore.isFetching} skeleton={<NewSkeleton />} onRetry={() => void explore.refetch()} />
+        <EmptyFeed
+          pending={explore.isFetching}
+          skeleton={<ShelfSkeleton kind="square" />}
+          onRetry={() => void explore.refetch()}
+        />
       )}
     </>
   );

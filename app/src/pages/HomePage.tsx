@@ -81,7 +81,7 @@ export default function HomePage() {
     });
   // GRIFFIN: an empty page with a continuation isn't final; the sentinel below asks for the next one.
   const empty = shelves.length === 0;
-  const awaitingMore = empty && home.hasNextPage && !home.isFetchNextPageError;
+  const awaitingMore = empty && (home.isFetchingNextPage || (home.hasNextPage && !home.isFetchNextPageError));
   return (
     <>
       <PageHeader title={t('nav.home')} />
@@ -91,7 +91,8 @@ export default function HomePage() {
         <EmptyFeed
           pending={home.isFetching}
           skeleton={<ShelfSkeleton kind="square" />}
-          onRetry={() => void home.refetch()}
+          failed={home.isFetchNextPageError}
+          onRetry={() => void (home.isFetchNextPageError ? home.fetchNextPage() : home.refetch())}
         />
       )}
       <div ref={sentinel} />

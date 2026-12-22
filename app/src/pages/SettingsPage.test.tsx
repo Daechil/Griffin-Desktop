@@ -32,6 +32,7 @@ vi.mock('@/party/useParty', () => ({
   useParty: () => ({ code: null }),
 }));
 
+import { resetSoftwareUpdateForTests } from '@/shell/softwareUpdate';
 import SettingsPage from './SettingsPage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSoftwareUpdateForTests();
   vi.restoreAllMocks();
 });
 

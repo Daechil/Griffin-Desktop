@@ -408,4 +408,95 @@ describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
     expect(page2.data.length).toBe(1);
     expect(page2.next).toBeNull();
   });
+
+  it('stops fetchHome after 3 consecutive empty pages even when continuations keep arriving (P2-1)', async () => {
+    const emptyFirst = (token: string) => ({
+      contents: {
+        is_node: true,
+        item: () => ({ type: 'SectionList', contents: [], continuation: token }),
+      },
+    });
+    const emptyNext = (token: string) => ({
+      continuation_contents: { contents: [], continuation: token },
+    });
+
+    const executeMock = vi
+      .fn()
+      .mockResolvedValueOnce(emptyFirst('tok-1'))
+      .mockResolvedValueOnce(emptyNext('tok-2'))
+      .mockResolvedValueOnce(emptyNext('tok-3'));
+    mocks.getMusicClient.mockResolvedValue({ actions: { execute: executeMock } });
+
+    const p1 = await fetchHome();
+    expect(p1.data).toEqual([]);
+    expect(p1.next).not.toBeNull();
+
+    const p2 = await p1.next!();
+    expect(p2.data).toEqual([]);
+    expect(p2.next).not.toBeNull();
+
+    const p3 = await p2.next!();
+    expect(p3.data).toEqual([]);
+    expect(p3.next).toBeNull();
+    expect(executeMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops fetchHome immediately when a continuation token repeats (P2-1)', async () => {
+    const executeMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        contents: {
+          is_node: true,
+          item: () => ({ type: 'SectionList', contents: [], continuation: 'tok-repeat' }),
+        },
+      })
+      .mockResolvedValueOnce({
+        continuation_contents: { contents: [], continuation: 'tok-repeat' },
+      });
+    mocks.getMusicClient.mockResolvedValue({ actions: { execute: executeMock } });
+
+    const p1 = await fetchHome();
+    expect(p1.next).not.toBeNull();
+
+    const p2 = await p1.next!();
+    expect(p2.data).toEqual([]);
+    expect(p2.next).toBeNull();
+    expect(executeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps shelves and resets the empty streak when a later page within the limit has content (P2-1)', async () => {
+    const homeFixture = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../fixtures/innertube/browse-home.json'), 'utf8'),
+    );
+    const carousel =
+      homeFixture.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents[0];
+    const pageWithShelf = Parser.parseResponse({
+      continuationContents: {
+        sectionListContinuation: {
+          contents: [carousel],
+          continuations: [{ nextContinuationData: { continuation: 'tok-after-shelf' } }],
+        },
+      },
+    } as never);
+
+    const executeMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        contents: {
+          is_node: true,
+          item: () => ({ type: 'SectionList', contents: [], continuation: 'tok-1' }),
+        },
+      })
+      .mockResolvedValueOnce({
+        continuation_contents: { contents: [], continuation: 'tok-2' },
+      })
+      .mockResolvedValueOnce(pageWithShelf);
+    mocks.getMusicClient.mockResolvedValue({ actions: { execute: executeMock } });
+
+    const p1 = await fetchHome();
+    const p2 = await p1.next!();
+    const p3 = await p2.next!();
+    expect(p3.data.length).toBeGreaterThan(0);
+    expect(p3.next).not.toBeNull();
+  });
 });
