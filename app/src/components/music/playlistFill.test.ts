@@ -154,6 +154,21 @@ describe('a long playlist', () => {
     expect(queued()).toEqual(ids('H', 4));
   });
 
+  it('adds nothing more once the list itself has changed', async () => {
+    const pl = seed('ED', 3);
+    playList(pl.first, 0, context('ED'));
+    await pl.fail(1);
+    // Its first song was removed meanwhile, so every page has moved up by one.
+    queryClient.setQueryData(playlistQuery('ED').queryKey, {
+      pages: [{ header: null, tracks: [track('ED-0b'), track('ED-1a')], next: async () => ({ data: [track('ED-1b'), track('ED-2a')], next: null }) }],
+      pageParams: [null],
+    });
+    resumePlaylistFill('ED');
+    await flush();
+    expect(playlistCachedTracks('ED')).toHaveLength(4);
+    expect(queued()).toEqual(ids('ED', 1));
+  });
+
   it('adds nothing of the next account’s list after an account change', async () => {
     noteMusicIdentity('account-a');
     const mine = seed('LM', 4);
@@ -206,6 +221,27 @@ describe('a page joining the queue', () => {
     usePlayer.getState().move(1, 3);
     expect(append('c3')).toBe(true);
     expect(queued()).toEqual(['now', 'c1', 'c2', 'mine', 'c3']);
+  });
+
+  it.each([
+    ['up its section', 2, ['now', 'c1', 'auto2', 'c2']],
+    ['ahead of the list', 1, ['now', 'auto2', 'c1', 'c2']],
+  ])('keeps an AutoPlay song moved %s, and none of the others', (_, to, expected) => {
+    usePlayer.setState({ index: 0, queue: [row('now'), row('c1'), row('auto1', 'autoplay'), row('auto2', 'autoplay')] });
+    usePlayer.getState().move(3, to);
+    // Under its own heading there are only AutoPlay's own picks.
+    const { queue } = usePlayer.getState();
+    expect(queue.slice(queue.findIndex((e) => e.tier === 'autoplay')).map((e) => e.track.videoId)).toEqual(['auto1']);
+    expect(append('c2')).toBe(true);
+    expect(queued()).toEqual(expected);
+  });
+
+  it('brings a list song moved in among AutoPlay’s back to the list', () => {
+    usePlayer.setState({ index: 0, queue: [row('now'), row('c1'), row('auto1', 'autoplay'), row('auto2', 'autoplay')] });
+    usePlayer.getState().move(1, 2);
+    expect(queued()).toEqual(['now', 'auto1', 'c1', 'auto2']);
+    expect(append('c2')).toBe(true);
+    expect(queued()).toEqual(['now', 'c1', 'c2']);
   });
 
   it('shuffled, mixes in only the new songs, behind a row that was moved', () => {

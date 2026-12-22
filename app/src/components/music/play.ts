@@ -10,7 +10,8 @@ let playlistFill: { id: string; run: () => void } | null = null;
 /**
  * Feeds the queue the pages the list didn't have yet. Only for the whole loaded
  * list, in its own order unless shuffled: a sorted or filtered one is left as it
- * is. Ends for good once something else plays, a radio starts or the account changes.
+ * is. Ends for good once something else plays, a radio starts, the account changes, or the
+ * list itself does: its next page then no longer follows what is queued.
  */
 function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered: boolean): void {
   playlistFill = null;
@@ -27,11 +28,13 @@ function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered:
   };
   const generation = queueGeneration();
   const epoch = musicCacheEpoch();
-  const wanted = () => generation === queueGeneration() && epoch === musicCacheEpoch() && canExtendQueue() && holdsSource();
-  let fed = cached.length;
+  let edited = false;
+  const wanted = () => !edited && generation === queueGeneration() && epoch === musicCacheEpoch() && canExtendQueue() && holdsSource();
+  let fed = cached;
   const feed = (all: Track[]) => {
-    if (!wanted() || all.length <= fed) return;
-    if (usePlayer.getState().appendContextTracks(prepareTracks(all.slice(fed), context), source, fed)) fed = all.length;
+    edited ||= fed.some((t, i) => all[i]?.videoId !== t.videoId);
+    if (!wanted() || all.length <= fed.length) return;
+    if (usePlayer.getState().appendContextTracks(prepareTracks(all.slice(fed.length), context), source, fed.length)) fed = all;
   };
   playlistFill = { id, run: () => void loadWholePlaylist(id, wanted, feed) };
   playlistFill.run();

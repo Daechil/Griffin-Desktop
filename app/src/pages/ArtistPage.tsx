@@ -196,8 +196,10 @@ function useLatestRelease(item: MusicItem): {
           playlist.data ??
           (ready && item.id ? await queryClient.ensureInfiniteQueryData(playlistQuery(item.id)) : null);
         const firstPage = data?.pages[0];
-        if (firstPage?.tracks.length) {
-          playList(firstPage.tracks, 0, {
+        // GRIFFIN: every page loaded so far; the rest follow as it plays.
+        const tracks = data?.pages.flatMap((page) => page.tracks) ?? [];
+        if (firstPage && tracks.length) {
+          playList(tracks, 0, {
             source: { title: item.title, type: 'playlist', id: item.id },
             fallbackArtwork: firstPage.header?.thumbnail ?? item.thumbnail,
             fallbackArtists: firstPage.header?.artists?.length ? firstPage.header.artists : item.artists,

@@ -1005,10 +1005,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       let at = Math.max(-1, ...canonical.values());
       for (const entry of added) canonical.set(entry.entryId, ++at);
     }
-    // What's queued keeps its order. AutoPlay's picks at the end give way: it tops up
-    // again once the playlist really ends.
-    const upcoming = queue.slice(index + 1);
-    const kept = upcoming.slice(0, upcoming.findLastIndex((e) => e.tier !== 'autoplay') + 1);
+    // What's queued keeps its order. AutoPlay's picks give way: it tops up again once the
+    // playlist really ends.
+    const kept = queue.slice(index + 1).filter((e) => e.tier !== 'autoplay');
     // Shuffled, the new songs mix into what's left, behind the next one (it may already be
     // fetched or blending) and behind anything the listener queued or moved.
     const fixed = Math.max(1, kept.findLastIndex((e) => e.tier === 'user' || movedRows.has(e.entryId)) + 1);
@@ -1169,7 +1168,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     if (from <= index || to <= index || from >= queue.length || to >= queue.length || from === to || phoneQueueKept()) return;
     const next = [...queue];
     const [entry] = next.splice(from, 1);
-    next.splice(to, 0, entry!);
+    // GRIFFIN: an AutoPlay pick put somewhere by hand is the listener's own from then on.
+    next.splice(to, 0, entry!.tier === 'autoplay' ? { ...entry!, tier: 'user' } : entry!);
     movedRows.add(entry!.entryId);
     set({ queue: next });
     intent();
