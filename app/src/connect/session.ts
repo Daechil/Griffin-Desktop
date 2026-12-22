@@ -134,13 +134,19 @@ const connected = () => useConnect.getState().snapshot?.devices.filter((d) => d.
 
 // ---- This computer sending its music to a phone --------------------------------------------
 
+/** GRIFFIN: the choices of who plays, numbered, and the last one carried out: an earlier one that arrives after it is undone. */
+let chosen = 0;
+let settled = 0;
+
 /** Hands what plays here to [id] and becomes its remote. */
 export async function transferTo(id: string) {
   const { queue, index, status, repeat } = usePlayer.getState();
   const device = deviceOf(id);
   if (!device?.connected) return;
+  const choice = ++chosen;
   if (index < 0 || !queue[index]) {
     // Nothing here to send: just become its remote.
+    settled = choice;
     enterRemote(id);
     return;
   }
@@ -157,7 +163,13 @@ export async function transferTo(id: string) {
     playing: status === 'playing' || status === 'loading' || status === 'buffering',
     repeat,
   };
-  if (!(await send(id, load))) return toast(i18nT('devices.couldntReach', { name: device.name }));
+  const reached = await send(id, load);
+  if (choice < settled) {
+    if (reached && useConnect.getState().remote !== id) void send(id, { t: 'release', stop: true });
+    return;
+  }
+  if (!reached) return toast(i18nT('devices.couldntReach', { name: device.name }));
+  settled = choice;
   connectPlayer.pause();
   servingFor = null;
   enterRemote(id);
@@ -252,6 +264,7 @@ export function takeBack() {
   const device = deviceOf(id);
   // GRIFFIN: a song that can't play here goes on where it is.
   if (device?.state?.track && !playableOf(device)) return toast(i18nT('devices.cantPlayHere'));
+  settled = ++chosen; // GRIFFIN
   void send(id, { t: 'release', stop: true });
   leaveRemote(device?.state?.playing ?? true);
 }

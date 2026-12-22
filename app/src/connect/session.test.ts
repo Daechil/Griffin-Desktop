@@ -17,10 +17,18 @@ const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement;
 /** What was sent to the phones. */
 const sent = vi.hoisted(() => [] as { to: string; message: SessionMessage }[]);
 /** Lets the test speak for the phones. */
-const network = vi.hoisted(() => ({ reachable: true, say: null as unknown as (event: ConnectEvent) => void }));
+const network = vi.hoisted(() => ({
+  reachable: true,
+  /** Loads to this phone arrive only once that is done. */
+  slow: {} as Record<string, Promise<void> | undefined>,
+  say: null as unknown as (event: ConnectEvent) => void,
+}));
 
 vi.hoisted(() => {
-  const send = async (to: string, message: SessionMessage) => network.reachable && !!sent.push({ to, message });
+  const send = async (to: string, message: SessionMessage) => {
+    if (message.t === 'load' && network.slow[to]) await network.slow[to];
+    return network.reachable && !!sent.push({ to, message });
+  };
   const onEvent = (callback: (event: ConnectEvent) => void) => {
     network.say = callback;
     return () => {};
@@ -126,6 +134,7 @@ beforeEach(() => {
   loads.length = 0;
   sent.length = 0;
   network.reachable = true;
+  network.slow = {};
   api.fetchAudioVersion.mockReset();
   api.fetchRadio.mockReset();
   for (const { audio } of engines) audio.pause();
@@ -485,6 +494,22 @@ describe('music moved from one phone to another', () => {
     expect(useConnect.getState().remote).toBe('phone');
     expect(released()).toEqual([]);
     expect(sources()).toEqual(new Set(['Phone']));
+  });
+
+  it.each([
+    ['another phone', () => transferTo('phone'), 'phone', ['tablet']],
+    ['this computer', () => takeBack(), null, ['phone', 'tablet']],
+    ['that phone again', () => ((network.slow = {}), transferTo('tablet')), 'tablet', ['phone']],
+  ])('goes to the last one chosen, %s, when an earlier one answers late', async (_, choose, playedBy, stopped) => {
+    const slow = deferred<void>();
+    await transferTo('phone');
+    network.slow = { tablet: slow.promise };
+    const first = transferTo('tablet');
+    await choose();
+    slow.resolve();
+    await first;
+    expect(useConnect.getState().remote).toBe(playedBy);
+    expect(released()).toEqual(stopped);
   });
 
   it('keeps its rows while the same phone goes on', async () => {
