@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -42,4 +42,25 @@ describe('appPaths packaged dev-mode guard (B3)', () => {
     expect(isDevPaths()).toBe(false);
     expect(appRoot()).toBe(join(state.musicDir, 'Griffin'));
   });
+});
+
+describe('appRoot --music-dir override', () => {
+  const originalArgv = process.argv.slice();
+  afterEach(() => {
+    process.argv = originalArgv.slice();
+  });
+
+  it('redirects the app folder to an absolute --music-dir', () => {
+    const dir = resolve('isolated-music');
+    process.argv = ['Griffin.exe', `--music-dir=${dir}`];
+    expect(appRoot()).toBe(join(dir, 'Griffin'));
+  });
+
+  it.each(['--music-dir=relative\\music', '--music-dir=', '--music-dir'])(
+    'refuses %s instead of silently using the real Music folder',
+    (arg) => {
+      process.argv = ['Griffin.exe', arg];
+      expect(() => appRoot()).toThrow(/--music-dir/);
+    },
+  );
 });

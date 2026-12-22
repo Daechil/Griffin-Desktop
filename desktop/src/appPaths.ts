@@ -1,6 +1,6 @@
 import { app } from 'electron';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 // GRIFFIN: reuse packaged dev-mode guard so --dev cannot redirect paths in packaged builds (B3).
 import { isDevModeAllowed } from './griffin/ipcSecurity';
@@ -13,10 +13,25 @@ export function isDevPaths(): boolean {
 
 export const DEV = isDevPaths();
 
+const MUSIC_DIR_SWITCH = '--music-dir';
+
+/**
+ * GRIFFIN: the Music directory, or `--music-dir=<absolute path>` so tests can
+ * redirect every write. A switch that can't be honoured throws: falling back
+ * would write to the user's real folder.
+ */
+function musicDir(): string {
+  const arg = process.argv.find((a) => a === MUSIC_DIR_SWITCH || a.startsWith(`${MUSIC_DIR_SWITCH}=`));
+  if (arg === undefined) return app.getPath('music');
+  const dir = arg.slice(MUSIC_DIR_SWITCH.length + 1);
+  if (!isAbsolute(dir)) throw new Error(`${MUSIC_DIR_SWITCH}=<path> needs an absolute path`);
+  return dir;
+}
+
 /** The app's own folder in the user's Music directory. */
 export function appRoot(): string {
   // GRIFFIN: keep downloads and config under Music/Griffin (or Music/Griffin-Dev when unpackaged + --dev).
-  return join(app.getPath('music'), isDevPaths() ? GRIFFIN_BRAND.musicDevDirName : GRIFFIN_BRAND.musicDirName);
+  return join(musicDir(), isDevPaths() ? GRIFFIN_BRAND.musicDevDirName : GRIFFIN_BRAND.musicDirName);
 }
 
 /** The subfolders created inside it on first run. */
