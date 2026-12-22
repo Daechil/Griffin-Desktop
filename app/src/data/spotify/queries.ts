@@ -49,10 +49,11 @@ export interface SpotifyRows {
 class PlaylistJob {
   state: SpotifyRows = { status: 'loading', error: null, rows: [], total: 0, matching: 0 };
   private source: SpotifyTrack[] = [];
-  private offset = 0;
+  /** GRIFFIN: the rows looked up so far, by Spotify id: an answer finds its song wherever that is by now. */
+  private readonly found = new Map<string, Track>();
   private readonly listeners = new Set<() => void>();
   private fetching = false;
-  private readonly inFlight = new Set<number>();
+  private readonly inFlight = new Set<string>();
 
   constructor(private readonly playlistId: string) {}
 
@@ -68,8 +69,11 @@ class PlaylistJob {
     this.listeners.forEach((l) => l());
   }
 
+  /** GRIFFIN: reads the list again from its first page: it may have changed since, so old and new pages don't add up. */
   retry() {
     if (this.state.status !== 'error') return;
+    // Songs that weren't found may just have failed to load; the ones that were are kept.
+    for (const [id, row] of this.found) if (row.unavailable) this.found.delete(id);
     this.emit({ status: 'loading', error: null });
     this.start();
   }
@@ -77,16 +81,16 @@ class PlaylistJob {
   private start() {
     if (this.state.status === 'loading' && !this.fetching) {
       this.fetching = true;
-      const onPage = (soFar: SpotifyTrack[], total: number, offset: number) => {
+      const onPage = (soFar: SpotifyTrack[], total: number) => {
         this.source = soFar;
-        this.offset = offset;
-        // Rows already matched keep their match; new ones join as pending.
-        const rows = soFar.map((t, i) => this.state.rows[i] ?? pendingTrack(t));
+        // Rows already matched keep their match; new ones join as pending. A copy each: a song that is
+        // in the list twice is found by its own row.
+        const rows = soFar.map((t) => ({ ...(this.found.get(t.id) ?? pendingTrack(t)) }));
         this.emit({ rows, total });
         this.pump();
       };
       // GRIFFIN: a later page that fails is an error too, with the rows so far kept: the list isn't whole.
-      fetchSpotifyTracks(this.playlistId, onPage, { tracks: this.source, offset: this.offset })
+      fetchSpotifyTracks(this.playlistId, onPage)
         .then(
           () => this.emit({ status: 'ready' }),
           (error: unknown) => this.emit({ status: 'error', error }),
@@ -99,20 +103,19 @@ class PlaylistJob {
   /** Keeps up to MATCH_PARALLELISM lookups going, in order, while someone is looking. */
   private pump() {
     while (this.inFlight.size < MATCH_PARALLELISM && this.listeners.size > 0) {
-      const index = this.state.rows.findIndex((r, i) => r.unavailable === 'matching' && !this.inFlight.has(i));
+      const index = this.state.rows.findIndex((r, i) => r.unavailable === 'matching' && !this.inFlight.has(this.source[i]!.id));
       if (index < 0) return;
-      this.inFlight.add(index);
       const track = this.source[index]!;
+      this.inFlight.add(track.id);
       void matchToYouTube(track)
         .catch(() => null)
         .then((found) => {
-          const rows = [...this.state.rows];
-          // GRIFFIN: a copy each: a song that is in the list twice is found by its own row.
-          rows[index] = found ? { ...found } : pendingTrack(track, 'missing');
-          this.emit({ rows });
+          const row = found ?? pendingTrack(track, 'missing');
+          this.found.set(track.id, row);
+          this.emit({ rows: this.state.rows.map((r, i) => (this.source[i]!.id === track.id ? { ...row } : r)) });
         })
         .finally(() => {
-          this.inFlight.delete(index);
+          this.inFlight.delete(track.id);
           this.pump();
         });
     }

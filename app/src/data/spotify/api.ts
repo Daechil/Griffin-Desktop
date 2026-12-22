@@ -34,22 +34,20 @@ export function fetchSpotifyPlaylistInfo(playlistId: string) {
   return bridge().call('spotify.playlist', { playlistId }, { timeoutMs: 30_000 });
 }
 
-/**
- * Every track of a playlist; [onPage] gets the running list after each page, so a long one fills in.
- * GRIFFIN: [from] goes on after a page that failed, with what [onPage] was last given.
- */
+/** Every track of a playlist; [onPage] gets the running list after each page, so a long one fills in. */
 export async function fetchSpotifyTracks(
   playlistId: string,
-  onPage: (soFar: SpotifyTrack[], total: number, offset: number) => void,
-  from: { tracks: SpotifyTrack[]; offset: number } = { tracks: [], offset: 0 },
+  onPage: (soFar: SpotifyTrack[], total: number) => void,
 ): Promise<SpotifyTrack[]> {
-  const out = [...from.tracks];
-  for (let offset = from.offset; ; ) {
+  const out: SpotifyTrack[] = [];
+  for (let offset = 0; ; ) {
     const page = await bridge().call('spotify.tracks', { playlistId, offset }, { timeoutMs: 30_000 });
     out.push(...page.items);
     offset += page.raw;
-    onPage([...out], page.total, offset);
-    if (page.raw === 0 || offset >= page.total) break;
+    onPage([...out], page.total);
+    if (offset >= page.total) break;
+    // GRIFFIN: nothing more, short of the total: the list isn't whole.
+    if (page.raw === 0) throw new Error(`Spotify sent ${offset} of ${page.total} songs`);
   }
   return out;
 }

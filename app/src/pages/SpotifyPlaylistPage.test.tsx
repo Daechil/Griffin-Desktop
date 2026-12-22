@@ -30,9 +30,17 @@ vi.mock('@/extension/useSpotifyAuth', () => ({
   useSpotifyAuth: () => ({ state: 'ready', auth: { signedIn: true, user: { name: 'me' } } }),
 }));
 vi.mock('@/data/music/queries', async (original) => ({ ...(await original<typeof import('@/data/music/queries')>()), useSignedIn: () => true }));
+/** Songs looked up on YouTube Music; "slow" is answered by the test, "lost" fails the first time. */
+const searched: string[] = [];
+const slow = deferred<void>();
 vi.mock('@/data/music/api', async (original) => ({
   ...(await original<typeof import('@/data/music/api')>()),
-  searchSongs: async (query: string) => [{ videoId: `yt-${query}`, title: query, artists: [], album: null, durationSec: null, explicit: null, thumbnail: null, index: null, plays: null }],
+  searchSongs: async (query: string) => {
+    searched.push(query);
+    if (query === 'slow') await slow.promise;
+    if (query === 'lost' && searched.filter((q) => q === query).length === 1) throw new Error('offline');
+    return [{ videoId: `yt-${query}`, title: query, artists: [], album: null, durationSec: null, explicit: null, thumbnail: null, index: null, plays: null }];
+  },
 }));
 vi.mock('@/components/music/TrackList', () => ({
   TrackList: ({ tracks }: { tracks: Track[] }) => <ol>{tracks.map((t) => <li key={t.videoId}>{t.videoId}</li>)}</ol>,
@@ -44,7 +52,8 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-it('holds the menu and Import back until every page is in, and goes on from a page that failed', async () => {
+async function open(id: string) {
+  asked.length = searched.length = 0;
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -56,7 +65,7 @@ it('holds the menu and Import back until every page is in, and goes on from a pa
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/spotify/s1']}>
+        <MemoryRouter initialEntries={[`/spotify/${id}`]}>
           <Routes>
             <Route path="/spotify/:id" element={<SpotifyPlaylistPage />} />
           </Routes>
@@ -65,38 +74,79 @@ it('holds the menu and Import back until every page is in, and goes on from a pa
     );
     await flush();
   });
-  await act(async () => {
-    asked[0]!.page.resolve({ items: [song('one')], raw: 1, total: 2 });
-    await flush();
-  });
+  const answer = (...ids: string[]) =>
+    act(async () => {
+      asked.at(-1)!.page.resolve({ items: ids.map(song), raw: ids.length, total: 3 });
+      await flush();
+    });
+  const fail = () =>
+    act(async () => {
+      asked.at(-1)!.page.reject(new Error('offline'));
+      await flush();
+    });
+  const retry = () =>
+    act(async () => {
+      [...host.querySelectorAll('button')].find((b) => b.textContent === '다시 시도')!.click();
+      await flush();
+    });
+  const close = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return { button, menuItem, rows, answer, fail, retry, close };
+}
 
-  // The first page is matched; the second is still on its way.
-  expect(rows()).toEqual(['yt-one']);
+it('holds the menu and Import back until every page is in, and reads a list whose page failed again from the start', async () => {
+  const { button, menuItem, rows, answer, fail, retry, close } = await open('s1');
+  const locked = () => menuItem('모두 다운로드').disabled && menuItem('대기열에 추가').disabled;
+  await answer('one', 'slow');
+
+  // One of the first page is matched; the second page is still on its way.
+  expect(rows()).toEqual(['yt-one', 'spotify:slow']);
   expect(button('YouTube Music으로 가져오기 (매칭 중…)').disabled).toBe(true);
   await act(async () => button('스포티파이 목록 추가 옵션').click());
-  expect(menuItem('모두 다운로드').disabled).toBe(true);
+  expect(locked()).toBe(true);
 
-  await act(async () => {
-    asked[1]!.page.reject(new Error('offline'));
-    await flush();
-  });
-  expect(rows()).toEqual(['yt-one']);
-  expect(menuItem('모두 다운로드').disabled).toBe(true);
-  expect(menuItem('대기열에 추가').disabled).toBe(true);
+  await fail();
+  expect(rows()).toEqual(['yt-one', 'spotify:slow']);
+  expect(locked()).toBe(true);
   expect(button('더 불러오지 못했어요.').disabled).toBe(true);
 
+  // Meanwhile a song was put first: reading on from the failed page would skip it and repeat another.
+  await retry();
+  await answer('new', 'one');
+  expect(rows()).toEqual(['yt-new', 'yt-one']);
+
+  // A page with nothing in it, short of the total, doesn't make the list whole either.
+  await answer();
+  expect(locked()).toBe(true);
+  await retry();
+  await answer('new', 'one', 'slow');
+  expect(asked.map((a) => a.offset)).toEqual([0, 2, 0, 2, 0]);
+
+  // The answer still out since the first try lands on its own song, wherever that is now.
+  expect(rows()).toEqual(['yt-new', 'yt-one', 'spotify:slow']);
   await act(async () => {
-    [...host.querySelectorAll('button')].find((b) => b.textContent === '다시 시도')!.click();
+    slow.resolve();
     await flush();
   });
-  expect(asked.map((a) => a.offset)).toEqual([0, 1, 1]);
-  await act(async () => {
-    asked[2]!.page.resolve({ items: [song('two')], raw: 1, total: 2 });
-    await flush();
-  });
-  expect(rows()).toEqual(['yt-one', 'yt-two']);
-  expect(menuItem('모두 다운로드').disabled).toBe(false);
+  expect(rows()).toEqual(['yt-new', 'yt-one', 'yt-slow']);
+  expect(searched).toEqual(['one', 'slow', 'new']);
+  expect(locked()).toBe(false);
   expect(button('YouTube Music으로 가져오기').disabled).toBe(false);
-  act(() => root.unmount());
-  host.remove();
+  close();
+});
+
+it('looks a song it could not find up again on a retry, not with every page', async () => {
+  const { rows, answer, fail, retry, close } = await open('s2');
+  await answer('lost');
+  await answer('two');
+  expect(rows()).toEqual(['spotify:lost', 'yt-two']);
+  expect(searched).toEqual(['lost', 'two']);
+  await fail();
+  await retry();
+  await answer('lost', 'two');
+  expect(rows()).toEqual(['yt-lost', 'yt-two']);
+  expect(searched).toEqual(['lost', 'two', 'lost']);
+  close();
 });
