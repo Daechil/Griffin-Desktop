@@ -146,7 +146,14 @@ interface Playing {
   playing: boolean;
 }
 /** GRIFFIN: what a phone was given to play, until it says that it plays: what comes back if it never does. */
-let given: Playing | null = null;
+let given: (Playing & { before: (string | undefined)[] }) | null = null;
+
+/** GRIFFIN: a phone reports its song. One it had [before] what it was given says nothing yet, any other that it has moved on. */
+function heardFrom({ track, buffering }: State) {
+  if (!given || !track) return;
+  if (track.id !== given.queue[given.index]!.track.videoId && given.before.includes(track.id)) return;
+  given = buffering ? { ...given, before: [] } : null;
+}
 
 /** GRIFFIN: what plays now, here or on the phone this computer is the remote of. Null when it can't be sent on. */
 function playingNow(): Playing | null {
@@ -194,7 +201,7 @@ export async function transferTo(id: string) {
   settled = choice;
   connectPlayer.pause();
   servingFor = null;
-  given = now;
+  given = { ...now, before: [deviceOf(id)?.state?.track?.id] };
   enterRemote(id);
 }
 
@@ -520,7 +527,7 @@ function onEvent(event: ConnectEvent) {
       },
     }));
     if (useConnect.getState().remote === from) {
-      if (message.t === 'state' && message.track && !message.buffering) given = null; // GRIFFIN: it plays what it was given.
+      if (message.t === 'state') heardFrom(message); // GRIFFIN
       mirror(from);
     }
   }
@@ -644,7 +651,8 @@ export function startConnect(): () => void {
       if (given) {
         // GRIFFIN: picked before the phone played what it was given: this comes back instead.
         const from = PHONE_SOURCE(phone()?.name ?? i18nT('devices.yourPhone'));
-        given = { queue: tracks.map((t) => asEntry(t, 'context', from)), index: startIndex, sec: startSec, playing: true };
+        const before = [...given.before, given.queue[given.index]!.track.videoId, phone()?.state?.track?.id];
+        given = { queue: tracks.map((t) => asEntry(t, 'context', from)), index: startIndex, sec: startSec, playing: true, before };
       }
       void send(remote, { t: 'load', tracks: sent, index, positionMs: Math.round(startSec * 1000), playing: true, repeat: usePlayer.getState().repeat });
       return true;

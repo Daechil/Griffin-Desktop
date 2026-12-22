@@ -135,8 +135,14 @@ const shown = () => {
 };
 const phonesSong = { song: 'phoneSong01', status: 'playing', error: null, row: 'phoneSong01' };
 
-/** The phone says what it plays: its own song goes on, or it took what it was sent. */
+/** The phone says what it plays: the song it had before, unless told otherwise. */
 const reports = (over: object = {}) => network.say({ kind: 'message', from: 'phone', message: { ...phone.state, ...over } } as never);
+/** It plays what it was sent, and a song of its own after that. */
+const movesOn = () => {
+  const load = sent.findLast(({ message }) => message.t === 'load')!.message as unknown as { tracks: object[]; index: number };
+  reports({ track: load.tracks[load.index] });
+  reports();
+};
 const refuses = () => network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never);
 const leaves = () => network.say({ kind: 'snapshot', snapshot: { devices: [] } as never });
 
@@ -227,7 +233,7 @@ describe('music handed to the phone while this computer still loads', () => {
   it.each(unfinished)('%s: handed back before that is done, the phone’s song plays', async (_, start) => {
     const late = await start();
     await transferTo('phone');
-    reports();
+    movesOn();
     takeBack();
     const back = await loading('phoneSong01');
     late.finish.resolve();
@@ -273,7 +279,7 @@ it.each(['a', 'phoneSong01'])('Play loads the song shown when the phone turns ou
   (await loading(id)).finish.resolve();
   await settle();
   await transferTo('phone');
-  reports();
+  movesOn();
   refuses();
   const { audio, finish } = await loading('phoneSong01');
   finish.resolve();
@@ -291,7 +297,7 @@ describe('used while the phone plays, this computer', () => {
   const handedOver = async () => {
     await playList('a');
     await transferTo('phone');
-    reports();
+    movesOn();
     sent.length = 0;
   };
   const silent = async () => {
@@ -357,7 +363,7 @@ describe('used while the phone plays, this computer', () => {
     api.fetchAudioVersion.mockReturnValue(answer.promise);
     usePlayer.getState().setPreferMusicOnly(true);
     await transferTo('phone');
-    reports();
+    movesOn();
     if (back) {
       usePlayer.setState({ preferMusicOnly: false });
       takeBack();
@@ -436,7 +442,8 @@ describe('music a phone was given but has not said it plays', () => {
 
   it.each(endings)('is back in its place here, paused, when the phone %s', async (_, happens) => {
     const queue = await handOver();
-    reports({ buffering: true });
+    reports({ playing: false }); // The song it had, still.
+    reports({ track: { id: 'a', title: 'a' }, buffering: true });
     happens();
     expect(usePlayer.getState()).toMatchObject({ queue, index: 0 });
     const load = await loading('a');
@@ -473,6 +480,7 @@ describe('music a phone was given but has not said it plays', () => {
     await handOver();
     usePlayer.setState({ status: 'paused' });
     await pick();
+    reports({ track: { id: 'a', title: 'a' } }); // The song given first, late.
     sent.length = 0;
     await transferTo('tablet');
     expect(told()).toEqual([{ songs, index, positionMs: 0 }]);
@@ -484,9 +492,35 @@ describe('music a phone was given but has not said it plays', () => {
     await vi.waitFor(() => expect(sounding()).toEqual([audio]));
   });
 
+  it('is kept too when the phone went on to its next song while it was being sent', async () => {
+    const audio = await playList('a');
+    await audio.play();
+    const slow = deferred<void>();
+    network.slow = { phone: slow.promise };
+    const moving = transferTo('phone');
+    const next = { track: { id: 'phoneSong02', title: 'after' } };
+    reports(next);
+    slow.resolve();
+    await moving;
+    reports(next);
+    leaves();
+    expect(rows()).toEqual(['a']);
+  });
+
+  it.each([
+    ['another song', { track: { id: 'phoneSong02', title: 'after' } }],
+    ['the song it had, once it was loading the one given', {}],
+  ])('is not kept once %s is picked on the phone', async (_, song) => {
+    await handOver();
+    if (!('track' in song)) reports({ track: { id: 'a', title: 'a' }, buffering: true });
+    reports(song);
+    leaves();
+    await loading('track' in song ? 'phoneSong02' : 'phoneSong01');
+  });
+
   it.each(endings)('is the phone’s from then on: that comes here when it %s', async (_, happens) => {
     await handOver();
-    reports();
+    movesOn();
     happens();
     await loading('phoneSong01');
     expect(rows()).toEqual(['phoneSong01', 'phoneSong02']);
