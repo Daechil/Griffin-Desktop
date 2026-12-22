@@ -71,4 +71,28 @@ describe('ShakaPlayerAdapter scheme lifecycle', () => {
     deckB.dispose();
     expect(schemes.get('https')?.plugin).toBe(shaka.net.HttpFetchPlugin.parse);
   });
+
+  it('keeps the older live deck scheme handler active when the newer deck disposes first (P2-3)', () => {
+    const deckA = new ShakaPlayerAdapter();
+    const deckB = new ShakaPlayerAdapter();
+    deckA.initialize(fakePlayer(), {} as never, {} as never);
+    const deckAPlugin = schemes.get('https')?.plugin;
+
+    deckB.initialize(fakePlayer(), {} as never, {} as never);
+    const deckBPlugin = schemes.get('https')?.plugin;
+    expect(deckBPlugin).not.toBe(deckAPlugin);
+
+    // Disposing the newer preloaded deck (deckB) must restore deckA's PREFERRED handler, NOT HttpFetchPlugin
+    deckB.dispose();
+    expect(schemes.get('http')?.plugin).toBe(deckAPlugin);
+    expect(schemes.get('https')?.plugin).toBe(deckAPlugin);
+    expect(schemes.get('http')?.priority).toBe(2);
+    expect(schemes.get('https')?.priority).toBe(2);
+
+    // Only after deckA also disposes should schemes revert to HttpFetchPlugin FALLBACK
+    deckA.dispose();
+    expect(schemes.get('http')?.plugin).toBe(shaka.net.HttpFetchPlugin.parse);
+    expect(schemes.get('https')?.plugin).toBe(shaka.net.HttpFetchPlugin.parse);
+    expect(schemes.get('https')?.priority).toBe(1);
+  });
 });

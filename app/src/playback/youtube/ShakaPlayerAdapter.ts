@@ -38,14 +38,15 @@ interface ShakaResponseArgs {
   arrayBuffer?: Uint8Array | ArrayBuffer;
 }
 
-// GRIFFIN: upstream BitChord-PC 7ea85c15 (track active adapter so dispose never unregisters schemes for another deck)
-let activeAdapter: ShakaPlayerAdapter | null = null;
+// GRIFFIN: upstream BitChord-PC 7ea85c15 + P2-3 (stack of live SABR adapters so disposing either deck keeps the other working)
+const liveAdapters: ShakaPlayerAdapter[] = [];
 
 export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   protected player: shaka.Player | null = null;
   private requestMetadataManager?: RequestMetadataManager;
   private cacheManager?: CacheManager;
   private readonly abortControllers = new Set<AbortController>();
+  private boundParseRequest?: shaka.extern.SchemePlugin;
 
   private requestFilter?: (type: shaka.net.NetworkingEngine.RequestType, request: shaka.extern.Request, context?: shaka.extern.RequestContext) => Promise<void>;
   private responseFilter?: (type: shaka.net.NetworkingEngine.RequestType, response: shaka.extern.Response, context?: shaka.extern.RequestContext) => Promise<void>;
@@ -65,10 +66,15 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     if (!shaka.net.HttpFetchPlugin.isSupported())
       throw new Error('The Fetch API is not supported in this browser.');
 
-    activeAdapter = this;
+    const existingIdx = liveAdapters.indexOf(this);
+    if (existingIdx >= 0) liveAdapters.splice(existingIdx, 1);
+    liveAdapters.push(this);
+
+    const plugin = this.parseRequest.bind(this);
+    this.boundParseRequest = plugin;
     schemes.forEach((scheme) => {
       networkingEngine.registerScheme(
-        scheme, this.parseRequest.bind(this),
+        scheme, plugin,
         networkingEngine.PluginPriority.PREFERRED
       );
     });
@@ -500,22 +506,41 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         networkingEngine.unregisterResponseFilter(this.responseFilter);
       }
 
-      // GRIFFIN: upstream BitChord-PC 7ea85c15 (restore HttpFetchPlugin on http/https instead of leaving schemes unregistered)
-      if (activeAdapter === this) {
-        activeAdapter = null;
+      // GRIFFIN: upstream BitChord-PC 7ea85c15 + P2-3 (re-register remaining live adapter, or restore HttpFetchPlugin if none left)
+      const idx = liveAdapters.indexOf(this);
+      const wasTop = idx >= 0 && idx === liveAdapters.length - 1;
+      if (idx >= 0) liveAdapters.splice(idx, 1);
+
+      if (wasTop) {
         shaka.net.NetworkingEngine.unregisterScheme('http');
         shaka.net.NetworkingEngine.unregisterScheme('https');
-        shaka.net.NetworkingEngine.registerScheme(
-          'http',
-          shaka.net.HttpFetchPlugin.parse,
-          shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
-        );
-        shaka.net.NetworkingEngine.registerScheme(
-          'https',
-          shaka.net.HttpFetchPlugin.parse,
-          shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
-        );
+        const remaining = liveAdapters[liveAdapters.length - 1];
+        if (remaining?.boundParseRequest) {
+          shaka.net.NetworkingEngine.registerScheme(
+            'http',
+            remaining.boundParseRequest,
+            shaka.net.NetworkingEngine.PluginPriority.PREFERRED,
+          );
+          shaka.net.NetworkingEngine.registerScheme(
+            'https',
+            remaining.boundParseRequest,
+            shaka.net.NetworkingEngine.PluginPriority.PREFERRED,
+          );
+        } else {
+          shaka.net.NetworkingEngine.registerScheme(
+            'http',
+            shaka.net.HttpFetchPlugin.parse,
+            shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+          );
+          shaka.net.NetworkingEngine.registerScheme(
+            'https',
+            shaka.net.HttpFetchPlugin.parse,
+            shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+          );
+        }
       }
+
+      this.boundParseRequest = undefined;
 
       this.requestFilter = undefined;
       this.responseFilter = undefined;
