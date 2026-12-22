@@ -460,7 +460,12 @@ function serveDownloadedCovers(): void {
 }
 
 app.whenReady().then(async () => {
-  ensureAppFolders();
+  // GRIFFIN: upstream BitChord-PC 4533ab34 (do not crash startup if Music folder is blocked)
+  try {
+    ensureAppFolders();
+  } catch (error) {
+    console.error(`${GRIFFIN_BRAND.appName}: failed creating app folders`, error);
+  }
   serveRenderer();
   serveAddonMedia(PAGE_ORIGIN);
   serveDownloadedCovers();

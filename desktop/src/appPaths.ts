@@ -1,6 +1,6 @@
 import { app } from 'electron';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 // GRIFFIN: reuse packaged dev-mode guard so --dev cannot redirect paths in packaged builds (B3).
 import { isDevModeAllowed } from './griffin/ipcSecurity';
@@ -28,4 +28,62 @@ export function ensureAppFolders(): string {
   mkdirSync(root, { recursive: true });
   for (const name of APP_SUBFOLDERS) mkdirSync(join(root, name), { recursive: true });
   return root;
+}
+
+// GRIFFIN: upstream BitChord-PC 4533ab34 (atomic writes & userData/config fallback when Music folder is blocked)
+/** Writes [content] atomically via a sibling temp file, cleaning up the temp file on failure. */
+export function writeFileAtomic(file: string, content: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, content);
+    renameSync(temp, file);
+  } catch (error) {
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // Ignore cleanup failure when the folder itself is blocked.
+    }
+    throw error;
+  }
+}
+
+function configPaths(fileName: string): string[] {
+  const primary = join(appRoot(), 'config', fileName);
+  const fallback = join(app.getPath('userData'), 'config', fileName);
+  return primary === fallback ? [primary] : [primary, fallback];
+}
+
+/** Reads [fileName] from `Music/Griffin/config` or the `userData/config` fallback, picking the newer copy. */
+export function readConfigJson(fileName: string): unknown {
+  let newest: { mtimeMs: number; value: unknown } | undefined;
+  for (const file of configPaths(fileName)) {
+    try {
+      const value = JSON.parse(readFileSync(file, 'utf8'));
+      const mtimeMs = statSync(file).mtimeMs;
+      if (!newest || mtimeMs > newest.mtimeMs) newest = { mtimeMs, value };
+    } catch {
+      // Missing, unreadable, or corrupt — check the next location.
+    }
+  }
+  return newest?.value;
+}
+
+/**
+ * Writes [data] as JSON to `Music/Griffin/config/[fileName]`, falling back to
+ * `userData/config/[fileName]` when the Music folder is blocked (e.g. Windows
+ * Controlled Folder Access). Logs instead of throwing into timer callbacks.
+ */
+export function writeConfigJson(fileName: string, data: unknown): void {
+  const payload = JSON.stringify(data, null, 2);
+  let lastError: unknown;
+  for (const file of configPaths(fileName)) {
+    try {
+      writeFileAtomic(file, payload);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  console.error(`${GRIFFIN_BRAND.appName}: failed saving ${fileName}`, lastError);
 }
