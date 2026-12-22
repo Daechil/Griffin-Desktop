@@ -168,11 +168,10 @@ describe('truncated local audio safety guards (P2-2)', () => {
       nowPlaying: {
         videoId: 'vid-trunc-karaoke',
         title: 'HiRes Karaoke',
-        author: 'Artist',
+        artist: 'Artist',
+        artworkUrl: null,
         durationSec: 300,
-        thumbnails: [],
-        client: 'Local Storage',
-        addon: null,
+        streamInfo: null,
         format: 'FLAC',
         stream: {
           codec: 'FLAC',
