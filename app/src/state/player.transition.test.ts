@@ -219,3 +219,28 @@ it('a list started while AutoPlay is being asked for plays from the song picked'
   expect(playing()).toBe('x');
   expect(loads.map((l) => l.videoId)).toEqual(['x']);
 });
+
+it('Prefer Music Only converts a video again when it is picked again', async () => {
+  fetchAudioVersion.mockResolvedValue(track('song'));
+  usePlayer.setState({ preferMusicOnly: true });
+  usePlayer.getState().playTrack(track('video'), source);
+  (await loading('song')).answer();
+  await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+
+  usePlayer.getState().playTrack(track('video'), source);
+  await loading('song');
+  expect(queued()).toEqual(['song']);
+});
+
+it('Prefer Music Only converts each row of a video that is still being looked up', async () => {
+  const lookup = deferred<Track>();
+  fetchAudioVersion.mockReturnValue(lookup.promise);
+  usePlayer.setState({ preferMusicOnly: true });
+  usePlayer.getState().playTracks([track('clip'), track('clip')], 0, source);
+  usePlayer.getState().next();
+  await vi.waitFor(() => expect(playing()).toBe('clip'));
+  lookup.resolve(track('tune'));
+  await vi.waitFor(() => expect(loads.length).toBe(1));
+  expect(loads[0]!.videoId).toBe('tune');
+  expect(queued()).toEqual(['tune', 'tune']);
+});
