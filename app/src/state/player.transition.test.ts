@@ -584,15 +584,133 @@ it('backfills loaded duration into queue and downloaded metadata for local track
   expect(useDownloads.getState().meta['disk:local.mp3']?.track.durationSec).toBe(100);
 });
 
-it('startRadio leaves the queue untouched and rejects when no radio tracks come back', async () => {
+it('startRadio starts a non-playing song at once and appends the station when it arrives', async () => {
+  await playList('a', 'b');
+  const pending = usePlayer.getState().startRadio(track('x'));
+  // Starts x immediately before fetchRadio answers.
+  expect(usePlayer.getState().radioActive).toBe(true);
+  expect(queued()).toEqual(['x']);
+  (await loading('x')).answer();
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+
+  radio.answer!.resolve({
+    candidates: [
+      { track: track('r1'), isVideo: false },
+      { track: track('r2'), isVideo: false },
+    ],
+    seedIsVideo: false,
+  });
+  await pending;
+  expect(queued()).toEqual(['x', 'r1', 'r2']);
+  expect(loads).toEqual([]);
+});
+
+it('startRadio puts the queue and shuffle order back without restarting when the answer is empty', async () => {
+  await playList('a', 'b', 'c');
+  usePlayer.getState().toggleShuffle();
+  const shuffledQueue = queued();
+
+  // Empty answer on a non-playing song x: x starts once, stays playing untouched, tail returns, no second startAt.
+  const pending = usePlayer.getState().startRadio(track('x'));
+  (await loading('x')).answer();
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  radio.answer!.resolve({ candidates: [{ track: track('x'), isVideo: false }], seedIsVideo: false });
+  await expect(pending).rejects.toThrow();
+
+  expect(usePlayer.getState().radioActive).toBe(false);
+  expect(queued()).toEqual(['x', ...shuffledQueue.slice(1)]);
+  expect(loads).toEqual([]);
+
+  // Turning shuffle off restores canonical order for the remaining original songs.
+  usePlayer.getState().toggleShuffle();
+  const unshuffledTail = queued().slice(1);
+  expect(unshuffledTail).toEqual(['a', 'b', 'c'].filter((id) => unshuffledTail.includes(id)));
+
+  // Empty answer on the already-playing song: zero startAt calls, full queue restored around it.
+  await playList('z', 'a', 'b');
+  usePlayer.getState().jumpTo(1);
+  (await loading('a')).answer();
+  await settle();
+  radio.answer = null;
+  const pendingSame = usePlayer.getState().startRadio(track('a'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  radio.answer!.resolve({ candidates: [{ track: track('a'), isVideo: false }], seedIsVideo: false });
+  await expect(pendingSame).rejects.toThrow();
+  expect(usePlayer.getState().radioActive).toBe(false);
+  expect(queued()).toEqual(['z', 'a', 'b']);
+  expect(usePlayer.getState().index).toBe(1);
+  expect(loads).toEqual([]);
+});
+
+it('startRadio restores the previous active radio and its original radioRestore when a second radio comes back empty', async () => {
+  await playList('origA', 'origB');
+  const first = usePlayer.getState().startRadio(track('origA'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  radio.answer!.resolve({
+    candidates: [
+      { track: track('r1'), isVideo: false },
+      { track: track('r2'), isVideo: false },
+    ],
+    seedIsVideo: false,
+  });
+  await first;
+  expect(usePlayer.getState().radioActive).toBe(true);
+  expect(queued()).toEqual(['origA', 'r1', 'r2']);
+
+  radio.answer = null;
+  const second = usePlayer.getState().startRadio(track('x'));
+  (await loading('x')).answer();
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+  await expect(second).rejects.toThrow();
+
+  // Previous radio's tail and active flag return, x stays playing without a second startAt.
+  expect(usePlayer.getState().radioActive).toBe(true);
+  expect(queued()).toEqual(['x', 'r1', 'r2']);
+  expect(loads).toEqual([]);
+
+  // Original pre-radio queue (radioRestore) is still intact when stopRadio is called.
+  usePlayer.getState().stopRadio();
+  expect(usePlayer.getState().radioActive).toBe(false);
+  expect(queued()).toEqual(['x', 'origB']);
+});
+
+it.each(['success', 'empty', 'error'] as const)(
+  'clicking another queue row while startRadio loads wins on %s with no revert or error',
+  async (outcome) => {
+    await playList('z', 'a', 'b');
+    usePlayer.getState().jumpTo(1);
+    (await loading('a')).answer();
+    await settle();
+
+    const pending = usePlayer.getState().startRadio(track('a'));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    // Queue is [z, a] at index 1 while loading; click z.
+    usePlayer.getState().jumpTo(0);
+    (await loading('z')).answer();
+    await settle();
+
+    if (outcome === 'success') answerRadio('r1');
+    else if (outcome === 'empty') radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+    else radio.answer!.reject(new Error('network down'));
+
+    // Must settle silently (no rejection / toast) and leave z playing.
+    await expect(pending).resolves.toBeUndefined();
+    expect(playing()).toBe('z');
+    expect(queued()).toEqual(['z', 'a']);
+  },
+);
+
+it('startRadio reverts the queue and rejects when the request fails', async () => {
   await playList('a', 'b');
   const pending = usePlayer.getState().startRadio(track('a'));
   await vi.waitFor(() => expect(radio.answer).toBeTruthy());
-  // Seed only — no new tracks after deduplication.
-  radio.answer!.resolve({ candidates: [{ track: track('a'), isVideo: false }], seedIsVideo: false });
-  await expect(pending).rejects.toThrow();
+  radio.answer!.reject(new Error('offline'));
+  await expect(pending).rejects.toThrow('offline');
+
   expect(usePlayer.getState().radioActive).toBe(false);
   expect(queued()).toEqual(['a', 'b']);
+  expect(loads).toEqual([]);
 });
 
 it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and retries after network failures with growing pauses', async () => {

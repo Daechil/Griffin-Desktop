@@ -985,6 +985,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   async startRadio(track) {
     const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: track.title }), type: 'radio', id: `RDAMVM${track.videoId}` };
+    const before = get();
     const myRadioToken = ++radioToken;
     const r = remote();
     if (r) {
@@ -1000,43 +1001,74 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       r.playTracks([track, ...extra], 0, get().nowPlaying?.videoId === track.videoId ? r.playhead()?.sec : 0);
       return;
     }
-    // GRIFFIN: fetch the station before mutating the queue so an empty or failed radio leaves the current queue untouched.
+    // GRIFFIN: snapshot pre-press state so an empty or failed station puts the queue, radioActive, radioRestore and canonical back without restarting the playing track.
+    const prevQueue = before.queue;
+    const prevIndex = before.index;
+    const prevCanonical = canonical;
+    const prevRadioActive = before.radioActive;
+    const prevRadioRestore = radioRestore;
+    if (!before.radioActive && before.queue.length > 0 && before.index >= 0) {
+      radioRestore = { queue: before.queue, index: before.index, canonical };
+    }
+    const alreadyPlaying = before.queue[before.index]?.track.videoId === track.videoId;
+    if (alreadyPlaying) {
+      // The song plays on; the rest of the queue is about to be its station.
+      set({ queue: before.queue.slice(0, before.index + 1), radioActive: true });
+    } else {
+      canonical = null;
+      set({ queue: [asEntry(track, 'context', source)], radioActive: true });
+      void startAt(0);
+    }
+    intent();
+    const stillWanted = () => {
+      const now = get();
+      return myRadioToken === radioToken && now.radioActive && now.queue[now.index]?.track.videoId === track.videoId;
+    };
+    const revert = () => {
+      const now = get();
+      const current = now.queue[now.index] ?? null;
+      canonical = prevCanonical;
+      radioRestore = prevRadioRestore;
+      if (prevQueue.length > 0) {
+        const matchIdx = current
+          ? prevQueue.findIndex((e) => e.entryId === current.entryId || e.track.videoId === current.track.videoId)
+          : -1;
+        if (matchIdx >= 0) {
+          set({ queue: prevQueue, index: matchIdx, radioActive: prevRadioActive });
+          intent();
+          return;
+        }
+        if (current) {
+          const tail = prevQueue.slice(prevIndex + 1).filter((e) => e.entryId !== current.entryId);
+          set({ queue: [current, ...tail], index: 0, radioActive: prevRadioActive });
+          intent();
+          return;
+        }
+      }
+      set({ radioActive: prevRadioActive });
+      intent();
+    };
     try {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
-      const now = get();
       // Cancelled or moved on while the station loaded: no longer wanted.
-      if (myRadioToken !== radioToken || isRemote()) return;
-      const alreadyPlaying = now.queue[now.index]?.track.videoId === track.videoId;
-      const baseTracks = alreadyPlaying ? now.queue.slice(0, now.index + 1).map((e) => e.track) : [track];
-      const extra = extendStation(baseTracks, candidates, RADIO_LENGTH, seedIsVideo && !musicOnlyActive());
-      if (!extra.length) {
-        trackLog.w("couldn't load the radio: no tracks", track.videoId);
-        throw new Error('no radio tracks');
-      }
-      if (!now.radioActive && now.queue.length > 0 && now.index >= 0) {
-        radioRestore = { queue: now.queue, index: now.index, canonical };
-      }
-      if (alreadyPlaying) {
-        // The song plays on; the rest of the queue becomes its station.
-        set({
-          queue: [...now.queue.slice(0, now.index + 1), ...extra.map((t) => asEntry(t, 'context', source))],
-          radioActive: true,
-        });
-      } else {
-        canonical = null;
-        set({
-          queue: [asEntry(track, 'context', source), ...extra.map((t) => asEntry(t, 'context', source))],
-          radioActive: true,
-        });
-        void startAt(0);
-      }
-      intent();
+      if (!stillWanted()) return;
+      const now = get();
+      const extra = extendStation(
+        now.queue.map((e) => e.track),
+        candidates,
+        RADIO_LENGTH,
+        seedIsVideo && !musicOnlyActive(),
+      );
+      if (!extra.length) throw new Error('no radio tracks');
+      set({ queue: [...now.queue, ...extra.map((t) => asEntry(t, 'context', source))] });
       exhaustedSeeds.delete(track.videoId);
       autoplayFailureCount = 0;
       nextAutoplayRetryAt = 0;
       trackLog.i(`radio: ${extra.length} tracks from ${track.title}`, track.videoId);
     } catch (error) {
+      if (!stillWanted()) return;
+      revert();
       trackLog.w(`couldn't load the radio: ${String(error)}`, track.videoId);
       throw error;
     }
