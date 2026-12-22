@@ -78,7 +78,8 @@ export function candidateOf(track: Track): MatchCandidate {
   };
 }
 
-const matched = new Map<string, Track | null>();
+/** GRIFFIN: only the songs that were found: a search that came back empty is asked again on a retry. */
+const matched = new Map<string, Track>();
 
 /**
  * The YouTube Music song that is [track], or null if there is none:
@@ -98,7 +99,7 @@ export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null>
   const scored = best(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
   const found = scored?.track ?? candidates[0] ?? null;
   const result = found && { ...found, thumbnail: found.thumbnail ?? track.imageUrl };
-  matched.set(track.id, result);
+  if (result) matched.set(track.id, result);
   return result;
 }
 

@@ -16,8 +16,12 @@ const song = (id: string) => ({ id, title: id, artist: '', album: '', durationMs
 const matches = vi.hoisted(() => new Map<string, object>());
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
-  fetchSpotifyTracks: async (_id: string, onPage: (soFar: SpotifyTrack[], total: number) => void) =>
-    onPage(['a', 'b', 'a', 'c'].map(song), 4),
+  // The second page comes once the first one's songs are matched.
+  fetchSpotifyTracks: async (_id: string, onPage: (soFar: SpotifyTrack[], total: number) => void) => {
+    onPage(['a', 'b', 'a'].map(song), 4);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    onPage(['a', 'b', 'a', 'c'].map(song), 4);
+  },
   matchToYouTube: async ({ id }: SpotifyTrack) => {
     if (!matches.has(id)) matches.set(id, { videoId: `yt-${id}` });
     return matches.get(id);
@@ -31,9 +35,9 @@ it('tells the two rows of a song that is in the list twice apart', async () => {
     return null;
   };
   const root = createRoot(document.createElement('div'));
+  await act(async () => root.render(<Rows />));
   await act(async () => {
-    root.render(<Rows />);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(state.rows.map((r) => r.videoId)).toEqual(['yt-a', 'yt-b', 'yt-a', 'yt-c']);
   expect(state.rows.map((r) => state.rows.indexOf(r))).toEqual([0, 1, 2, 3]);

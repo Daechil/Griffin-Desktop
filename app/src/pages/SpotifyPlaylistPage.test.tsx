@@ -30,7 +30,7 @@ vi.mock('@/extension/useSpotifyAuth', () => ({
   useSpotifyAuth: () => ({ state: 'ready', auth: { signedIn: true, user: { name: 'me' } } }),
 }));
 vi.mock('@/data/music/queries', async (original) => ({ ...(await original<typeof import('@/data/music/queries')>()), useSignedIn: () => true }));
-/** Songs looked up on YouTube Music; "slow" is answered by the test, "lost" fails the first time. */
+/** Songs looked up on YouTube Music; "slow" is answered by the test, "lost" fails the first time, "empty" finds nothing then. */
 const searched: string[] = [];
 const slow = deferred<void>();
 vi.mock('@/data/music/api', async (original) => ({
@@ -39,6 +39,7 @@ vi.mock('@/data/music/api', async (original) => ({
     searched.push(query);
     if (query === 'slow') await slow.promise;
     if (query === 'lost' && searched.filter((q) => q === query).length === 1) throw new Error('offline');
+    if (query === 'empty' && searched.filter((q) => q === query).length === 1) return [];
     return [{ videoId: `yt-${query}`, title: query, artists: [], album: null, durationSec: null, explicit: null, thumbnail: null, index: null, plays: null }];
   },
 }));
@@ -137,16 +138,17 @@ it('holds the menu and Import back until every page is in, and reads a list whos
   close();
 });
 
-it('looks a song it could not find up again on a retry, not with every page', async () => {
-  const { rows, answer, fail, retry, close } = await open('s2');
-  await answer('lost');
-  await answer('two');
-  expect(rows()).toEqual(['spotify:lost', 'yt-two']);
-  expect(searched).toEqual(['lost', 'two']);
+it.each(['lost', 'empty'])('looks a song it could not find (%s) up again on a retry, not with every page', async (song) => {
+  const { rows, answer, fail, retry, close } = await open(`s2-${song}`);
+  const other = `two-${song}`;
+  await answer(song);
+  await answer(other);
+  expect(rows()).toEqual([`spotify:${song}`, `yt-${other}`]);
+  expect(searched).toEqual([song, other]);
   await fail();
   await retry();
-  await answer('lost', 'two');
-  expect(rows()).toEqual(['yt-lost', 'yt-two']);
-  expect(searched).toEqual(['lost', 'two', 'lost']);
+  await answer(song, other);
+  expect(rows()).toEqual([`yt-${song}`, `yt-${other}`]);
+  expect(searched).toEqual([song, other, song]);
   close();
 });
