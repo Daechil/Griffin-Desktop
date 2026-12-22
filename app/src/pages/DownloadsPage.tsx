@@ -600,21 +600,22 @@ export default function DownloadsPage() {
   return (
     <div className="pb-24">
       {/* Apple Music × LocalFolder Hero Header */}
-      <div className="mx-(--body-gutter) mb-9 grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto] gap-x-[34px] pt-10 [grid-template-areas:'artwork_headings'_'artwork_actions'] max-md:grid-cols-[1fr] max-md:grid-rows-[auto] max-md:justify-items-center max-md:pt-6 max-md:text-center max-md:[grid-template-areas:'artwork'_'headings'_'actions']">
+      {/* GRIFFIN: stacked in a narrow container too (side panel open), at the same widths as DetailHeader */}
+      <div className="mx-(--body-gutter) mb-9 grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto] gap-x-[34px] pt-10 [grid-template-areas:'artwork_headings'_'artwork_actions'] max-md:grid-cols-[1fr] max-md:grid-rows-[auto] max-md:justify-items-center max-md:pt-6 max-md:text-center max-md:[grid-template-areas:'artwork'_'headings'_'actions'] @max-[520px]:grid-cols-[1fr] @max-[520px]:grid-rows-[auto] @max-[520px]:justify-items-center @max-[520px]:pt-6 @max-[520px]:text-center @max-[520px]:[grid-template-areas:'artwork'_'headings'_'actions']">
         <DownloadsHeroArt
           artworks={collageArtworks}
-          sizeClass="w-[270px] [grid-area:artwork] max-lg:w-[220px] max-md:w-[min(270px,70vw)]"
+          sizeClass="w-[270px] [grid-area:artwork] max-lg:w-[220px] max-md:w-[min(270px,70vw)] @max-[740px]:w-[220px] @max-[520px]:w-[min(220px,100%)]"
           isCurrent={heroCurrent}
           isPlaying={heroPlaying}
         />
 
-        <div className="flex flex-col pt-[37px] [grid-area:headings] max-md:items-center max-md:pt-5">
+        <div className="flex min-w-0 flex-col pt-[37px] [grid-area:headings] max-md:items-center max-md:pt-5 @max-[520px]:items-center @max-[520px]:pt-5">
           <h1 className="type-large-title-emphasized leading-[30px]">{t('nav.downloads')}</h1>
           <p className="mt-1 type-large-title leading-[30px] text-key">{t('downloads.offlineLibrary')}</p>
           <p className="mt-1.5 type-callout-emphasized text-secondary">{summaryParts.join(' · ')}</p>
         </div>
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 self-end [grid-area:actions] max-md:w-full max-md:justify-center">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 self-end [grid-area:actions] max-md:w-full max-md:justify-center @max-[520px]:w-full @max-[520px]:justify-center">
           <div className="flex items-center gap-3.5">
             <button
               type="button"
