@@ -81,6 +81,7 @@ const PROVIDER_RETRY_DELAY_MS = 1_500;
 const REFRESH_WINDOW_MS = 60 * 60 * 1_000;
 const MAX_PROVIDER_RETRIES = 2;
 const MAX_CONCURRENT_CRED_RETRIES = 2;
+const MAX_AMBIGUOUS_BOOTSTRAP_FAILURES = 3;
 
 type RefreshOutcome =
   | { kind: 'renewed' }
@@ -102,6 +103,12 @@ interface RawReply {
   status: number;
   text: string;
   retryAfterHeader: string | null;
+  contentType: string | null;
+}
+
+function isHtmlReply(reply: RawReply): boolean {
+  if (reply.contentType && /\btext\/html\b|\bapplication\/xhtml\+xml\b/i.test(reply.contentType)) return true;
+  return /^\s*<(?:!doctype\s+html|html\b|head\b|body\b)/i.test(reply.text);
 }
 
 function defaultRecord(randomFn: (bytes: number) => string): ZarzSessionRecord {
@@ -242,6 +249,7 @@ export class ZarzSession {
   private generation = 0;
   private lastEarlyRenewAttemptMs: number | null = null;
   private lastBootstrapFailureMs: number | null = null;
+  private ambiguousBootstrapFailures = 0;
   private refreshInFlight: Promise<RefreshOutcome> | null = null;
   private readonly activeAborts = new Set<AbortController>();
 
@@ -398,6 +406,7 @@ export class ZarzSession {
     this._expired = false;
     this.lastEarlyRenewAttemptMs = null;
     this.lastBootstrapFailureMs = null;
+    this.ambiguousBootstrapFailures = 0;
     this.saveUnchecked(clearedRecord(this.record));
   }
 
@@ -644,7 +653,11 @@ export class ZarzSession {
 
       if (response.status >= 200 && response.status <= 299) {
         if (!parsed) throw new ZarzError(`Invalid JSON response for ${cleanPath}`);
-        if (inheritedCtx) inheritedCtx.ticketSessionId = current.session_id;
+        if (inheritedCtx) {
+          inheritedCtx.ticketSessionId = current.session_id;
+        } else if (cleanPath !== '/tickets') {
+          this.ambiguousBootstrapFailures = 0;
+        }
         return parsed;
       }
 
@@ -829,22 +842,28 @@ export class ZarzSession {
         if (challenge) return { kind: 'challenge', url: challenge };
         const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
         const safeOrigin = sanitizeErrorOrigin(strField(parsed, 'origin'));
-        // P2-4: only explicit broker session-rejection codes drop the session; proxy 403 HTML, 3xx, or 404 are transient.
+        // P2-4: only explicit broker session-rejection codes drop the session immediately.
         if (rejectsSession(response.status, safeCode, safeOrigin)) {
           return { kind: 'rejected' };
         }
+        const err = new ZarzError(formatZarzHttpError(response.status, '/bootstrap', parsed), {
+          status: response.status,
+          code: safeCode || undefined,
+        });
+        // R-3: JSON 4xx replies count toward the 3-strike verification threshold; 3xx and HTML never count.
+        if (response.status >= 400 && response.status <= 499 && !isHtmlReply(response) && parsed !== null) {
+          return this.recordAmbiguousBootstrapFailure(err);
+        }
         this.lastBootstrapFailureMs = this.now();
-        return {
-          kind: 'transient',
-          error: new ZarzError(formatZarzHttpError(response.status, '/bootstrap', parsed), {
-            status: response.status,
-            code: safeCode || undefined,
-          }),
-        };
+        return { kind: 'transient', error: err };
+      }
+      if (isHtmlReply(response)) {
+        this.lastBootstrapFailureMs = this.now();
+        return { kind: 'transient', error: new ZarzError('Verification service returned HTML instead of JSON') };
       }
       if (!parsed) {
-        this.lastBootstrapFailureMs = this.now();
-        return { kind: 'transient', error: new ZarzError('Verification service returned invalid JSON') };
+        // R-3: empty or malformed non-HTML 2xx counts toward the 3-strike threshold.
+        return this.recordAmbiguousBootstrapFailure(new ZarzError('Verification service returned invalid JSON'));
       }
 
       const sessionId = strField(parsed, 'session_id');
@@ -864,12 +883,22 @@ export class ZarzSession {
 
       const challenge = this.extractChallengeUrl(parsed);
       if (challenge) return { kind: 'challenge', url: challenge };
-      this.lastBootstrapFailureMs = this.now();
-      return {
-        kind: 'transient',
-        error: new ZarzError('Verification service returned neither a session nor a challenge'),
-      };
+      // R-3: empty/ambiguous 2xx JSON without session or challenge counts toward the 3-strike threshold.
+      return this.recordAmbiguousBootstrapFailure(
+        new ZarzError('Verification service returned neither a session nor a challenge'),
+      );
     });
+  }
+
+  private recordAmbiguousBootstrapFailure(error: Error): RecoveryOutcome {
+    this.ambiguousBootstrapFailures++;
+    if (this.ambiguousBootstrapFailures >= MAX_AMBIGUOUS_BOOTSTRAP_FAILURES) {
+      this.ambiguousBootstrapFailures = 0;
+      this.lastBootstrapFailureMs = null;
+      return { kind: 'rejected' };
+    }
+    this.lastBootstrapFailureMs = this.now();
+    return { kind: 'transient', error };
   }
 
   /** Refreshes within the last hour (or immediately when `onlyIfDue = false`); failures keep the old session. */
@@ -1058,7 +1087,8 @@ export class ZarzSession {
       });
       const text = await res.text();
       const retryAfterHeader = typeof res.headers?.get === 'function' ? res.headers.get('Retry-After') : null;
-      return { status: res.status, text, retryAfterHeader };
+      const contentType = typeof res.headers?.get === 'function' ? res.headers.get('Content-Type') : null;
+      return { status: res.status, text, retryAfterHeader, contentType };
     } catch (error) {
       // GRIFFIN: distinguish internal 30s timeout from external user cancellation so UI shows error + Retry (B9).
       if (timedOut && !externalSignal?.aborted) {
@@ -1085,7 +1115,11 @@ export class ZarzSession {
     const usable = isUsable(next, this.now());
     this._verified = usable;
     this._expiresAtMs = usable ? parseExpiryMs(next.expires_at) : null;
-    if (usable) this._expired = false;
+    if (usable) {
+      this._expired = false;
+      this.ambiguousBootstrapFailures = 0;
+      this.lastBootstrapFailureMs = null;
+    }
     this.emitChange();
   }
 
@@ -1096,6 +1130,8 @@ export class ZarzSession {
     this._verified = false;
     this._expiresAtMs = null;
     this._expired = true;
+    this.ambiguousBootstrapFailures = 0;
+    this.lastBootstrapFailureMs = null;
     this.emitChange();
     for (const listener of this.lostListeners) {
       try {

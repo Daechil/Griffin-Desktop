@@ -926,4 +926,134 @@ describe('Per-attempt fresh download tickets (Tidal & Qobuz)', () => {
     expect(ticketSeq).toBe(2);
     expect(dlSeen).toEqual([{ session: 'sess_rotated_p31', ticket: 'tk_p31_2_sess_rotated_p31' }]);
   });
+
+  it('drops session after 3 consecutive JSON 4xx or empty/malformed 2xx bootstrap replies, never counting HTML/3xx/429/5xx/network and resetting on success (R-3)', async () => {
+    // 1) 3 consecutive JSON 4xx replies (spaced past 2s cooldown) drop the session on the 3rd reply
+    {
+      let nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+      let tk = 0;
+      let bootCalls = 0;
+      const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+        if (url.endsWith('/tickets')) return jsonResponse({ ticket_id: `tk_r3a_${++tk}` });
+        if (url.endsWith('/dl/tid')) return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+        if (url.includes('/bootstrap?')) {
+          bootCalls++;
+          return jsonResponse({ error: 'not found' }, 404);
+        }
+        return jsonResponse({}, 404);
+      });
+      const session = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, new BrokerThrottle({ nowMs: () => nowMs }));
+      const lostSpy = vi.fn();
+      session.onLost(lostSpy);
+      const tidal = new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+      // Attempt 1 -> transient, keeps session
+      await expect(tidal.stream('1')).rejects.toBeInstanceOf(ZarzError);
+      expect(session.verified).toBe(true);
+      expect(bootCalls).toBe(1);
+
+      // Call inside 2s cooldown must NOT prevent reaching 3 later
+      nowMs += 500;
+      await expect(tidal.stream('1')).rejects.toBeInstanceOf(ZarzError);
+      expect(bootCalls).toBe(1);
+
+      // Attempt 2 (past 2s cooldown) -> still transient, keeps session
+      nowMs += 2_000;
+      await expect(tidal.stream('1')).rejects.toBeInstanceOf(ZarzError);
+      expect(session.verified).toBe(true);
+      expect(bootCalls).toBe(2);
+
+      // Attempt 3 (past 2s cooldown) -> 3rd consecutive JSON 4xx -> drops session & requests verification!
+      nowMs += 2_500;
+      await expect(tidal.stream('1')).rejects.toBeInstanceOf(VerificationRequiredError);
+      expect(bootCalls).toBe(3);
+      expect(session.verified).toBe(false);
+      expect(session.expired).toBe(true);
+      expect(lostSpy).toHaveBeenCalledTimes(1);
+    }
+
+    // 2) Empty/malformed 2xx also reaches verification on 3rd strike, AND any success resets the count
+    {
+      let nowMs = Date.parse('2026-12-22T12:10:00.000Z');
+      let tk = 0;
+      let dlShouldSucceed = false;
+      let bootMode: 'empty200' | 'malformed200' = 'empty200';
+      const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+        if (url.endsWith('/tickets')) return jsonResponse({ ticket_id: `tk_r3b_${++tk}` });
+        if (url.endsWith('/dl/tid')) {
+          if (dlShouldSucceed) return makeDownloadSuccess('tidal');
+          return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+        }
+        if (url.includes('/bootstrap?')) {
+          if (bootMode === 'empty200') return jsonResponse({}, 200);
+          return new Response('{broken-json', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return jsonResponse({}, 404);
+      });
+      const session = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, new BrokerThrottle({ nowMs: () => nowMs }));
+      const tidal = new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+      // 2 strikes (empty 200 + malformed 200) -> still verified
+      await expect(tidal.stream('2')).rejects.toBeInstanceOf(ZarzError);
+      nowMs += 2_500;
+      bootMode = 'malformed200';
+      await expect(tidal.stream('2')).rejects.toBeInstanceOf(ZarzError);
+      expect(session.verified).toBe(true);
+
+      // A successful call resets the counter back to 0!
+      dlShouldSucceed = true;
+      expect((await tidal.stream('2'))?.url).toContain('.flac');
+      dlShouldSucceed = false;
+
+      // Needs 3 fresh strikes again before dropping
+      nowMs += 2_500;
+      await expect(tidal.stream('2')).rejects.toBeInstanceOf(ZarzError);
+      nowMs += 2_500;
+      await expect(tidal.stream('2')).rejects.toBeInstanceOf(ZarzError);
+      expect(session.verified).toBe(true);
+      nowMs += 2_500;
+      await expect(tidal.stream('2')).rejects.toBeInstanceOf(VerificationRequiredError);
+      expect(session.verified).toBe(false);
+    }
+
+    // 3) HTML (200 & 403), 3xx, 429, 5xx, and network errors NEVER count toward the 3-strike threshold
+    {
+      let nowMs = Date.parse('2026-12-22T12:20:00.000Z');
+      let tk = 0;
+      const nonCountingReplies: Array<() => Response | never> = [
+        () => new Response('<html><body>Cloudflare</body></html>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+        () => new Response('<!DOCTYPE html><html><body>Captive</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+        () => new Response('', { status: 302, headers: { Location: 'http://portal.local' } }),
+        () => jsonResponse({ code: 'INTERNAL_ERROR' }, 503),
+        () => {
+          throw new TypeError('network down');
+        },
+        () => jsonResponse({ code: 'RATE_LIMITED', retry_after_seconds: 1 }, 429),
+      ];
+      let idx = 0;
+      const throttle = new BrokerThrottle({
+        nowMs: () => nowMs,
+        sleepMs: async (ms) => {
+          nowMs += ms;
+        },
+      });
+      const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+        if (url.endsWith('/tickets')) return jsonResponse({ ticket_id: `tk_r3c_${++tk}` });
+        if (url.endsWith('/dl/tid')) return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+        if (url.includes('/bootstrap?')) {
+          return nonCountingReplies[idx++ % nonCountingReplies.length]!();
+        }
+        return jsonResponse({}, 404);
+      });
+      const session = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, throttle);
+      const tidal = new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+      for (let i = 0; i < nonCountingReplies.length; i++) {
+        await expect(tidal.stream('3')).rejects.toThrow();
+        expect(session.verified).toBe(true);
+        expect(session.expired).toBe(false);
+        nowMs += 3_000;
+      }
+    }
+  });
 });
