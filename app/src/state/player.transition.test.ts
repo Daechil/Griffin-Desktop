@@ -5,6 +5,7 @@ import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
 import type { AutomixHost } from '@/playback/automix/engine/autodj';
 import type { LoadedTrack } from '@/playback/youtube/engine';
+import type { Candidate } from '@/playback/queue/builder';
 import { PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
 import { deferred, type Deferred } from '@/testing/deferred';
 
@@ -12,7 +13,7 @@ import { deferred, type Deferred } from '@/testing/deferred';
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost }));
-const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Track[]; seedIsVideo: boolean }> }));
+const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }> }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
 
 vi.mock('@/playback/youtube/engine', () => ({
@@ -50,7 +51,7 @@ vi.mock('@/playback/automix', () => ({
   },
 }));
 
-const { connectPlayer, karaokeRoute, setStopAfterTrack, usePlayer } = await import('./player');
+const { connectPlayer, karaokeRoute, prefetchRestoredTrack, restoreLastPlayback, setStopAfterTrack, usePlayer } = await import('./player');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -69,6 +70,8 @@ const queued = () => usePlayer.getState().queue.map((e) => e.track.videoId);
 const playing = () => usePlayer.getState().queue[usePlayer.getState().index]?.track.videoId;
 /** Lets answers already given run through. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const answerRadio = (videoId: string) => radio.answer!.resolve({ candidates: [{ track: track(videoId), isVideo: false }], seedIsVideo: false });
 
 /** Waits for [videoId]'s load to be asked for and takes it off the list, for the test to answer. */
 async function loading(videoId: string) {
@@ -208,13 +211,24 @@ describe('AutoMix’s hand-over', () => {
   });
 });
 
+it('AutoPlay still carries on when the last song is loaded anew while it is asked for', async () => {
+  usePlayer.setState({ autoplay: true });
+  restoreLastPlayback({ track: track('last'), positionSec: 0 });
+  usePlayer.getState().next();
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  void prefetchRestoredTrack();
+  await loading('last');
+  answerRadio('more');
+  await vi.waitFor(() => expect(playing()).toBe('more'));
+});
+
 it('a list started while AutoPlay is being asked for plays from the song picked', async () => {
   usePlayer.setState({ autoplay: true });
   await playList('a');
   await vi.waitFor(() => expect(radio.answer).toBeTruthy());
   usePlayer.getState().next();
   usePlayer.getState().playTracks([track('x'), track('y')], 0, source);
-  radio.answer!.resolve({ candidates: [track('r')], seedIsVideo: false });
+  answerRadio('r');
   await settle();
   expect(playing()).toBe('x');
   expect(loads.map((l) => l.videoId)).toEqual(['x']);
@@ -251,7 +265,7 @@ it('a phone handing its music over ends the radio here', async () => {
   await vi.waitFor(() => expect(radio.answer).toBeTruthy());
   void connectPlayer.load([track('p'), track('q')], 0, 0, true, { title: 'Phone', type: 'other' });
   expect(usePlayer.getState().radioActive).toBe(false);
-  radio.answer!.resolve({ candidates: [track('r')], seedIsVideo: false });
+  answerRadio('r');
   await settle();
   usePlayer.getState().stopRadio();
   expect(queued()).toEqual(['p', 'q']);

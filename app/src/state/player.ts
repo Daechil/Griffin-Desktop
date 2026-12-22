@@ -1450,13 +1450,19 @@ function planNext(auto: boolean): NextPlan | null {
   return null;
 }
 
+function currentRow(): string | undefined {
+  const { queue, index } = usePlayer.getState();
+  return queue[index]?.entryId;
+}
+
 async function advance(auto: boolean, autoplay = true): Promise<void> {
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
-    const token = loadToken;
+    const row = currentRow();
     await refillAutoplay(true);
-    // GRIFFIN: something else was started meanwhile: nothing left to move on from.
-    if (token !== loadToken) return;
+    // GRIFFIN: another song was started meanwhile: nothing left to move on from. (Not loadToken: this
+    // song being swapped for a better source moves that too.)
+    if (row !== currentRow()) return;
     plan = planNext(auto);
   }
   if (!plan) {
