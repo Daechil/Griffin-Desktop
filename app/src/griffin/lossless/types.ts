@@ -61,6 +61,10 @@ export interface LosslessTrack {
   coverUrl: string | null;
   /** `true` = explicit, `false` = clean, `null` = unknown/not provided by catalogue. */
   explicit: boolean | null;
+  /** Advertised maximum bit depth from catalogue search metadata, when known. */
+  maxBitDepth?: number | null;
+  /** Advertised maximum sample rate in Hz from catalogue search metadata, when known. */
+  maxSampleRateHz?: number | null;
 }
 
 export interface LosslessStreamPayload {

@@ -17,6 +17,10 @@ export interface LosslessTrack {
   coverUrl: string | null;
   /** `true` = explicit, `false` = clean, `null` = unknown/not provided by catalogue. */
   explicit: boolean | null;
+  /** Advertised maximum bit depth from catalogue search metadata, when known. */
+  maxBitDepth?: number | null;
+  /** Advertised maximum sample rate in Hz from catalogue search metadata, when known. */
+  maxSampleRateHz?: number | null;
 }
 
 export interface LosslessStreamFormat {
@@ -851,6 +855,14 @@ export class QobuzProvider extends BaseLosslessProvider {
       const album = str(albumObj, 'title').trim() || null;
       const coverUrl = str(asObj(albumObj?.image), 'large').trim() || null;
 
+      const rawBitDepth = intOrNull(track.maximum_bit_depth);
+      const maxBitDepth = rawBitDepth !== null && rawBitDepth > 0 ? rawBitDepth : null;
+      const rawSampleRate = floatOrNull(track.maximum_sampling_rate);
+      const maxSampleRateHz =
+        rawSampleRate !== null && rawSampleRate > 0
+          ? Math.round(rawSampleRate < 1000 ? rawSampleRate * 1000 : rawSampleRate)
+          : null;
+
       tracks.push({
         id,
         title,
@@ -859,6 +871,8 @@ export class QobuzProvider extends BaseLosslessProvider {
         durationSec: intOrNull(track.duration),
         coverUrl,
         explicit: boolOrNull(track.parental_warning),
+        ...(maxBitDepth !== null ? { maxBitDepth } : {}),
+        ...(maxSampleRateHz !== null ? { maxSampleRateHz } : {}),
       });
     }
     return tracks;

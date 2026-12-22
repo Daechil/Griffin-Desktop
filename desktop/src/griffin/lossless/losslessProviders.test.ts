@@ -429,6 +429,67 @@ describe('QobuzProvider', () => {
     expect(cdQuality?.url).toBe('https://streaming-qobuz-std.akamaized.net/track44.flac');
   });
 
+  it('parses Qobuz maximum_bit_depth and maximum_sampling_rate metadata in search rows', async () => {
+    const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+      if (url.includes('/v2/qbz/track/search')) {
+        return jsonResponse({
+          tracks: {
+            items: [
+              {
+                id: 1,
+                title: 'Hi-Res 96',
+                duration: 210,
+                streamable: true,
+                maximum_bit_depth: 24,
+                maximum_sampling_rate: 96,
+                performer: { name: 'Artist' },
+              },
+              {
+                id: 2,
+                title: 'CD Fractional',
+                duration: 210,
+                streamable: true,
+                maximum_bit_depth: '16',
+                maximum_sampling_rate: '44.1',
+                performer: { name: 'Artist' },
+              },
+              {
+                id: 3,
+                title: 'Already Hz',
+                duration: 210,
+                streamable: true,
+                maximum_bit_depth: 24,
+                maximum_sampling_rate: 48000,
+                performer: { name: 'Artist' },
+              },
+              {
+                id: 4,
+                title: 'Invalid Meta',
+                duration: 210,
+                streamable: true,
+                maximum_bit_depth: 0,
+                maximum_sampling_rate: -1,
+                performer: { name: 'Artist' },
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('qobuz-web@1.2.21', fetchMock);
+    const qobuz = new QobuzProvider({ session, fetchImpl: fetchMock });
+    const rows = await qobuz.search('Artist', 10);
+
+    expect(rows.map((r) => ({ id: r.id, maxBitDepth: r.maxBitDepth, maxSampleRateHz: r.maxSampleRateHz }))).toEqual([
+      { id: '1', maxBitDepth: 24, maxSampleRateHz: 96000 },
+      { id: '2', maxBitDepth: 16, maxSampleRateHz: 44100 },
+      { id: '3', maxBitDepth: 24, maxSampleRateHz: 48000 },
+      { id: '4', maxBitDepth: undefined, maxSampleRateHz: undefined },
+    ]);
+  });
+
   it('distinguishes explicit=true, explicit=false, and missing explicit=null on Tidal search (P1-8)', async () => {
     const fetchMock = vi.fn<ZarzFetch>(async (url) => {
       if (url === 'https://auth.tidal.com/v1/oauth2/token') {

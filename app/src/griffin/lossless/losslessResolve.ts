@@ -240,6 +240,13 @@ const toCandidate = (row: LosslessTrack): MatchCandidate => ({
   explicit: row.explicit ?? null,
 });
 
+function advertisedQualityRank(row: LosslessTrack): number {
+  const bitDepth = row.maxBitDepth != null && row.maxBitDepth > 0 ? row.maxBitDepth : 0;
+  const sampleRateHz = row.maxSampleRateHz != null && row.maxSampleRateHz > 0 ? row.maxSampleRateHz : 0;
+  if (bitDepth === 0 && sampleRateHz === 0) return 0;
+  return bitDepth * 10_000_000 + sampleRateHz;
+}
+
 function toOpenableStream(
   providerId: LosslessProviderId,
   trackId: string,
@@ -503,8 +510,8 @@ export async function matchAndStreamLossless(
 
   const sameLen = strict ? Math.max(SAME_RECORDING_SEC, slack) : SAME_RECORDING_SEC;
   const eligible = eligibleRows(matches, target, sameLen);
-  // Built-in Tidal/Qobuz rows are all stereo lossless candidates; preserve confidence order via preferredRows.
-  const ordered = preferredRows(eligible, () => 1);
+  // Order same-recording peers by advertised bit depth / sample rate while keeping confidence tiers intact.
+  const ordered = preferredRows(eligible, (c) => advertisedQualityRank(c.row));
   const top = ordered.reduce<ScoredMatch<RowCandidate> | null>(
     (best, cur) => (!best || compareConfidence(cur, best) < 0 ? cur : best),
     null,

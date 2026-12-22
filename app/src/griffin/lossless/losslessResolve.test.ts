@@ -446,4 +446,68 @@ describe('losslessResolve', () => {
       useGriffinLossless.setState({ snapshot: prevSnapshot });
     }
   });
+
+  it('orders same-recording Qobuz peers by advertised Hi-Res metadata without letting lower-confidence rows overtake (D1)', async () => {
+    const openedIds: string[] = [];
+    const target = { title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 };
+
+    const peerTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => [
+        makeTrack({ id: 'q-cd', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238, maxBitDepth: 16, maxSampleRateHz: 44100 }),
+        makeTrack({ id: 'q-hires', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238, maxBitDepth: 24, maxSampleRateHz: 96000 }),
+      ]),
+      stream: vi.fn(async (_id, trackId): Promise<LosslessStreamPayload> => {
+        openedIds.push(trackId);
+        return trackId === 'q-hires'
+          ? { url: 'https://cdn.qobuz.example/hires.flac', format: { codec: 'flac', kbps: null, sampleRateHz: 96000, bitDepth: 24 }, transport: null }
+          : { url: 'https://cdn.qobuz.example/cd.flac', format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 }, transport: null };
+      }),
+    };
+
+    const picked = await matchAndStreamLossless('qobuz', target, undefined, { transport: peerTransport, lengthSlackSec: 5 });
+    expect(picked?.trackId).toBe('q-hires');
+    expect(picked?.format.bitDepth).toBe(24);
+    expect(picked?.format.sampleRateHz).toBe(96000);
+    expect(openedIds).toEqual(['q-hires']);
+
+    // Lower-confidence 24/96 row (wrong album) MUST NOT overtake a higher-confidence 16/44.1 row
+    clearLosslessLookups();
+    openedIds.length = 0;
+    const confidenceTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => [
+        makeTrack({ id: 'q-wrong-album-hires', title: 'Dramaturgy', artist: 'Eve', album: 'Other Compilation', durationSec: 238, maxBitDepth: 24, maxSampleRateHz: 192000 }),
+        makeTrack({ id: 'q-right-album-cd', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238, maxBitDepth: 16, maxSampleRateHz: 44100 }),
+      ]),
+      stream: vi.fn(async (_id, trackId): Promise<LosslessStreamPayload> => {
+        openedIds.push(trackId);
+        return { url: `https://cdn.qobuz.example/${trackId}.flac`, format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 }, transport: null };
+      }),
+    };
+
+    const safePick = await matchAndStreamLossless('qobuz', target, undefined, { transport: confidenceTransport, lengthSlackSec: 5 });
+    expect(safePick?.trackId).toBe('q-right-album-cd');
+    expect(openedIds).toEqual(['q-right-album-cd']);
+
+    // If the top advertised 24/96 peer fails to open, falls back to the 16/44.1 peer
+    clearLosslessLookups();
+    openedIds.length = 0;
+    const fallbackTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => [
+        makeTrack({ id: 'q-cd-ok', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238, maxBitDepth: 16, maxSampleRateHz: 44100 }),
+        makeTrack({ id: 'q-hires-null', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238, maxBitDepth: 24, maxSampleRateHz: 96000 }),
+      ]),
+      stream: vi.fn(async (_id, trackId): Promise<LosslessStreamPayload | null> => {
+        openedIds.push(trackId);
+        if (trackId === 'q-hires-null') return null;
+        return { url: 'https://cdn.qobuz.example/cd.flac', format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 }, transport: null };
+      }),
+    };
+
+    const fbPick = await matchAndStreamLossless('qobuz', target, undefined, { transport: fallbackTransport, lengthSlackSec: 5 });
+    expect(fbPick?.trackId).toBe('q-cd-ok');
+    expect(openedIds).toEqual(['q-hires-null', 'q-cd-ok']);
+  });
 });
