@@ -26,6 +26,8 @@ export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | nu
 
 export interface ListContext {
   source: QueueSource;
+  /** GRIFFIN: the source's own list, when what is played or shown is that list sorted or filtered: the same track objects. */
+  list?: Track[] | undefined;
   /** Album artwork, for tracks that have none of their own. */
   fallbackArtwork?: string | null | undefined;
   /** The album's artists, for tracks credited to nobody. */
@@ -53,9 +55,15 @@ export function prepareTracks(
   return tracks.map((t) => prepareTrack(t, context));
 }
 
+/** GRIFFIN: where each of [tracks] is in [list]. */
+export function rowsIn(list: Track[], tracks: Track[]): number[] {
+  const at = new Map(list.map((track, i) => [track, i]));
+  return tracks.map((track) => at.get(track) ?? -1);
+}
+
 /** An album, playlist or list of songs, from [startIndex]: the list becomes the queue's context. */
 export function playList(tracks: Track[], startIndex: number, context: ListContext) {
-  usePlayer.getState().playTracks(prepareTracks(tracks, context), startIndex, context.source);
+  usePlayer.getState().playTracks(prepareTracks(tracks, context), startIndex, context.source, rowsIn(context.list ?? tracks, tracks));
 }
 
 /** The header's Shuffle: shuffle on, and the list from a random track. */
@@ -63,5 +71,5 @@ export function shuffleList(tracks: Track[], context: ListContext) {
   if (!tracks.length) return;
   const player = usePlayer.getState();
   if (!player.shuffle) player.toggleShuffle();
-  player.playTracks(prepareTracks(tracks, context), Math.floor(Math.random() * tracks.length), context.source);
+  player.playTracks(prepareTracks(tracks, context), Math.floor(Math.random() * tracks.length), context.source, rowsIn(context.list ?? tracks, tracks));
 }

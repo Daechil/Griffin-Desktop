@@ -53,7 +53,7 @@ it('goes to the other row of the song that plays, and pauses on its own', async 
   expect(current()).toEqual([0]);
   await press(2);
   expect(togglePlay).not.toHaveBeenCalled();
-  expect(playTracks).toHaveBeenCalledWith(list, 2, source);
+  expect(playTracks).toHaveBeenCalledWith(list, 2, source, [0, 1, 2, 3]);
   await act(async () => playing(2));
   expect(current()).toEqual([2]);
   await press(2);
@@ -77,7 +77,41 @@ it('shows both rows for the song played from elsewhere, or of which the row isnâ
   expect(current()).toEqual([0, 2]);
   await act(async () => {
     playing(2);
-    usePlayer.setState((s) => ({ queue: s.queue.map(({ nth: _, ...e }) => e) }));
+    usePlayer.setState((s) => ({ queue: s.queue.map(({ row: _, ...e }) => e) }));
   });
   expect(current()).toEqual([0, 2]);
+});
+
+it.each<[string, Track[], number, number]>([
+  ['sorted the other way', [...list].reverse(), 3, 1],
+  ['searched, with the first row left out', list.slice(1), -1, 1],
+])('knows the row that plays with the list %s', async (_, shown, first, second) => {
+  await act(async () => root.render(<TrackList tracks={shown} list={list} variant="playlist" source={source} />));
+  expect(current()).toEqual(first < 0 ? [] : [first]);
+  await press(second);
+  expect(playTracks).toHaveBeenCalledWith(shown, second, source, shown.map((track) => list.indexOf(track)));
+  await act(async () => playing(2));
+  expect(current()).toEqual([second]);
+  await press(second);
+  expect(togglePlay).toHaveBeenCalledTimes(1);
+});
+
+it('still knows it once an earlier row turns out to be the same song', async () => {
+  const pending = { ...track('spotify:1'), unavailable: 'matching' as const };
+  const before = [pending, ...list.slice(1)];
+  await act(async () => playing(1));
+  await act(async () => root.render(<TrackList tracks={before} variant="playlist" source={source} />));
+  await press(2);
+  expect(playTracks).toHaveBeenCalledWith(list.slice(1), 1, source, [1, 2, 3]);
+  await act(async () => {
+    playing(2);
+    root.render(<TrackList tracks={list} variant="playlist" source={source} />);
+  });
+  expect(current()).toEqual([2]);
+});
+
+it('shows every row of the song when the list has changed since', async () => {
+  await act(async () => playing(2));
+  await act(async () => root.render(<TrackList tracks={[list[0]!, list[2]!, list[1]!]} variant="playlist" source={source} />));
+  expect(current()).toEqual([0, 1]);
 });

@@ -118,7 +118,8 @@ interface PlayerState extends Settings {
   exclusiveState: ExclusiveAudioState | null;
 
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
-  playTracks: (tracks: Track[], startIndex: number, source: QueueSource) => void;
+  /** GRIFFIN: [rows]: where each is in the source's own list, when [tracks] is that list sorted or filtered. */
+  playTracks: (tracks: Track[], startIndex: number, source: QueueSource, rows?: number[]) => void;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
@@ -952,13 +953,13 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   radioActive: false,
   exclusiveState: null,
 
-  playTracks(tracks, startIndex, source) {
+  playTracks(tracks, startIndex, source, rows) {
     if (!tracks.length) return;
     radioToken++;
     if (remoteHooks?.playTracks(tracks, startIndex)) return;
     radioRestore = null;
     const { queue, index, shuffle } = get();
-    const built = buildContextQueue(queue, index, tracks, startIndex, source);
+    const built = buildContextQueue(queue, index, tracks, startIndex, source, rows);
     if (shuffle) {
       canonical = positions(built.timeline);
       set({ queue: shuffledStartingOrder(built.timeline, built.startIndex), radioActive: false });

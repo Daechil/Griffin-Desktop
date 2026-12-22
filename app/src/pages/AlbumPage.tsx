@@ -58,6 +58,7 @@ export default function AlbumPage() {
   // Album tracks carry no artist or artwork of their own; the queue credits the album's.
   const context = {
     source: { title: data.title, type: 'album' as const, id: data.id },
+    list: numberedTracks, // GRIFFIN
     fallbackArtwork: data.thumbnail,
     fallbackArtists: data.artists,
   };
@@ -97,6 +98,7 @@ export default function AlbumPage() {
       {visibleTracks.length > 0 ? (
         <TrackList
           tracks={visibleTracks}
+          list={numberedTracks}
           variant="album"
           fallbackArtwork={data.thumbnail}
           fallbackArtists={data.artists}

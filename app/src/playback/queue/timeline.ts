@@ -33,18 +33,8 @@ export interface QueueEntry {
   aliasVideoIds?: string[];
   tier: QueueTier;
   source: QueueSource | null;
-  /** GRIFFIN: which one of its song's rows in [source] it is (see [occurrences]). Lives in this queue only: not saved, not sent. */
-  nth?: number;
-}
-
-/** GRIFFIN: for each row, how many before it are the same song: tells the rows of a song that is in a list twice apart. */
-export function occurrences(tracks: readonly Pick<Track, 'videoId'>[]): number[] {
-  const seen = new Map<string, number>();
-  return tracks.map(({ videoId }) => {
-    const nth = seen.get(videoId) ?? 0;
-    seen.set(videoId, nth + 1);
-    return nth;
-  });
+  /** GRIFFIN: its row in [source]'s own list, however that is sorted or filtered on screen. Lives in this queue only: not saved, not sent. */
+  row?: number;
 }
 
 /** Past this point in a track, back restarts it instead of going to the previous one (QueueSections.kt). */
@@ -74,11 +64,11 @@ export function buildContextQueue(
   tracks: readonly Track[],
   selectedIndex: number,
   source: QueueSource,
+  rows?: readonly number[],
 ): { timeline: QueueEntry[]; startIndex: number } {
   if (!tracks.length) return { timeline: [], startIndex: 0 };
   const kept = upcomingUserQueue(current, currentIndex);
-  const nth = occurrences(tracks); // GRIFFIN
-  const entries = tracks.map((t, i) => ({ ...asEntry(t, 'context', source), nth: nth[i]! }));
+  const entries = tracks.map((t, i) => ({ ...asEntry(t, 'context', source), row: rows?.[i] ?? i })); // GRIFFIN: row
   const at = Math.min(Math.max(selectedIndex, 0), entries.length - 1);
   return {
     timeline: [...entries.slice(0, at), entries[at]!, ...kept, ...entries.slice(at + 1)],

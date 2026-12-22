@@ -59,7 +59,7 @@ export default function SpotifyPlaylistPage() {
     explicit: false,
     library: null,
   };
-  const context = { source: { title: info.data.name, type: 'playlist' as const, id: `spotify:${id}` } };
+  const context = { source: { title: info.data.name, type: 'playlist' as const, id: `spotify:${id}` }, list: rows.rows };
 
   return (
     <>

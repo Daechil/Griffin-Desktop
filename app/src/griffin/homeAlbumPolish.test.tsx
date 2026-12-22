@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlbumPage as AlbumData } from '@/data/music/types';
 import { setLocale } from '@/i18n';
+import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -251,6 +252,40 @@ describe('Desktop v3 polish regressions (/home parser error, empty album state, 
     });
     expect(host.textContent).toContain('No songs matching “없는노래XYZ”');
     expect(host.textContent).not.toContain('No songs available in this album');
+  });
+
+  it('says which of the album’s own rows is played, sorted or searched', async () => {
+    const song = (videoId: string, title: string) => ({ videoId, title, artists: [], album: null, durationSec: 200, thumbnail: null, explicit: false, index: null, plays: null });
+    musicMocks.albumData = makeEmptyAlbum({ tracks: [song('a', 'Echo'), song('b', 'Blueming'), song('a', 'Echo')] });
+    const playTracks = vi.fn();
+    const before = usePlayer.getState().playTracks;
+    usePlayer.setState({ playTracks });
+    const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
+    const play = (at: number) => click([...host.querySelectorAll('button[aria-label^="Echo"], button[aria-label*="Echo"]')].filter((b) => !b.getAttribute('aria-haspopup'))[at]);
+    const played = () => {
+      const [tracks, at, , rows] = playTracks.mock.lastCall!;
+      return { ids: tracks.map((t: { videoId: string }) => t.videoId), at, rows };
+    };
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/album/MPREb_SjkPQ0Tt3Gn']}>
+            <Routes>
+              <Route path="/album/:id" element={<AlbumPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await click(host.querySelector('button[aria-label="앨범 정렬"]'));
+    await click([...document.body.querySelectorAll('[role^="menuitem"]')].find((el) => el.textContent === '역순'));
+    await play(1);
+    expect(played()).toEqual({ ids: ['a', 'b', 'a'], at: 2, rows: [2, 1, 0] });
+    await click(host.querySelector('button[aria-label="앨범 내 검색"]'));
+    await act(async () => setInputValue(host.querySelector('input[aria-label="앨범 노래 필터링"]') as HTMLInputElement, 'echo'));
+    await play(0);
+    expect(played()).toEqual({ ids: ['a', 'b', 'a'], at: 0, rows: [2, 1, 0] });
+    usePlayer.setState({ playTracks: before });
   });
 
   it('applies container-responsive min-w-0 and word-wrapping classes on DetailHeader description', async () => {

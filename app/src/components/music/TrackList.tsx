@@ -3,12 +3,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { ArtistRef, Track } from '@/data/music/types';
-import { occurrences } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
 import { Artwork } from './Artwork';
 import { ExplicitBadge } from './ExplicitBadge';
 import { albumHref, artistHref, formatDuration } from './links';
-import { playList, playTrack, prepareTrack, type ListContext } from './play';
+import { playList, playTrack, prepareTrack, rowsIn, type ListContext } from './play';
 import { isTrackRowCurrent, normalizeListId } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
@@ -23,6 +22,8 @@ const VIRTUALIZE_FROM = 80;
 
 interface TrackListProps {
   tracks: Track[];
+  /** GRIFFIN: the source's own list, when [tracks] is it sorted or filtered. */
+  list?: Track[];
   variant: Variant;
   /** Album artwork, for rows that have none of their own (album tracks). */
   fallbackArtwork?: string | null;
@@ -95,22 +96,24 @@ interface RowProps {
   track: Track;
   variant: Variant;
   position: number;
-  /** GRIFFIN: which one of its song's rows in the list it is. */
-  nth: number;
+  /** GRIFFIN: the source's own list, and where in it this row is. */
+  list: Track[];
+  row: number;
   fallbackArtwork: string | null | undefined;
   fallbackArtists?: ArtistRef[];
   source?: ListContext['source'];
   onPlayRow: () => void;
 }
 
-function Row({ track, variant, position, nth, fallbackArtwork, fallbackArtists, source, onPlayRow }: RowProps) {
+function Row({ track, variant, position, list, row: at, fallbackArtwork, fallbackArtists, source, onPlayRow }: RowProps) {
   const t = useT();
   const current = usePlayer((s) => {
     const entry = s.nowPlaying ? s.queue[s.index] : undefined;
-    // GRIFFIN: started from this list, but from another of the song's rows: this one plays from here.
+    // GRIFFIN: started from this list, but from another row that still has the song: this one plays from here.
     const otherRow =
-      entry?.nth !== undefined &&
-      entry.nth !== nth &&
+      entry?.row !== undefined &&
+      entry.row !== at &&
+      list[entry.row]?.videoId === track.videoId &&
       [entry.track.videoId, ...(entry.aliasVideoIds ?? [])].includes(track.videoId) &&
       Boolean(source?.id) &&
       entry.source?.type === source?.type &&
@@ -233,7 +236,7 @@ function Header() {
  * hover fill, the number (or artwork) turning into a play button. Long lists
  * are virtualized against the page's scroll container (prompt §3).
  */
-export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack }: TrackListProps) {
+export function TrackList({ tracks, list = tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack }: TrackListProps) {
   const t = useT();
   const playRow = (i: number) => {
     const track = tracks[i]!;
@@ -241,11 +244,11 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
     // Rows from another catalogue that found no YouTube Music song stay out of the queue.
     if (source) {
       const playable = tracks.filter((t) => !t.unavailable);
-      return playList(playable, Math.max(0, playable.indexOf(track)), { source, fallbackArtwork, fallbackArtists });
+      return playList(playable, Math.max(0, playable.indexOf(track)), { source, list, fallbackArtwork, fallbackArtists });
     }
     playTrack(track.artists.length || !fallbackArtists ? track : { ...track, artists: fallbackArtists }, fallbackArtwork);
   };
-  const nth = useMemo(() => occurrences(tracks), [tracks]); // GRIFFIN
+  const rows = useMemo(() => rowsIn(list, tracks), [list, tracks]); // GRIFFIN
   const container = useRef<HTMLDivElement>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
   useEffect(() => setScrollElement(document.getElementById('scrollable-page')), []);
@@ -287,7 +290,8 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                   track={tracks[item.index]!}
                   variant={variant}
                   position={item.index + 1}
-                  nth={nth[item.index]!}
+                  list={list}
+                  row={rows[item.index]!}
                   fallbackArtwork={fallbackArtwork}
                   fallbackArtists={fallbackArtists}
                   source={source}
@@ -303,7 +307,8 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
               track={track}
               variant={variant}
               position={i + 1}
-              nth={nth[i]!}
+              list={list}
+              row={rows[i]!}
               fallbackArtwork={fallbackArtwork}
               fallbackArtists={fallbackArtists}
               source={source}
