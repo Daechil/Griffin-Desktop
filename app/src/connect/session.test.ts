@@ -442,6 +442,28 @@ describe('music moved from one phone to another', () => {
     expect(sources()).toEqual(new Set(['Tablet']));
   });
 
+  it.each([
+    ['has not told its queue yet', null],
+    ['has told a queue that is at another song', phone.queue],
+  ])('is the song shown, where it is, when the first %s', async (_, queue) => {
+    const state = { ...phone.state!, playing: false, track: { id: 'newSong0001', title: 'new' }, positionMs: 42_000 };
+    useConnect.setState({ snapshot: { devices: [{ ...phone, state, queue }, tablet] } as never });
+    await transferTo('phone');
+    await transferTo('tablet');
+    expect(told()).toEqual([{ songs: ['newSong0001'], index: 0, positionMs: 42_000 }]);
+    expect(released()).toEqual(['phone']);
+  });
+
+  it('stays on the first with a song only that one has', async () => {
+    const state = { ...phone.state!, track: { id: 'local:file', title: 'file' } };
+    useConnect.setState({ snapshot: { devices: [{ ...phone, state }, tablet] } as never });
+    await transferTo('phone');
+    await transferTo('tablet');
+    expect(told()).toEqual([]);
+    expect(released()).toEqual([]);
+    expect(useConnect.getState().remote).toBe('phone');
+  });
+
   it('stays on the first when the second can’t be reached', async () => {
     await playList('a');
     await transferTo('phone');

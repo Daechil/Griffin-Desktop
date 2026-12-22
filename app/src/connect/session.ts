@@ -144,7 +144,11 @@ export async function transferTo(id: string) {
     enterRemote(id);
     return;
   }
-  const { tracks, index: at } = windowOf(queue.map((e) => e.track), index);
+  // GRIFFIN: from another phone, the song it shows, which the rows mirrored here may not be at yet.
+  const from = deviceOf(useConnect.getState().remote);
+  const moved = from ? playableOf(from) : windowOf(queue.map((e) => e.track), index);
+  if (!moved) return toast(i18nT('devices.cantPlayOn', { name: device.name }));
+  const { tracks, index: at } = moved;
   const load: Load = {
     t: 'load',
     tracks,
