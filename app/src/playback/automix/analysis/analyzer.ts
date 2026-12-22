@@ -33,12 +33,28 @@ const USE_VOCAL_MODEL = true;
 const KEEP_BYTES_FOR = 2;
 const MAX_ANALYZED_IN_MEMORY = 120;
 
+class TruncatedAudioError extends Error {
+  constructor() {
+    super('Track audio exceeded size cap; skipping truncated analysis');
+    this.name = 'TruncatedAudioError';
+  }
+}
+
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
   if (map.has(key)) map.delete(key);
   map.set(key, value);
   if (map.size > limit) {
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function addBoundedSet<T>(set: Set<T>, value: T, limit: number) {
+  if (set.has(value)) set.delete(value);
+  set.add(value);
+  if (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
   }
 }
 
@@ -60,6 +76,8 @@ class Analyzer {
   private readonly status = new Map<string, AnalysisStatus>();
   private readonly listeners = new Set<() => void>();
   private readonly failedAt = new Map<string, number>();
+  // GRIFFIN (R-1): tracks that hit the audio byte cap are never re-fetched during this session.
+  private readonly truncated = new Set<string>();
   /** BitChord: each recent track's compressed audio (~5 MB), so a mix can decode the bars it loops. */
   private readonly bytes = new Map<string, Promise<TrackAudio>>();
 
@@ -102,6 +120,8 @@ class Analyzer {
    * outrank AutoPlay candidates).
    */
   request(videoId: string, tags: TrackTags, urgent = false): void {
+    // GRIFFIN (R-1): never re-fetch a track whose audio already hit the size cap this session.
+    if (this.truncated.has(videoId)) return;
     const known = this.status.get(videoId);
     if (known === 'done' || known === 'analyzing') return;
     // a failure (a refused download, a network blip) is tried again after a while, not given up on
@@ -173,7 +193,11 @@ class Analyzer {
         this.setStatus(videoId, 'done');
       } catch (e) {
         trackLog.w(`automix analysis failed: ${String(e)}`, videoId);
-        setBounded(this.failedAt, videoId, Date.now(), MAX_ANALYZED_IN_MEMORY);
+        if (e instanceof TruncatedAudioError) {
+          addBoundedSet(this.truncated, videoId, MAX_ANALYZED_IN_MEMORY);
+        } else {
+          setBounded(this.failedAt, videoId, Date.now(), MAX_ANALYZED_IN_MEMORY);
+        }
         this.bytes.delete(videoId);
         this.setStatus(videoId, 'error');
       }
@@ -186,9 +210,9 @@ class Analyzer {
   private async analyzeOne(videoId: string, tags: TrackTags): Promise<TrackAnalysis> {
     const started = performance.now();
     const { bytes: arrayBuffer, musicVideo, truncated } = await this.trackAudio(videoId);
-    // GRIFFIN (P2-2): never analyse or persist a truncated file as if it were the full song.
+    // GRIFFIN (P2-2, R-1): never analyse or persist a truncated file as if it were the full song.
     if (truncated) {
-      throw new Error('Track audio exceeded size cap; skipping truncated analysis');
+      throw new TruncatedAudioError();
     }
     const fetched = performance.now();
     const { mono, durationSec, beatWindows, vocalWindows } = await decodeForAnalysis(arrayBuffer);

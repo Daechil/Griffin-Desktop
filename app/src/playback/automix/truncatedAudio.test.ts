@@ -115,6 +115,58 @@ describe('truncated local audio safety guards (P2-2)', () => {
     expect(analyzer.get('vid-trunc-automix')).toBeNull();
   });
 
+  it('never re-fetches a truncated track during the session while preserving 60s retry for transient failures (R-1)', async () => {
+    let nowMs = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    // 1) Truncated track: fetched once, then NOT fetched again even after >60s elapses
+    let truncCalls = 0;
+    let transientCalls = 0;
+    mockFetchTrackAudioOverride.mockImplementation(async (videoId: string) => {
+      if (videoId === 'vid-r1-truncated') {
+        truncCalls++;
+        return {
+          bytes: new Uint8Array(64).buffer,
+          musicVideo: false,
+          mime: 'audio/flac',
+          truncated: true,
+        };
+      }
+      transientCalls++;
+      throw new Error('temporary network blip');
+    });
+
+    analyzer.request('vid-r1-truncated', { title: 'Long Mix', artist: 'DJ' }, true);
+    await vi.waitFor(() => {
+      expect(analyzer.statusOf('vid-r1-truncated')).toBe('error');
+    });
+    expect(truncCalls).toBe(1);
+
+    // Advance past 60s RETRY_FAILED_MS and request again -> must NOT re-fetch!
+    nowMs += 120_000;
+    analyzer.request('vid-r1-truncated', { title: 'Long Mix', artist: 'DJ' }, true);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(truncCalls).toBe(1);
+
+    // 2) Ordinary transient failure: blocked within 60s, retried after 60s
+    analyzer.request('vid-r1-transient', { title: 'Transient Track', artist: 'Artist' }, true);
+    await vi.waitFor(() => {
+      expect(analyzer.statusOf('vid-r1-transient')).toBe('error');
+    });
+    expect(transientCalls).toBe(1);
+
+    nowMs += 30_000;
+    analyzer.request('vid-r1-transient', { title: 'Transient Track', artist: 'Artist' }, true);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(transientCalls).toBe(1);
+
+    nowMs += 35_000; // total +65s > 60s
+    analyzer.request('vid-r1-transient', { title: 'Transient Track', artist: 'Artist' }, true);
+    await vi.waitFor(() => {
+      expect(transientCalls).toBe(2);
+    });
+  });
+
   it('marks Karaoke failed cleanly instead of decoding a truncated local track', async () => {
     const decodeSpy = vi.fn();
     vi.stubGlobal(
