@@ -2,6 +2,7 @@ import { Constants } from 'youtubei.js/web';
 import { SabrStream } from 'googlevideo/sabr-stream';
 import { buildSabrFormat, EnabledTrackTypes } from 'googlevideo/utils';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
+import { readResponseBytes } from '@/playback/manifestFile';
 import { botguard } from '@/playback/youtube/botguard';
 import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
 import { resolvePlayer, UnplayableError, usesWebPo, type PlayerClientName, type ResolvedPlayer } from '@/playback/youtube/resolver';
@@ -38,6 +39,8 @@ export interface FetchAudioOptions {
 /** googlevideo serves a direct URL in ranges; Android (vivi/InnerTubeX) asks for 512 KiB–1 MiB at a time. */
 const CHUNK_BYTES = 1024 * 1024;
 const MAX_BYTES = 40 * 1024 * 1024;
+// GRIFFIN: upstream BitChord-PC 356b02df (160 MB streaming cap for lossless/local Automix audio)
+export const MAX_AUTOMIX_AUDIO_BYTES = 160 * 1024 * 1024;
 const MAX_REFUSALS = 2;
 
 function totalFromContentRange(header: string | null): number {
@@ -219,13 +222,19 @@ async function fetchSabrAudio(
       const { done, value } = await reader.read();
       if (done) break;
       if (value?.byteLength) {
-        parts.push(value);
-        read += value.byteLength;
-        onProgress?.(read, expectedTotal);
-        if (read > maxBytes) {
+        if (Number.isFinite(maxBytes) && read + value.byteLength > maxBytes) {
+          const keep = Math.max(0, Math.trunc(maxBytes) - read);
+          if (keep > 0) {
+            parts.push(value.subarray(0, keep));
+            read += keep;
+          }
+          onProgress?.(read, expectedTotal);
           sabr.abort();
           break;
         }
+        parts.push(value);
+        read += value.byteLength;
+        onProgress?.(read, expectedTotal);
       }
     }
     return {
@@ -246,15 +255,26 @@ async function fetchSabrAudio(
 export async function fetchTrackAudio(
   videoId: string,
   signal?: AbortSignal,
-  { maxBytes = MAX_BYTES, onProgress, premium = false, preferM4a = false, maxBitrate, allowLocal = true }: FetchAudioOptions = {},
+  options: FetchAudioOptions = {},
 ): Promise<TrackAudio> {
+  const {
+    maxBytes = MAX_BYTES,
+    onProgress,
+    premium = false,
+    preferM4a = false,
+    maxBitrate,
+    allowLocal = true,
+  } = options;
   if (allowLocal) {
     const { resolveLocalDownload } = await import('@/playback/downloadedStore');
     const local = await resolveLocalDownload(videoId).catch(() => null);
     if (local) {
       const res = await fetch(local.url, { signal, credentials: 'omit' });
       if (res.ok) {
-        const bytes = await res.arrayBuffer();
+        // GRIFFIN: upstream BitChord-PC 356b02df — enforce the 160 MB Automix audio cap while streaming.
+        const localLimit = options.maxBytes ?? MAX_AUTOMIX_AUDIO_BYTES;
+        const capped = await readResponseBytes(res, localLimit, true);
+        const bytes = concatParts([capped], capped.byteLength);
         onProgress?.(bytes.byteLength, bytes.byteLength);
         return {
           bytes,
@@ -290,11 +310,12 @@ export async function fetchTrackAudio(
     }
     if (!response.ok) throw new Error(`audio fetch HTTP ${response.status} at byte ${at}`);
     if (!total) total = totalFromContentRange(response.headers.get('content-range'));
-    const part = new Uint8Array(await response.arrayBuffer());
+    const remaining = Number.isFinite(maxBytes) ? Math.max(0, Math.trunc(maxBytes) - at) : Infinity;
+    const part = await readResponseBytes(response, remaining, true);
     parts.push(part);
     at += part.byteLength;
     onProgress?.(at, total);
-    if (part.byteLength === 0 || (total ? at >= total : part.byteLength < CHUNK_BYTES) || at > maxBytes) break;
+    if (part.byteLength === 0 || (total ? at >= total : part.byteLength < CHUNK_BYTES) || at >= maxBytes) break;
   }
 
   return { bytes: concatParts(parts, at), musicVideo: source.musicVideo, mime: source.mime };

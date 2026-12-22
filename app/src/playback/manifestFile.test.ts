@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
-import { assembleFlacFromCmaf, parseDashSegments } from './manifestFile';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assembleFlacFromCmaf, fetchManifestAudio, MAX_MANIFEST_BYTES, parseDashSegments, readResponseBytes } from './manifestFile';
+import { MAX_AUTOMIX_AUDIO_BYTES } from './automix/fetchAudio';
 
 function u32be(n: number): Uint8Array {
   const b = new Uint8Array(4);
@@ -372,5 +373,146 @@ describe('parseDashSegments (P1-11 negative r & bounds)', () => {
     if ('media' in exactDurPlan) {
       expect(exactDurPlan.media).toHaveLength(4);
     }
+  });
+});
+
+// GRIFFIN: upstream BitChord-PC 356b02df — streaming size cap regression tests.
+describe('streaming download size caps (8 MB manifest & 160 MB Automix audio)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function makeChunkedStream(chunkSize: number, totalChunks: number) {
+    let pulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= totalChunks) {
+          controller.close();
+          return;
+        }
+        pulled++;
+        controller.enqueue(new Uint8Array(chunkSize).fill(pulled & 0xff));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return {
+      stream,
+      get pulled() {
+        return pulled;
+      },
+      get cancelled() {
+        return cancelled;
+      },
+    };
+  }
+
+  it('rejects oversized manifests (>8 MB) while streaming and cancels the stream early', async () => {
+    expect(MAX_MANIFEST_BYTES).toBe(8 * 1024 * 1024);
+    // 20 chunks of 1 MiB = 20 MiB total; must cancel right after crossing 8 MiB.
+    const src = makeChunkedStream(1024 * 1024, 20);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(src.stream, { status: 200 })),
+    );
+
+    await expect(
+      fetchManifestAudio('https://cdn.example/huge.mpd', 'dash', 'flac', () => {}),
+    ).rejects.toThrow(/over 8388608 bytes/i);
+    expect(src.cancelled).toBe(true);
+    expect(src.pulled).toBeLessThan(12);
+  });
+
+  it('caps direct-URL manifest audio while streaming and cancels remaining chunks', async () => {
+    const mpd = `<?xml version="1.0"?>
+      <MPD>
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <BaseURL>https://cdn.example/track.flac</BaseURL>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+    const audioSrc = makeChunkedStream(512, 20); // 10 KiB total
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const s = String(url);
+        if (s.includes('manifest.mpd')) return new Response(mpd, { status: 200 });
+        return new Response(audioSrc.stream, { status: 200 });
+      }),
+    );
+
+    const assembled = await fetchManifestAudio(
+      'https://cdn.example/manifest.mpd',
+      'dash',
+      'flac',
+      () => {},
+      undefined,
+      1024,
+    );
+    expect(assembled.bytes.byteLength).toBe(1024);
+    expect(audioSrc.cancelled).toBe(true);
+    expect(audioSrc.pulled).toBeLessThanOrEqual(4);
+  });
+
+  it('stops fetching DASH segments once maxBytes budget is exhausted and exposes 160 MB Automix cap', async () => {
+    expect(MAX_AUTOMIX_AUDIO_BYTES).toBe(160 * 1024 * 1024);
+    const init = makeCmafInit();
+    const segs = Array.from({ length: 12 }, (_, i) => makeFragment([64, 64, 64, 64], 4096, i * 4));
+    const mpd = `<?xml version="1.0"?>
+      <MPD>
+        <Period>
+          <AdaptationSet>
+            <Representation id="1" bandwidth="1024000">
+              <SegmentTemplate timescale="44100" initialization="https://cdn.example/init.mp4" media="https://cdn.example/seg_$Number$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="16384" r="11"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>`;
+
+    const fetchedSegments: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const s = String(url);
+        if (s.includes('segmented.mpd')) return new Response(mpd, { status: 200 });
+        if (s.includes('init.mp4')) return new Response(new Uint8Array(init), { status: 200 });
+        const m = /seg_(\d+)\.m4s/.exec(s);
+        if (m) {
+          fetchedSegments.push(m[1]!);
+          return new Response(new Uint8Array(segs[Number(m[1]) - 1]!), { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    // Budget only enough for init + 1 segment -> workers must stop early instead of downloading all 12.
+    const cap = init.byteLength + segs[0]!.byteLength;
+    const assembled = await fetchManifestAudio(
+      'https://cdn.example/segmented.mpd',
+      'dash',
+      'flac',
+      () => {},
+      undefined,
+      cap,
+    );
+    expect(String.fromCharCode(...assembled.bytes.subarray(0, 4))).toBe('fLaC');
+    expect(fetchedSegments.length).toBeLessThan(12);
+
+    // Verify readResponseBytes truncates streaming audio at cap and cancels upstream reader immediately.
+    const bigSrc = makeChunkedStream(1024, 50);
+    const capped = await readResponseBytes(new Response(bigSrc.stream, { status: 200 }), 2500, true);
+    expect(capped.byteLength).toBe(2500);
+    expect(bigSrc.cancelled).toBe(true);
+    expect(bigSrc.pulled).toBeLessThanOrEqual(4);
   });
 });
