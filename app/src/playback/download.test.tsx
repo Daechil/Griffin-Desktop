@@ -570,6 +570,86 @@ describe('downloadTrack', () => {
     resolveFirstFetch?.();
     await firstSingle;
   });
+
+  it('waits for an in-flight cancelled save and removes the cancelled file instead of creating duplicates (P2-6)', async () => {
+    const mp4Bytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41]);
+    mockAddonStreamFor.mockResolvedValue(null);
+    mockLookupLyrics.mockResolvedValue(null);
+    mockFetchTrackAudio.mockResolvedValue({
+      bytes: mp4Bytes.buffer.slice(0),
+      musicVideo: false,
+      mime: 'audio/mp4; codecs="mp4a.40.2"',
+    });
+
+    let resolveFirstSave!: (path: string) => void;
+    let saveCalls = 0;
+    let inFlightSaves = 0;
+    let maxConcurrentSaves = 0;
+
+    mockDesktopSave.mockImplementation(async (name: string, ext: string) => {
+      saveCalls++;
+      inFlightSaves++;
+      maxConcurrentSaves = Math.max(maxConcurrentSaves, inFlightSaves);
+      const callNum = saveCalls;
+      if (callNum === 1) {
+        const path = await new Promise<string>((resolve) => {
+          resolveFirstSave = resolve;
+        });
+        inFlightSaves--;
+        return path;
+      }
+      inFlightSaves--;
+      return `C:\\Music\\Griffin\\songs\\${name}.${ext}`;
+    });
+
+    const track: Track = {
+      videoId: 'vid-save-race',
+      title: 'Race Track',
+      artists: [{ id: 'UC_SR', name: 'Artist' }],
+      album: null,
+      durationSec: 180,
+      explicit: false,
+      thumbnail: null,
+      index: 1,
+      plays: null,
+    };
+
+    const firstDownload = downloadTrack(track);
+    await vi.waitFor(() => {
+      expect(saveCalls).toBe(1);
+    });
+
+    // Cancel while save #1 is writing to disk, then immediately start download #2.
+    cancelDownload('vid-save-race');
+    const secondDownload = downloadTrack(track);
+    await new Promise((r) => setTimeout(r, 20));
+    // Download #2 must wait for save #1 to settle before invoking desktop.downloads.save again!
+    expect(saveCalls).toBe(1);
+
+    // Finish save #1 -> cancelled save must delete its file and NOT mark downloaded.
+    resolveFirstSave('C:\\Music\\Griffin\\songs\\Artist - Race Track.cancelled.m4a');
+
+    const [firstOk, secondOk] = await Promise.all([firstDownload, secondDownload]);
+    expect(firstOk).toBe(false);
+    expect(secondOk).toBe(true);
+    expect(maxConcurrentSaves).toBe(1);
+    expect(mockDesktopRemove).toHaveBeenCalledWith('C:\\Music\\Griffin\\songs\\Artist - Race Track.cancelled.m4a');
+    expect(useDownloads.getState().downloaded['vid-save-race']).toBe('C:\\Music\\Griffin\\songs\\Artist - Race Track.m4a');
+
+    // Also verify cancelling during save WITHOUT re-downloading cleans up the file and leaves downloaded empty.
+    useDownloads.setState({ downloaded: {}, meta: {}, active: {} });
+    mockDesktopRemove.mockClear();
+    saveCalls = 0;
+    const cancelOnly = downloadTrack(track);
+    await vi.waitFor(() => {
+      expect(saveCalls).toBe(1);
+    });
+    cancelDownload('vid-save-race');
+    resolveFirstSave('C:\\Music\\Griffin\\songs\\Artist - Race Track.orphan.m4a');
+    expect(await cancelOnly).toBe(false);
+    expect(mockDesktopRemove).toHaveBeenCalledWith('C:\\Music\\Griffin\\songs\\Artist - Race Track.orphan.m4a');
+    expect(useDownloads.getState().downloaded['vid-save-race']).toBeUndefined();
+  });
 });
 
 describe('TrackMenu download UI lifecycle', () => {

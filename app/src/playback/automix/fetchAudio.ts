@@ -2,7 +2,7 @@ import { Constants } from 'youtubei.js/web';
 import { SabrStream } from 'googlevideo/sabr-stream';
 import { buildSabrFormat, EnabledTrackTypes } from 'googlevideo/utils';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
-import { readResponseBytes } from '@/playback/manifestFile';
+import { readResponseBytesWithMeta } from '@/playback/manifestFile';
 import { botguard } from '@/playback/youtube/botguard';
 import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
 import { resolvePlayer, UnplayableError, usesWebPo, type PlayerClientName, type ResolvedPlayer } from '@/playback/youtube/resolver';
@@ -19,6 +19,8 @@ export interface TrackAudio {
   musicVideo: boolean;
   /** "audio/webm; codecs=\"opus\"", for naming a saved copy. */
   mime: string;
+  /** True when the audio stream hit its byte cap before reaching EOF (must not be analysed as a full track). */
+  truncated?: boolean;
 }
 
 export interface FetchAudioOptions {
@@ -218,6 +220,7 @@ async function fetchSabrAudio(
     const reader = audioStream.getReader();
     const parts: Uint8Array[] = [];
     let read = 0;
+    let truncated = false;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -228,6 +231,7 @@ async function fetchSabrAudio(
             parts.push(value.subarray(0, keep));
             read += keep;
           }
+          truncated = true;
           onProgress?.(read, expectedTotal);
           sabr.abort();
           break;
@@ -241,6 +245,7 @@ async function fetchSabrAudio(
       bytes: concatParts(parts, read),
       musicVideo: isMusicVideo(info),
       mime: selectedFormats.audioFormat.mimeType ?? (preferM4a ? 'audio/mp4' : 'audio/webm'),
+      truncated,
     };
   } finally {
     signal?.removeEventListener('abort', onAbort);
@@ -271,15 +276,16 @@ export async function fetchTrackAudio(
     if (local) {
       const res = await fetch(local.url, { signal, credentials: 'omit' });
       if (res.ok) {
-        // GRIFFIN: upstream BitChord-PC 356b02df — enforce the 160 MB Automix audio cap while streaming.
+        // GRIFFIN: upstream BitChord-PC 356b02df + P2-2 — enforce the 160 MB Automix audio cap while streaming and report truncation.
         const localLimit = options.maxBytes ?? MAX_AUTOMIX_AUDIO_BYTES;
-        const capped = await readResponseBytes(res, localLimit, true);
+        const { bytes: capped, truncated } = await readResponseBytesWithMeta(res, localLimit, true);
         const bytes = concatParts([capped], capped.byteLength);
         onProgress?.(bytes.byteLength, bytes.byteLength);
         return {
           bytes,
           musicVideo: false,
           mime: res.headers.get('content-type') || (local.ext === 'flac' ? 'audio/flac' : 'audio/mp4'),
+          truncated,
         };
       }
     }
@@ -294,6 +300,7 @@ export async function fetchTrackAudio(
   let at = 0;
   let total = source.total;
   let refusals = 0;
+  let truncated = false;
 
   for (;;) {
     const { url } = source;
@@ -311,12 +318,17 @@ export async function fetchTrackAudio(
     if (!response.ok) throw new Error(`audio fetch HTTP ${response.status} at byte ${at}`);
     if (!total) total = totalFromContentRange(response.headers.get('content-range'));
     const remaining = Number.isFinite(maxBytes) ? Math.max(0, Math.trunc(maxBytes) - at) : Infinity;
-    const part = await readResponseBytes(response, remaining, true);
+    const { bytes: part, truncated: partTruncated } = await readResponseBytesWithMeta(response, remaining, true);
     parts.push(part);
     at += part.byteLength;
     onProgress?.(at, total);
-    if (part.byteLength === 0 || (total ? at >= total : part.byteLength < CHUNK_BYTES) || at >= maxBytes) break;
+    const reachedEof = part.byteLength === 0 || (total ? at >= total : !partTruncated && part.byteLength < CHUNK_BYTES);
+    if (partTruncated || (!reachedEof && at >= maxBytes)) {
+      truncated = true;
+      break;
+    }
+    if (reachedEof) break;
   }
 
-  return { bytes: concatParts(parts, at), musicVideo: source.musicVideo, mime: source.mime };
+  return { bytes: concatParts(parts, at), musicVideo: source.musicVideo, mime: source.mime, truncated };
 }

@@ -581,6 +581,8 @@ async function saveAnimatedArtSidecar(
   return null;
 }
 
+const activeSaves = new Map<string, Promise<void>>();
+
 async function save(
   name: string,
   ext: string,
@@ -589,41 +591,68 @@ async function save(
   lyrics: LyricsResult | null,
   animatedArt: ResolvedAnimatedArtSidecar | null,
   silent = false,
-): Promise<void> {
-  const now = Date.now();
-  if (desktop?.downloads) {
-    const path = await desktop.downloads.save(name, ext, bytes);
-    if (!path) throw new Error('the app refused the file');
-    const [lyricsExt, animatedArtExt] = await Promise.all([
-      saveResolvedLyrics(track, lyrics, path, name),
-      saveAnimatedArtSidecar(track, animatedArt, path, name),
-    ]);
-    setDownloadedEntry(track.videoId, path, {
+  isCurrent?: () => boolean,
+): Promise<boolean> {
+  const id = track.videoId;
+  const run = async (): Promise<boolean> => {
+    const now = Date.now();
+    if (desktop?.downloads) {
+      const path = await desktop.downloads.save(name, ext, bytes);
+      if (!path) throw new Error('the app refused the file');
+      // GRIFFIN (P2-6): if cancelled while writing to disk, delete the partial/cancelled file and never mark downloaded.
+      if (isCurrent && !isCurrent()) {
+        await desktop.downloads.remove(path).catch(() => {});
+        return false;
+      }
+      const [lyricsExt, animatedArtExt] = await Promise.all([
+        saveResolvedLyrics(track, lyrics, path, name),
+        saveAnimatedArtSidecar(track, animatedArt, path, name),
+      ]);
+      if (isCurrent && !isCurrent()) {
+        await desktop.downloads.remove(path).catch(() => {});
+        return false;
+      }
+      setDownloadedEntry(id, path, {
+        track,
+        ext,
+        sizeBytes: bytes.byteLength,
+        downloadedAt: now,
+        lyricsExt,
+        animatedArtExt,
+      });
+      if (!silent) {
+        toast(`Downloaded “${name}”`, { label: 'Show', run: () => void desktop!.downloads!.reveal(path) }, 5000);
+      }
+      return true;
+    }
+    if (isCurrent && !isCurrent()) return false;
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${name}.${ext}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    setDownloadedEntry(id, link.download, {
       track,
       ext,
       sizeBytes: bytes.byteLength,
       downloadedAt: now,
-      lyricsExt,
-      animatedArtExt,
     });
-    if (!silent) {
-      toast(`Downloaded “${name}”`, { label: 'Show', run: () => void desktop!.downloads!.reveal(path) }, 5000);
-    }
-    return;
+    if (!silent) toast(`Downloaded “${name}”`);
+    return true;
+  };
+
+  const pending = run();
+  const settled = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  activeSaves.set(id, settled);
+  try {
+    return await pending;
+  } finally {
+    if (activeSaves.get(id) === settled) activeSaves.delete(id);
   }
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${name}.${ext}`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  setDownloadedEntry(track.videoId, link.download, {
-    track,
-    ext,
-    sizeBytes: bytes.byteLength,
-    downloadedAt: now,
-  });
-  if (!silent) toast(`Downloaded “${name}”`);
 }
 
 export interface DownloadTrackOptions {
@@ -673,13 +702,18 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
         )
       : Promise.resolve(null);
 
-  // GRIFFIN: upstream BitChord-PC b5ccf2a6 (guard state updates and cleanup so cancelled downloads cannot clobber a retry)
+  // GRIFFIN: upstream BitChord-PC b5ccf2a6 + P2-6 (guard state updates, wait for prior save, and clean up cancelled saves)
   const isCurrent = () => controllers.get(id) === abort && !abort.signal.aborted;
   const updateProgress = (fraction: number) => {
     if (isCurrent()) setProgress(id, fraction);
   };
 
   try {
+    const priorSave = activeSaves.get(id);
+    if (priorSave) {
+      await priorSave;
+      if (!isCurrent()) return false;
+    }
     let file: { bytes: Uint8Array; ext: string } | null = null;
     const failoverTarget = {
       title: track.title,
@@ -750,7 +784,11 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
     });
     if (!isCurrent()) return false;
 
-    await save(fileName, file.ext, taggedBytes, enriched, resolvedLyrics, animatedArt, silent);
+    const saved = await save(fileName, file.ext, taggedBytes, enriched, resolvedLyrics, animatedArt, silent, isCurrent);
+    if (!saved) {
+      trackLog.i('download cancelled during save', id);
+      return false;
+    }
     trackLog.i(`download: saved ${(taggedBytes.byteLength / 1048576).toFixed(1)} MB .${file.ext}`, id);
     return true;
   } catch (error) {

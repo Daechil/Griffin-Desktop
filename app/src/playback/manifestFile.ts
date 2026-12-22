@@ -594,29 +594,35 @@ export function parseDashSegments(mpd: string, manifestUrl: string | null): Pars
   throw new Error('Unsupported DASH manifest layout');
 }
 
-// GRIFFIN: upstream BitChord-PC 356b02df (streaming 8 MB manifest cap & bounded audio streaming)
+// GRIFFIN: upstream BitChord-PC 356b02df + P2-2 (streaming 8 MB manifest cap & truncation metadata)
 /** A manifest is text: anything this big isn't one. */
 export const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
 
 /**
- * Reads [res]'s body while streaming. With finite [limit], stops as soon as reading
- * another chunk would cross [limit] and cancels the stream: with [truncate] it keeps
- * the first [limit] bytes, otherwise it throws so a hostile addon cannot exhaust memory.
+ * Reads [res]'s body while streaming, reporting whether [limit] truncated the stream.
+ * With finite [limit], stops as soon as reading another chunk would cross [limit] and
+ * cancels the stream: with [truncate] it keeps the first [limit] bytes (`truncated: true`),
+ * otherwise it throws so a hostile addon cannot exhaust memory.
  */
-export async function readResponseBytes(res: Response, limit = Infinity, truncate = false): Promise<Uint8Array> {
-  if (!Number.isFinite(limit)) return new Uint8Array(await res.arrayBuffer());
+export async function readResponseBytesWithMeta(
+  res: Response,
+  limit = Infinity,
+  truncate = false,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!Number.isFinite(limit)) return { bytes: new Uint8Array(await res.arrayBuffer()), truncated: false };
   const cap = Math.max(0, Math.trunc(limit));
   if (!res.body) {
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.byteLength > cap) {
       if (!truncate) throw new Error(`Response over ${cap} bytes`);
-      return buf.subarray(0, cap);
+      return { bytes: buf.subarray(0, cap), truncated: true };
     }
-    return buf;
+    return { bytes: buf, truncated: false };
   }
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
   let read = 0;
+  let truncated = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -629,6 +635,7 @@ export async function readResponseBytes(res: Response, limit = Infinity, truncat
         parts.push(value.subarray(0, keep));
         read = cap;
       }
+      truncated = true;
       break;
     }
     parts.push(value);
@@ -640,7 +647,11 @@ export async function readResponseBytes(res: Response, limit = Infinity, truncat
     out.set(part, at);
     at += part.byteLength;
   }
-  return out;
+  return { bytes: out, truncated };
+}
+
+export async function readResponseBytes(res: Response, limit = Infinity, truncate = false): Promise<Uint8Array> {
+  return (await readResponseBytesWithMeta(res, limit, truncate)).bytes;
 }
 
 async function fetchBytes(url: string, signal?: AbortSignal, limit = Infinity, truncate = false): Promise<Uint8Array> {

@@ -185,7 +185,11 @@ class Analyzer {
 
   private async analyzeOne(videoId: string, tags: TrackTags): Promise<TrackAnalysis> {
     const started = performance.now();
-    const { bytes: arrayBuffer, musicVideo } = await this.trackAudio(videoId);
+    const { bytes: arrayBuffer, musicVideo, truncated } = await this.trackAudio(videoId);
+    // GRIFFIN (P2-2): never analyse or persist a truncated file as if it were the full song.
+    if (truncated) {
+      throw new Error('Track audio exceeded size cap; skipping truncated analysis');
+    }
     const fetched = performance.now();
     const { mono, durationSec, beatWindows, vocalWindows } = await decodeForAnalysis(arrayBuffer);
     // the decodes the windows were cut from are garbage now, before the workers' heaps grow

@@ -48,7 +48,11 @@ export function startKaraoke(): () => void {
     if (track) return track;
     const created: TrackAudio = { id, windows: new Map(), asked: new Set(), failed: false, samples: Promise.resolve(null) };
     created.samples = fetchTrackAudio(id, aborts.signal)
-      .then(({ bytes }) => new OfflineAudioContext(2, 1, MODEL_RATE).decodeAudioData(bytes))
+      .then(({ bytes, truncated }) => {
+        // GRIFFIN (P2-2): refuse truncated audio so Karaoke never leaves the track's tail unprocessed.
+        if (truncated) throw new Error('Track audio exceeded size cap');
+        return new OfflineAudioContext(2, 1, MODEL_RATE).decodeAudioData(bytes);
+      })
       .then((buffer) => ({
         left: buffer.getChannelData(0),
         right: buffer.getChannelData(Math.min(1, buffer.numberOfChannels - 1)),
