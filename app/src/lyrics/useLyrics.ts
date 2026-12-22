@@ -48,13 +48,14 @@ export function useLyrics() {
   const shownArtist = usePlayer((s) => s.nowPlaying?.artist ?? '');
   const title = credits?.title || shownTitle;
   const artist = credits?.artist || shownArtist;
+  const album = credits ? credits.album : (track?.album?.name ?? null);
   const only = useLyricsUi((s) => (videoId ? s.picked[videoId] : undefined));
   const downloadedPath = useDownloads((s) => (videoId ? (s.downloaded[videoId] ?? null) : null));
   const order = useLyricsSettings((s) => s.order.filter((id) => !s.disabled.includes(id)).join(','));
   const preferSyllables = useLyricsSettings((s) => s.preferSyllables);
 
   return useQuery<LyricsResult | null>({
-    queryKey: ['lyrics', videoId, title, artist, only ?? null, downloadedPath, order, preferSyllables],
+    queryKey: ['lyrics', videoId, title, artist, album, only ?? null, downloadedPath, order, preferSyllables],
     enabled: !!videoId && !!title,
     staleTime: Infinity,
     gcTime: 30 * 60_000,
@@ -69,7 +70,7 @@ export function useLyrics() {
           title,
           artist,
           durationMs: Math.round(durationSec * 1000),
-          album: credits ? credits.album : (entry?.track.album?.name ?? null),
+          album,
         },
         { ...(only && { only }), onSource: (source, state) => reportState(videoId!, source, state) },
       );

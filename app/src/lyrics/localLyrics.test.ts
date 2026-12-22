@@ -110,4 +110,13 @@ describe('offline saved lyrics loading', () => {
     expect(result?.source).toBe('lrclib');
     expect(result?.lines[0]?.text).toBe('Fresh online');
   });
+
+  it('asks again for the same song on another album', async () => {
+    mockLrclib.mockResolvedValue(null);
+    await lookupLyrics(track);
+    await lookupLyrics(track);
+    expect(mockLrclib).toHaveBeenCalledTimes(1);
+    await lookupLyrics({ ...track, album: 'Live' });
+    expect(mockLrclib).toHaveBeenCalledTimes(2);
+  });
 });

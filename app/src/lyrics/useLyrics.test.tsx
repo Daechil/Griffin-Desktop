@@ -53,5 +53,9 @@ it('looks a Music Only song up by the recording’s credits, and any other by th
   const { matchAs: _, ...plain } = video;
   await act(async () => play({ ...plain, videoId: 'other' }));
   expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'other', title: 'Song (Official Video)', artist: 'Uploader', album: null });
+
+  // The album alone tells two releases of a song apart for some providers.
+  await act(async () => play({ ...plain, videoId: 'other', album: { name: 'Live', id: null } }));
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'other', album: 'Live' });
   act(() => root.unmount());
 });
