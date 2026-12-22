@@ -242,6 +242,7 @@ beforeEach(() => {
   mockDesktopSaveAnimatedArt.mockReset();
   mockDesktopFindAnimatedArt.mockReset();
   mockDesktopFindAnimatedArt.mockResolvedValue(null);
+  mockDesktopExists.mockReset();
   mockDesktopExists.mockResolvedValue(true);
   mockDesktopRemove.mockResolvedValue(true);
   mockDesktopReveal.mockReset();
@@ -552,6 +553,16 @@ describe('downloadTrack', () => {
       finish('a');
       expect(await own).toBe(true);
       expect(Object.keys(useDownloads.getState().downloaded)).toEqual(['a']);
+    });
+
+    it('starts just the songs the menu counted, without looking for the saved files again', async () => {
+      useDownloads.setState({ downloaded: { c: 'c.m4a' } });
+      const album = downloadAlbum('MPREb_1', 'Album', songs);
+      await vi.waitFor(() => expect(Object.keys(audio)).toEqual(['a', 'b']));
+      expect(batch()).toMatchObject({ total: 2 });
+      expect(mockDesktopExists).not.toHaveBeenCalled();
+      cancelAlbumDownload('MPREb_1');
+      await album;
     });
 
     it('doesn’t count it as failed when it starts before the album gets to it', async () => {

@@ -827,32 +827,19 @@ const ALBUM_DOWNLOAD_CONCURRENCY = 2;
 export async function downloadAlbum(albumId: string, albumTitle: string, tracks: Track[]): Promise<void> {
   if (collectionControllers.has(albumId) || albumId in useDownloads.getState().collections) return;
 
-  const unique = songsToDownload(tracks, { downloaded: {}, active: {} });
-  if (!unique.length) return;
-
+  // GRIFFIN: exactly the songs the menu counted; it has already looked for the files saved before.
+  const pending = songsToDownload(tracks);
+  if (!pending.length) {
+    const { active } = useDownloads.getState();
+    toast(
+      tracks.some((tr) => tr.videoId in active)
+        ? t('downloads.albumAlreadyDownloading', { title: albumTitle })
+        : t('downloads.albumAlreadyDownloaded', { title: albumTitle }),
+    );
+    return;
+  }
   const batchAbort = new AbortController();
   collectionControllers.set(albumId, batchAbort);
-
-  let pending: Track[] = [];
-  try {
-    await Promise.all(unique.map((t) => verifyDownloadedTrack(t.videoId)));
-    if (batchAbort.signal.aborted || collectionControllers.get(albumId) !== batchAbort) return;
-
-    pending = songsToDownload(unique);
-    if (!pending.length) {
-      collectionControllers.delete(albumId);
-      const { active } = useDownloads.getState();
-      toast(
-        unique.some((tr) => tr.videoId in active)
-          ? t('downloads.albumAlreadyDownloading', { title: albumTitle })
-          : t('downloads.albumAlreadyDownloaded', { title: albumTitle }),
-      );
-      return;
-    }
-  } catch (error) {
-    if (collectionControllers.get(albumId) === batchAbort) collectionControllers.delete(albumId);
-    throw error;
-  }
 
   let trackIds = pending.map((t) => t.videoId);
   let nextIndex = 0;

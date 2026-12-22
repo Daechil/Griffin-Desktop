@@ -152,14 +152,7 @@ function AlbumDownloadMenuRow({
   const downloaded = useDownloads((s) => s.downloaded);
   const wasDownloading = useRef(false);
 
-  const uniqueTracks = useMemo(() => {
-    const seen = new Set<string>();
-    return playableTracks.filter((t) => {
-      if (!t.videoId || seen.has(t.videoId)) return false;
-      seen.add(t.videoId);
-      return true;
-    });
-  }, [playableTracks]);
+  const uniqueTracks = useMemo(() => songsToDownload(playableTracks, { downloaded: {}, active: {} }), [playableTracks]);
 
   const downloadedCount = uniqueTracks.filter((t) => t.videoId in downloaded).length;
   const allDownloaded = uniqueTracks.length > 0 && downloadedCount === uniqueTracks.length;

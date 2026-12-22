@@ -8,7 +8,7 @@ import { PLAYLIST_PAGE_LIMIT, playlistQuery } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
-import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
+import { setDownloadedEntry, songsToDownload, useDownloads } from '@/playback/downloadedStore';
 import { deferred, type Deferred } from '@/testing/deferred';
 import PlaylistPage from './PlaylistPage';
 
@@ -193,9 +193,13 @@ describe('downloading a playlist', () => {
 
     await click(button('내 목록 추가 옵션'));
     await click(menuItem('모두 다운로드'));
+    // One of them starts downloading elsewhere while it asks.
+    await act(async () => useDownloads.setState({ active: { a: 0 } }));
+    expect(dialog()!.textContent).toContain('1곡');
+    await act(async () => useDownloads.setState({ active: {} }));
     await press('다운로드');
     expect(downloadAlbum).toHaveBeenCalledTimes(1);
-    expect((downloadAlbum.mock.calls[0]![2] as Track[]).map((t) => t.videoId)).toEqual(['c', 'a']);
+    expect(songsToDownload(downloadAlbum.mock.calls[0]![2] as Track[]).map((t) => t.videoId)).toEqual(['c', 'a']);
   });
 
   it('offers no bulk remove once everything is saved', async () => {
