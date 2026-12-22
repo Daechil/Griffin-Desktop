@@ -194,8 +194,11 @@ describe('sign-out retry fallback to Sign In Again', () => {
 
   it('catches signInAgain rejection on AccountButton without unhandledRejection and still opens Google sign-in (P3-2)', async () => {
     const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
+    const onWindowUnhandled = (ev: PromiseRejectionEvent) => {
+      ev.preventDefault();
+      unhandled.push(ev.reason);
+    };
+    window.addEventListener('unhandledrejection', onWindowUnhandled);
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
     try {
@@ -257,7 +260,7 @@ describe('sign-out retry fallback to Sign In Again', () => {
       await new Promise((r) => setTimeout(r, 20));
       expect(unhandled).toEqual([]);
     } finally {
-      process.off('unhandledRejection', onUnhandled);
+      window.removeEventListener('unhandledrejection', onWindowUnhandled);
     }
   });
 });
