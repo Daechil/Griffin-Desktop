@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -192,7 +192,47 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
     expect(workflow).toContain('desktop/out/wasapi_exclusive.node');
   });
 
-  it('empirically verifies installer.nsh PowerShell legacy process-probe quoting and exit codes (0 / 10 / 2) on Windows (A1)', () => {
+  const waitExit = (child: ReturnType<typeof spawn>, timeoutMs = 5000): Promise<boolean> =>
+    new Promise((resolveWait) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolveWait(true);
+      const t = setTimeout(() => resolveWait(false), timeoutMs);
+      child.once('exit', () => {
+        clearTimeout(t);
+        resolveWait(true);
+      });
+    });
+
+  const withTempProbeHelper = async (
+    dirPrefix: string,
+    exePrefix: string,
+    fn: (info: { targetDir: string; targetExe: string; exeName: string }) => void,
+  ) => {
+    const root = mkdtempSync(join(tmpdir(), dirPrefix));
+    const targetDir = join(root, 'Griffin');
+    mkdirSync(targetDir, { recursive: true });
+    const exeName = `${exePrefix}-${process.pid}-${Date.now()}.exe`;
+    const targetExe = join(targetDir, exeName);
+    copyFileSync(process.execPath, targetExe);
+    const child = spawn(targetExe, ['-e', 'setTimeout(() => {}, 180000)'], { stdio: 'ignore', windowsHide: true });
+    try {
+      await new Promise((r) => setTimeout(r, 400));
+      fn({ targetDir, targetExe, exeName });
+    } finally {
+      try {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      } catch {
+        // ignore
+      }
+      await waitExit(child, 3000);
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch {
+        // ignore transient Windows file lock during cleanup
+      }
+    }
+  };
+
+  it('empirically verifies installer.nsh PowerShell legacy process-probe quoting and exit codes (0 / 10 / 2) on Windows (A1)', async () => {
     if (process.platform !== 'win32') return;
     const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
     const probeMatch = /!define _GRIFFIN_PS_PROBE "([^"]+)"/.exec(nsh);
@@ -218,32 +258,32 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
       }
     };
 
-    // 1) Non-existent directory with spaces & apostrophe -> exit 0 (not running, quoting intact)
-    expect(runProbe('Griffin.exe', "C:\\NonExistent\\Griffin Test's Legacy Dir")).toBe(0);
+    await withTempProbeHelper('griffin-a1-legacy-probe-', 'GriffinProbeLegacy', ({ targetDir, exeName }) => {
+      // 1) Non-existent directory with spaces & apostrophe -> exit 0 (not running, quoting intact)
+      expect(runProbe(exeName, "C:\\NonExistent\\Griffin Test's Legacy Dir")).toBe(0);
 
-    // 2) Live read-only process (powershell.exe itself) inside its real directory -> exit 10 (running)
-    const psDir = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
-    expect(runProbe('powershell.exe', psDir)).toBe(10);
+      // 2) Live isolated helper process inside its real directory -> exit 10 (running)
+      expect(runProbe(exeName, targetDir)).toBe(10);
 
-    // 3) Live process in a DIFFERENT directory is NOT matched -> exit 0 (other installs untouched)
-    expect(runProbe('powershell.exe', 'C:\\NonExistent\\OtherInstallDir')).toBe(0);
+      // 3) Live process in a DIFFERENT directory is NOT matched -> exit 0 (other installs untouched)
+      expect(runProbe(exeName, 'C:\\NonExistent\\OtherInstallDir')).toBe(0);
 
-    // 4) Missing/empty GRIFFIN_LEGACY_DIR -> exit 2 (probe failed, NOT silently treated as 0)
-    expect(runProbe('Griffin.exe', undefined)).toBe(2);
-    expect(runProbe('Griffin.exe', '')).toBe(2);
+      // 4) Missing/empty GRIFFIN_LEGACY_DIR -> exit 2 (probe failed, NOT silently treated as 0)
+      expect(runProbe(exeName, undefined)).toBe(2);
+      expect(runProbe(exeName, '')).toBe(2);
 
-    // 5) Adjacent folder prefix (e.g. v1.0 vs v1) must NEVER match legacy directory boundary
-    const psParent = resolve(psDir, '..');
-    const truncatedPrefix = psDir.slice(0, -1); // e.g. ...\v1. instead of ...\v1.0
-    expect(truncatedPrefix.startsWith(psParent)).toBe(true);
-    expect(runProbe('powershell.exe', truncatedPrefix)).toBe(0);
+      // 5) Adjacent folder prefix (e.g. ...\Griffi vs ...\Griffin) must NEVER match legacy directory boundary
+      const parentDir = resolve(targetDir, '..');
+      const truncatedPrefix = targetDir.slice(0, -1);
+      expect(truncatedPrefix.startsWith(parentDir)).toBe(true);
+      expect(runProbe(exeName, truncatedPrefix)).toBe(0);
+    });
   }, 120_000);
 
-  it('empirically verifies customCheckAppRunning v3 exact-path PowerShell probe exit codes (0 / 10 / 2) on Windows (P1-1 / A1)', () => {
+  it('empirically verifies customCheckAppRunning v3 exact-path PowerShell probe exit codes (0 / 10 / 2) on Windows (P1-1 / A1)', async () => {
     if (process.platform !== 'win32') return;
     const nsh = readFileSync(join(desktopRoot, 'build', 'installer.nsh'), 'utf8');
-    const psDir = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
-    const psExe = join(psDir, 'powershell.exe');
+    const psExe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
     const v3ProbeMatch = /!define _GRIFFIN_V3_PS_PROBE "([^"]+)"/.exec(nsh);
     expect(v3ProbeMatch).not.toBeNull();
@@ -264,15 +304,17 @@ describe('Griffin desktop packaging & runtime asset bundling', () => {
       }
     };
 
-    // Exact live executable path matches -> exit 10
-    expect(runV3Probe(psExe)).toBe(10);
-    // Different directory with same exe filename -> exit 0 (never matches another install)
-    expect(runV3Probe('C:\\NonExistent\\Griffin-Other\\powershell.exe')).toBe(0);
-    // Adjacent folder prefix -> exit 0
-    expect(runV3Probe(`${psDir}-adjacent\\powershell.exe`)).toBe(0);
-    // Missing/empty env var -> exit 2 (fail closed)
-    expect(runV3Probe(undefined)).toBe(2);
-    expect(runV3Probe('')).toBe(2);
+    await withTempProbeHelper('griffin-a1-v3-probe-', 'GriffinProbeV3', ({ targetDir, targetExe, exeName }) => {
+      // Exact live executable path matches -> exit 10
+      expect(runV3Probe(targetExe)).toBe(10);
+      // Different directory with same exe filename -> exit 0 (never matches another install)
+      expect(runV3Probe(`C:\\NonExistent\\Griffin-Other\\${exeName}`)).toBe(0);
+      // Adjacent folder prefix -> exit 0
+      expect(runV3Probe(`${targetDir}-adjacent\\${exeName}`)).toBe(0);
+      // Missing/empty env var -> exit 2 (fail closed)
+      expect(runV3Probe(undefined)).toBe(2);
+      expect(runV3Probe('')).toBe(2);
+    });
   }, 120_000);
 
   it('empirically executes v3 and v2 graceful/force PowerShell scripts (incl. WOW64 32-bit PS) against benign temp helpers without touching adjacent installs (P1-1)', async () => {
