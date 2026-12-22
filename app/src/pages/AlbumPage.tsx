@@ -1,10 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useParams } from 'react-router';
-import {
-  AlbumActions,
-  sortAlbumTracks,
-  type AlbumSortOrder,
-} from '@/components/music/AlbumActions';
+import { AlbumActions, useTrackListControls } from '@/components/music/AlbumActions';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
 import { Shelves } from '@/components/music/ShelfView';
@@ -27,28 +23,24 @@ export default function AlbumPage() {
   const album = useAlbum(id);
   usePageTint(useArtworkColor(album.data?.thumbnail));
   const motion = useAlbumMotion(album.data?.title, album.data?.artists.map((a) => a.name).join(', '));
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortOrder, setSortOrder] = useState<AlbumSortOrder>('default');
-
   const data = album.data;
   const numberedTracks = useMemo(
     () => (data?.tracks ?? []).map((track, i) => (track.index != null ? track : { ...track, index: i + 1 })),
     [data?.tracks],
   );
-  const sortedTracks = useMemo(() => sortAlbumTracks(numberedTracks, sortOrder), [numberedTracks, sortOrder]);
-  const normalizedQuery = searchOpen ? searchQuery.trim().toLowerCase() : '';
-  const visibleTracks = useMemo(
-    () =>
-      !normalizedQuery
-        ? sortedTracks
-        : sortedTracks.filter(
-            (t) =>
-              t.title.toLowerCase().includes(normalizedQuery) ||
-              t.artists.some((a) => a.name.toLowerCase().includes(normalizedQuery)),
-          ),
-    [sortedTracks, normalizedQuery],
-  );
+  const {
+    searchOpen,
+    searchQuery,
+    normalizedQuery,
+    sortOrder,
+    sortedTracks,
+    visibleTracks,
+    playableTracks,
+    setSortOrder,
+    setSearchQuery,
+    openSearch,
+    closeSearch,
+  } = useTrackListControls(numberedTracks);
 
   if (missing) return <NeedsExtension />;
   if (album.isError) return <LoadError error={album.error} onRetry={() => void album.refetch()} />;
@@ -62,11 +54,6 @@ export default function AlbumPage() {
     fallbackArtwork: data.thumbnail,
     fallbackArtists: data.artists,
   };
-  const closeSearch = () => {
-    setSearchOpen(false);
-    setSearchQuery('');
-  };
-  const playableTracks = sortedTracks.filter((t) => !t.unavailable);
 
   return (
     <>
@@ -89,7 +76,7 @@ export default function AlbumPage() {
             searchQuery={searchQuery}
             matchCount={visibleTracks.length}
             totalCount={sortedTracks.length}
-            onOpenSearch={() => setSearchOpen(true)}
+            onOpenSearch={openSearch}
             onSearchChange={setSearchQuery}
             onCloseSearch={closeSearch}
           />

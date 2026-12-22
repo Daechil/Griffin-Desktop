@@ -55,17 +55,81 @@ export function sortAlbumTracks(tracks: Track[], sort: AlbumSortOrder): Track[] 
 }
 
 export const albumShareUrl = (albumId: string) => `https://music.youtube.com/browse/${albumId}`;
+// GRIFFIN: upstream BitChord-PC ba3f00b3 (the album page's controls, on playlist pages too)
+export const playlistShareUrl = (playlistId: string) => `https://music.youtube.com/playlist?list=${playlistId.replace(/^VL/, '')}`;
+export const spotifyPlaylistShareUrl = (playlistId: string) => `https://open.spotify.com/playlist/${playlistId}`;
+
+const KIND_KEYS = {
+  album: {
+    sort: 'albumActions.sortAlbum',
+    search: 'albumActions.searchAlbum',
+    find: 'albumActions.findInAlbum',
+    filter: 'albumActions.filterSongs',
+    close: 'albumActions.closeSearch',
+  },
+  playlist: {
+    sort: 'albumActions.sortPlaylist',
+    search: 'albumActions.searchPlaylist',
+    find: 'albumActions.findInPlaylist',
+    filter: 'albumActions.filterPlaylistSongs',
+    close: 'albumActions.closePlaylistSearch',
+  },
+} satisfies Record<string, Record<string, I18nKey>>;
+
+/** Sort and in-list search, shared by the album and playlist pages. */
+export function useTrackListControls(tracks: Track[]) {
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<AlbumSortOrder>('default');
+
+  const sortedTracks = useMemo(() => sortAlbumTracks(tracks, sortOrder), [tracks, sortOrder]);
+  const normalizedQuery = searchOpen ? searchQuery.trim().toLowerCase() : '';
+  const visibleTracks = useMemo(
+    () =>
+      !normalizedQuery
+        ? sortedTracks
+        : sortedTracks.filter(
+            (t) =>
+              t.title.toLowerCase().includes(normalizedQuery) ||
+              t.artists.some((a) => a.name.toLowerCase().includes(normalizedQuery)) ||
+              (t.album?.name.toLowerCase().includes(normalizedQuery) ?? false),
+          ),
+    [sortedTracks, normalizedQuery],
+  );
+  const playableTracks = useMemo(() => sortedTracks.filter((t) => !t.unavailable), [sortedTracks]);
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+  }, []);
+
+  return {
+    searchOpen,
+    searchQuery,
+    normalizedQuery,
+    sortOrder,
+    sortedTracks,
+    visibleTracks,
+    playableTracks,
+    setSortOrder,
+    setSearchQuery,
+    openSearch,
+    closeSearch,
+  };
+}
 
 /** Apple-style batch download row inside Album ⋯ menu: live progress + tap-to-cancel, or Downloaded + Remove. */
 function AlbumDownloadMenuRow({
   albumId,
   albumTitle,
   playableTracks,
+  loading,
   onClose,
 }: {
   albumId: string;
   albumTitle: string;
   playableTracks: Track[];
+  loading: boolean;
   onClose: () => void;
 }) {
   const t = useT();
@@ -134,6 +198,15 @@ function AlbumDownloadMenuRow({
     );
   }
 
+  // Not before the whole list is in: "all" would mean the pages loaded so far.
+  if (loading) {
+    return (
+      <MenuItem icon={<DownloadIcon size={17} />} description={t('page.playlistLoadingMore')} disabled onSelect={() => {}}>
+        {t('albumActions.downloadAll')}
+      </MenuItem>
+    );
+  }
+
   if (allDownloaded) {
     return (
       <MenuItem
@@ -170,12 +243,16 @@ function AlbumMenuItems({
   albumTitle,
   playableTracks,
   context,
+  shareUrl,
+  loading,
   onClose,
 }: {
   albumId: string;
   albumTitle: string;
   playableTracks: Track[];
   context: ListContext;
+  shareUrl: string;
+  loading: boolean;
   onClose: () => void;
 }) {
   const t = useT();
@@ -195,7 +272,7 @@ function AlbumMenuItems({
 
   return (
     <>
-      {signedIn && addableIds.length > 0 && (
+      {signedIn && !loading && addableIds.length > 0 && (
         <>
           <MenuItem
             icon={<AddToPlaylistIcon size={17} />}
@@ -209,7 +286,7 @@ function AlbumMenuItems({
       )}
       <MenuItem
         icon={<PlayNextIcon size={17} />}
-        disabled={playableTracks.length === 0}
+        disabled={loading || playableTracks.length === 0}
         onSelect={() => {
           onClose();
           if (playNext(playableTracks, context.source)) toast(t('albumActions.playingNextToast'));
@@ -219,7 +296,7 @@ function AlbumMenuItems({
       </MenuItem>
       <MenuItem
         icon={<PlayLastIcon size={17} />}
-        disabled={playableTracks.length === 0}
+        disabled={loading || playableTracks.length === 0}
         onSelect={() => {
           onClose();
           if (addToQueue(playableTracks, context.source)) toast(t('albumActions.addedToQueueToast'));
@@ -232,6 +309,7 @@ function AlbumMenuItems({
         albumId={albumId}
         albumTitle={albumTitle}
         playableTracks={playableTracks}
+        loading={loading}
         onClose={onClose}
       />
       <MenuSeparator />
@@ -239,7 +317,7 @@ function AlbumMenuItems({
         icon={<ShareIcon size={17} />}
         onSelect={() => {
           onClose();
-          void copyText(albumShareUrl(albumId), t('albumActions.linkCopied'));
+          void copyText(shareUrl, t('albumActions.linkCopied'));
         }}
       >
         {t('albumActions.share')}
@@ -266,6 +344,10 @@ export function AlbumActions({
   onOpenSearch,
   onSearchChange,
   onCloseSearch,
+  kind = 'album',
+  shareUrl = albumShareUrl(albumId),
+  loading = false,
+  onMenuOpenChange,
 }: {
   albumId: string;
   albumTitle: string;
@@ -280,8 +362,14 @@ export function AlbumActions({
   onOpenSearch: () => void;
   onSearchChange: (value: string) => void;
   onCloseSearch: () => void;
+  kind?: 'album' | 'playlist';
+  shareUrl?: string;
+  /** The list is still arriving: whole-list actions wait for it. */
+  loading?: boolean;
+  onMenuOpenChange?: (open: boolean) => void;
 }) {
   const t = useT();
+  const keys = KIND_KEYS[kind];
   const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const pillRef = useRef<HTMLDivElement>(null);
@@ -296,6 +384,9 @@ export function AlbumActions({
   );
   const batchFraction = collectionDownloadProgress(batch, activeDownloads);
   const batchPct = Math.round(batchFraction * 100);
+
+  const menuOpen = moreAnchor !== null;
+  useEffect(() => onMenuOpenChange?.(menuOpen), [menuOpen, onMenuOpenChange]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -331,7 +422,7 @@ export function AlbumActions({
           className={`${detailButton.circle} shrink-0 transition-[opacity,transform] duration-200 ${
             searchOpen ? 'pointer-events-none scale-75 opacity-0' : 'scale-100 opacity-100'
           }`}
-          aria-label={t('albumActions.sortAlbum')}
+          aria-label={t(keys.sort)}
           aria-haspopup="menu"
           aria-expanded={sortAnchor !== null}
           data-open={sortAnchor !== null || undefined}
@@ -351,7 +442,7 @@ export function AlbumActions({
           className={`${detailButton.circle} ml-2.5 shrink-0 transition-[opacity,transform] duration-200 ${
             searchOpen ? 'pointer-events-none scale-75 opacity-0' : 'scale-100 opacity-100'
           }`}
-          aria-label={t('albumActions.searchAlbum')}
+          aria-label={t(keys.search)}
           aria-expanded={searchOpen}
           title={t('common.search')}
           onClick={onOpenSearch}
@@ -373,8 +464,8 @@ export function AlbumActions({
                   onCloseSearch();
                 }
               }}
-              placeholder={t('albumActions.findInAlbum')}
-              aria-label={t('albumActions.filterSongs')}
+              placeholder={t(keys.find)}
+              aria-label={t(keys.filter)}
               autoComplete="off"
               spellCheck={false}
               className="m-0 min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 type-body text-primary shadow-none outline-none placeholder:text-tertiary focus:outline-none"
@@ -387,7 +478,7 @@ export function AlbumActions({
             <button
               type="button"
               onClick={onCloseSearch}
-              aria-label={t('albumActions.closeSearch')}
+              aria-label={t(keys.close)}
               title={t('common.close')}
               className="grid size-6 shrink-0 place-items-center rounded-full text-secondary transition-colors hover:bg-quaternary hover:text-primary"
             >
@@ -462,6 +553,8 @@ export function AlbumActions({
             albumTitle={albumTitle}
             playableTracks={playableTracks}
             context={context}
+            shareUrl={shareUrl}
+            loading={loading}
             onClose={closeMore}
           />
         </Menu>

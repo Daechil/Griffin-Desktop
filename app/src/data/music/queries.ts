@@ -1,5 +1,6 @@
 import {
   infiniteQueryOptions,
+  InfiniteQueryObserver,
   queryOptions,
   useInfiniteQuery,
   useMutation,
@@ -128,6 +129,60 @@ export function useHome() {
 export function usePlaylist(id: string) {
   const { ready } = useYouTubeReady();
   return useInfiniteQuery({ ...playlistQuery(id), enabled: ready });
+}
+
+// GRIFFIN: upstream BitChord-PC ed2a212b (every page of a long playlist), bounded and single-file.
+
+/** YouTube's own pages are 100 songs and its playlists stop at 5,000. */
+export const PLAYLIST_PAGE_LIMIT = 50;
+
+export function playlistCachedTracks(id: string): Track[] {
+  const data = queryClient.getQueryData<InfiniteData<PlaylistChunk, PlaylistPageParam>>(playlistQuery(id).queryKey);
+  return data?.pages.flatMap((page) => page.tracks) ?? [];
+}
+
+interface PlaylistLoad {
+  wanted: Set<() => boolean>;
+  listeners: Set<(tracks: Track[]) => void>;
+  done: Promise<void>;
+}
+const playlistLoads = new Map<string, PlaylistLoad>();
+
+/**
+ * Loads the rest of playlist [id] into its query, one page at a time, while any
+ * caller's [wanted] holds. Callers share the one loop, and the query's own
+ * in-flight request, so no page is asked for twice. A failed page ends it.
+ */
+export function loadWholePlaylist(id: string, wanted: () => boolean, onPage?: (tracks: Track[]) => void): Promise<void> {
+  const running = playlistLoads.get(id);
+  if (running) {
+    running.wanted.add(wanted);
+    if (onPage) running.listeners.add(onPage);
+    return running.done;
+  }
+  const load: PlaylistLoad = { wanted: new Set([wanted]), listeners: new Set(onPage ? [onPage] : []), done: Promise.resolve() };
+  playlistLoads.set(id, load);
+  load.done = (async () => {
+    // Disabled: it fetches only when told to. Subscribed: the pages outlive the page that showed them.
+    const observer = new InfiniteQueryObserver(queryClient, { ...playlistQuery(id), enabled: false });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      // Yield first, so the caller's own work (starting the queue) is done before the first page.
+      await Promise.resolve();
+      while ([...load.wanted].some((fn) => fn())) {
+        const { data, hasNextPage } = observer.getCurrentResult();
+        if (!data || !hasNextPage || data.pages.length >= PLAYLIST_PAGE_LIMIT) break;
+        const next = await observer.fetchNextPage({ cancelRefetch: false });
+        if (next.isError) break;
+        const tracks = playlistCachedTracks(id);
+        for (const listener of load.listeners) listener(tracks);
+      }
+    } finally {
+      unsubscribe();
+      playlistLoads.delete(id);
+    }
+  })();
+  return load.done;
 }
 
 /** Typeahead: debounced, and anonymous like the app's (Innertube.searchTypeahead). */
