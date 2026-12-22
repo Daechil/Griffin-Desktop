@@ -16,10 +16,12 @@ const song = (id: string) => ({ id, title: id, artist: '', album: '', durationMs
 const matches = vi.hoisted(() => new Map<string, object>());
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
-  // The second page comes once the first one's songs are matched.
-  fetchSpotifyTracks: async (_id: string, onPage: (soFar: SpotifyTrack[], total: number) => void) => {
-    onPage(['a', 'b', 'a'].map(song), 4);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  // In two pages, the second comes once the first one's songs are matched.
+  fetchSpotifyTracks: async (id: string, onPage: (soFar: SpotifyTrack[], total: number) => void) => {
+    if (id === 'two pages') {
+      onPage(['a', 'b', 'a'].map(song), 4);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
     onPage(['a', 'b', 'a', 'c'].map(song), 4);
   },
   matchToYouTube: async ({ id }: SpotifyTrack) => {
@@ -28,10 +30,10 @@ vi.mock('./api', async (original) => ({
   },
 }));
 
-it('tells the two rows of a song that is in the list twice apart', async () => {
+it.each(['one page', 'two pages'])('tells the two rows of a song that is in the list twice apart (%s)', async (id) => {
   let state!: SpotifyRows;
   const Rows = () => {
-    state = useSpotifyRows('twice');
+    state = useSpotifyRows(id);
     return null;
   };
   const root = createRoot(document.createElement('div'));
