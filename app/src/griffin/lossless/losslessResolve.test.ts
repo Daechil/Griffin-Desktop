@@ -510,4 +510,356 @@ describe('losslessResolve', () => {
     expect(fbPick?.trackId).toBe('q-cd-ok');
     expect(openedIds).toEqual(['q-hires-null', 'q-cd-ok']);
   });
+
+  it('deduplicates concurrent in-flight searches, caches empty answers for 10m, and never caches streams (D2)', async () => {
+    let releaseSearch!: (rows: LosslessTrack[]) => void;
+    const searchCalls: Array<{ id: string; query: string; foreground?: boolean }> = [];
+    let streamCalls = 0;
+
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn((id, query, _limit, opts) => {
+        searchCalls.push({ id, query, foreground: opts?.foreground });
+        if (searchCalls.length === 1) {
+          return new Promise<LosslessTrack[]>((resolve) => {
+            releaseSearch = resolve;
+          });
+        }
+        return Promise.resolve([]);
+      }),
+      stream: vi.fn(async () => {
+        streamCalls++;
+        return {
+          url: `https://cdn.qobuz.example/s${streamCalls}.flac`,
+          format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+          transport: null,
+        };
+      }),
+    };
+
+    const target = { title: 'Dramaturgy', artist: 'Eve', durationSec: 238, album: null };
+    const p1 = matchAndStreamLossless('qobuz', target, undefined, { transport, foreground: false, lengthSlackSec: 5 });
+    const p2 = matchAndStreamLossless('qobuz', target, undefined, { transport, foreground: true, lengthSlackSec: 5 });
+
+    // Both callers share a single in-flight transport.search call
+    expect(searchCalls).toHaveLength(1);
+    releaseSearch([makeTrack({ id: 'q1', title: 'Dramaturgy', artist: 'Eve', durationSec: 238 })]);
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1?.trackId).toBe('q1');
+    expect(r2?.trackId).toBe('q1');
+    expect(searchCalls).toHaveLength(1);
+    // Stream URLs / tickets are NEVER cached by searchCache
+    expect(streamCalls).toBe(2);
+
+    // Clean empty list [] IS cached for 10 minutes
+    const emptyTarget = { title: 'Unlisted Track', artist: 'Nobody', durationSec: 200, album: null };
+    const emptyTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => []),
+      stream: vi.fn(async () => null),
+    };
+    const nowSpy = vi.spyOn(Date, 'now');
+    try {
+      nowSpy.mockReturnValue(1_000_000);
+      await matchAndStreamLossless('qobuz', emptyTarget, undefined, { transport: emptyTransport });
+      const callsAfterFirst = (emptyTransport.search as ReturnType<typeof vi.fn>).mock.calls.length;
+      expect(callsAfterFirst).toBeGreaterThan(0);
+
+      // Within 10m -> cache hit, 0 new search calls
+      nowSpy.mockReturnValue(1_000_000 + 9 * 60_000);
+      await matchAndStreamLossless('qobuz', emptyTarget, undefined, { transport: emptyTransport });
+      expect((emptyTransport.search as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsAfterFirst);
+
+      // After 10m -> expired, re-queries
+      nowSpy.mockReturnValue(1_000_000 + 10 * 60_000 + 1);
+      await matchAndStreamLossless('qobuz', emptyTarget, undefined, { transport: emptyTransport });
+      expect((emptyTransport.search as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsAfterFirst * 2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps shared search alive when one caller cancels, and aborts transport only when every caller leaves (D2)', async () => {
+    let releaseShared!: (rows: LosslessTrack[]) => void;
+    let seenSignal: AbortSignal | undefined;
+
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn((_id, _query, _limit, opts) => {
+        seenSignal = opts?.signal;
+        return new Promise<LosslessTrack[]>((resolve) => {
+          releaseShared = resolve;
+        });
+      }),
+      stream: vi.fn(async () => ({
+        url: 'https://cdn.qobuz.example/live.flac',
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: null,
+      })),
+    };
+
+    const target = { title: 'Shared Song', artist: 'Artist', durationSec: 210, album: null };
+    const abortA = new AbortController();
+    const pA = matchAndStreamLossless('qobuz', target, abortA.signal, { transport });
+    const pB = matchAndStreamLossless('qobuz', target, undefined, { transport });
+
+    expect(transport.search).toHaveBeenCalledTimes(1);
+    abortA.abort();
+
+    // Cancelled caller returns null; shared transport signal stays live for Caller B
+    expect(await pA).toBeNull();
+    expect(seenSignal?.aborted).toBe(false);
+
+    releaseShared([makeTrack({ id: 'live-1', title: 'Shared Song', artist: 'Artist', durationSec: 210 })]);
+    const resB = await pB;
+    expect(resB?.trackId).toBe('live-1');
+
+    // Clean result was cached for subsequent callers
+    const resC = await matchAndStreamLossless('qobuz', target, undefined, { transport });
+    expect(resC?.trackId).toBe('live-1');
+    expect(transport.search).toHaveBeenCalledTimes(1);
+
+    // Already-aborted caller never sends an unsent request
+    clearLosslessLookups();
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const unsentTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => []),
+      stream: vi.fn(async () => null),
+    };
+    expect(await matchAndStreamLossless('qobuz', target, preAborted.signal, { transport: unsentTransport })).toBeNull();
+    expect(unsentTransport.search).not.toHaveBeenCalled();
+
+    // When EVERY in-flight caller aborts, the shared transport signal aborts and nothing is cached
+    let lastSignal: AbortSignal | undefined;
+    let releaseOrphan!: (rows: LosslessTrack[]) => void;
+    let searchCount = 0;
+    const allAbortTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn((_id, _query, _limit, opts) => {
+        searchCount++;
+        lastSignal = opts?.signal;
+        if (searchCount === 1) {
+          return new Promise<LosslessTrack[]>((resolve) => {
+            releaseOrphan = resolve;
+          });
+        }
+        return Promise.resolve([makeTrack({ id: 'fresh-1', title: 'Orphan Song', artist: 'Artist', durationSec: 200 })]);
+      }),
+      stream: vi.fn(async () => ({
+        url: 'https://cdn.qobuz.example/fresh.flac',
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: null,
+      })),
+    };
+
+    const orphanTarget = { title: 'Orphan Song', artist: 'Artist', durationSec: 200, album: null };
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const w1 = matchAndStreamLossless('qobuz', orphanTarget, ac1.signal, { transport: allAbortTransport });
+    const w2 = matchAndStreamLossless('qobuz', orphanTarget, ac2.signal, { transport: allAbortTransport });
+    ac1.abort();
+    expect(lastSignal?.aborted).toBe(false);
+    ac2.abort();
+    expect(lastSignal?.aborted).toBe(true);
+    expect(await w1).toBeNull();
+    expect(await w2).toBeNull();
+    // Late resolution of the aborted request must NOT poison the cache
+    releaseOrphan([]);
+    await Promise.resolve();
+
+    const recovered = await matchAndStreamLossless('qobuz', orphanTarget, undefined, { transport: allAbortTransport });
+    expect(recovered?.trackId).toBe('fresh-1');
+    expect(searchCount).toBe(2);
+  });
+
+  it('retries under foreground rules when a foreground caller joins a background search that hits 429 (D2)', async () => {
+    let rejectBg!: (err: Error) => void;
+    const seenForeground: Array<boolean | undefined> = [];
+
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn((_id, _query, _limit, opts) => {
+        seenForeground.push(opts?.foreground);
+        if (opts?.foreground === false) {
+          return new Promise<LosslessTrack[]>((_resolve, reject) => {
+            rejectBg = reject;
+          });
+        }
+        return Promise.resolve([makeTrack({ id: 'fg-ok', title: 'RateLimited Song', artist: 'Artist', durationSec: 215 })]);
+      }),
+      stream: vi.fn(async () => ({
+        url: 'https://cdn.qobuz.example/fg-ok.flac',
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: null,
+      })),
+    };
+
+    const target = { title: 'RateLimited Song', artist: 'Artist', durationSec: 215, album: null };
+    const bgPromise = matchAndStreamLossless('qobuz', target, undefined, { transport, foreground: false });
+    const fgPromise = matchAndStreamLossless('qobuz', target, undefined, { transport, foreground: true });
+
+    // Foreground caller joined the in-flight background search (only 1 call so far)
+    expect(seenForeground).toEqual([false]);
+
+    // Background search fails fast with 429
+    rejectBg(new Error('HTTP_429'));
+
+    const [bgRes, fgRes] = await Promise.all([bgPromise, fgPromise]);
+    expect(bgRes).toBeNull();
+    expect(fgRes?.trackId).toBe('fg-ok');
+    expect(seenForeground).toEqual([false, true]);
+  });
+
+  it('never caches 401/403/428/429/500/timeout errors and evicts only the LRU entry past 128 items (D2)', async () => {
+    const errors = [
+      new Error('HTTP_401'),
+      new Error('HTTP_403'),
+      new Error('HTTP_428'),
+      new Error('HTTP_429'),
+      new Error('HTTP_500'),
+      Object.assign(new Error('Request timed out'), { name: 'TimeoutError' }),
+    ];
+
+    for (let i = 0; i < errors.length; i++) {
+      let calls = 0;
+      const transport: LosslessResolveTransport = {
+        isVerified: () => true,
+        search: vi.fn(async () => {
+          calls++;
+          if (calls === 1) throw errors[i];
+          return [makeTrack({ id: `ok-${i}`, title: `ErrTrack ${i}`, artist: 'Artist', durationSec: 200 })];
+        }),
+        stream: vi.fn(async () => ({
+          url: `https://cdn.qobuz.example/ok-${i}.flac`,
+          format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+          transport: null,
+        })),
+      };
+      const target = { title: `ErrTrack ${i}`, artist: 'Artist', durationSec: 200, album: null };
+      expect(await matchAndStreamLossless('qobuz', target, undefined, { transport })).toBeNull();
+      const second = await matchAndStreamLossless('qobuz', target, undefined, { transport });
+      expect(second?.trackId).toBe(`ok-${i}`);
+      expect(calls).toBe(2);
+    }
+
+    // LRU eviction at 128 entries
+    clearLosslessLookups();
+    const seenQueries: string[] = [];
+    const lruTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async (_id, query) => {
+        seenQueries.push(query);
+        const idx = query.split(' ')[0]!;
+        return [makeTrack({ id: idx, title: idx, artist: 'Artist', durationSec: 200 })];
+      }),
+      stream: vi.fn(async (_id, trackId) => ({
+        url: `https://cdn.qobuz.example/${trackId}.flac`,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: null,
+      })),
+    };
+
+    // Populate 128 distinct cached search entries (track0..track127)
+    for (let i = 0; i < 128; i++) {
+      await matchAndStreamLossless('qobuz', { title: `track${i}`, artist: 'Artist', durationSec: 200, album: null }, undefined, {
+        transport: lruTransport,
+      });
+    }
+    expect(seenQueries).toHaveLength(128);
+
+    // Touch track0 so it becomes most recently used (0 new searches)
+    await matchAndStreamLossless('qobuz', { title: 'track0', artist: 'Artist', durationSec: 200, album: null }, undefined, {
+      transport: lruTransport,
+    });
+    expect(seenQueries).toHaveLength(128);
+
+    // Insert track128 -> evicts ONLY track1 (LRU), keeping track0 and track2..track128
+    await matchAndStreamLossless('qobuz', { title: 'track128', artist: 'Artist', durationSec: 200, album: null }, undefined, {
+      transport: lruTransport,
+    });
+    expect(seenQueries).toHaveLength(129);
+
+    // track0 and track2 remain cached
+    await matchAndStreamLossless('qobuz', { title: 'track0', artist: 'Artist', durationSec: 200, album: null }, undefined, {
+      transport: lruTransport,
+    });
+    await matchAndStreamLossless('qobuz', { title: 'track2', artist: 'Artist', durationSec: 200, album: null }, undefined, {
+      transport: lruTransport,
+    });
+    expect(seenQueries).toHaveLength(129);
+
+    // track1 was evicted -> triggers a fresh search
+    await matchAndStreamLossless('qobuz', { title: 'track1', artist: 'Artist', durationSec: 200, album: null }, undefined, {
+      transport: lruTransport,
+    });
+    expect(seenQueries).toHaveLength(130);
+  });
+
+  it('clears search cache on provider off, session forget, and manual upgrade clear (D2)', async () => {
+    const prevSnapshot = useGriffinLossless.getState().snapshot;
+    const baseSnap = {
+      autoVerify: false,
+      authMode: 'external' as const,
+      lastPersistError: null,
+      pending: null,
+      providers: {
+        tidal: { id: 'tidal' as const, label: 'Tidal', enabled: true, priority: 0, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+        qobuz: { id: 'qobuz' as const, label: 'Qobuz', enabled: true, priority: 1, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+      },
+    };
+    useGriffinLossless.setState({ snapshot: baseSnap });
+    try {
+      const counts = { tidal: 0, qobuz: 0 };
+      const transport: LosslessResolveTransport = {
+        isVerified: () => true,
+        search: vi.fn(async (id) => {
+          counts[id]++;
+          return [makeTrack({ id: `${id}-1`, title: 'ClearTest', artist: 'Artist', durationSec: 200 })];
+        }),
+        stream: vi.fn(async (id) => ({
+          url: `https://cdn.${id}.example/1.flac`,
+          format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+          transport: null,
+        })),
+      };
+      const target = { title: 'ClearTest', artist: 'Artist', durationSec: 200, album: null };
+
+      await matchAndStreamLossless('tidal', target, undefined, { transport });
+      await matchAndStreamLossless('qobuz', target, undefined, { transport });
+      expect(counts).toEqual({ tidal: 1, qobuz: 1 });
+
+      // Provider off for tidal clears ONLY tidal cache, leaving qobuz cached
+      useGriffinLossless.setState({
+        snapshot: {
+          ...baseSnap,
+          providers: { ...baseSnap.providers, tidal: { ...baseSnap.providers.tidal, enabled: false } },
+        },
+      });
+      await matchAndStreamLossless('tidal', target, undefined, { transport });
+      await matchAndStreamLossless('qobuz', target, undefined, { transport });
+      expect(counts).toEqual({ tidal: 2, qobuz: 1 });
+
+      // Session forget (verified: true -> false) for qobuz clears qobuz cache
+      useGriffinLossless.setState({ snapshot: baseSnap });
+      useGriffinLossless.setState({
+        snapshot: {
+          ...baseSnap,
+          providers: { ...baseSnap.providers, qobuz: { ...baseSnap.providers.qobuz, verified: false } },
+        },
+      });
+      await matchAndStreamLossless('qobuz', target, undefined, { transport });
+      expect(counts).toEqual({ tidal: 2, qobuz: 2 });
+
+      // Manual upgrade (clearLosslessLookups) clears both providers
+      clearLosslessLookups();
+      await matchAndStreamLossless('tidal', target, undefined, { transport });
+      await matchAndStreamLossless('qobuz', target, undefined, { transport });
+      expect(counts).toEqual({ tidal: 3, qobuz: 3 });
+    } finally {
+      useGriffinLossless.setState({ snapshot: prevSnapshot });
+    }
+  });
 });

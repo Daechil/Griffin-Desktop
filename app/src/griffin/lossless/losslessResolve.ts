@@ -80,6 +80,7 @@ const MATCH_CANDIDATES = 10;
 const STREAM_ATTEMPTS = 3;
 const SAME_RECORDING_SEC = 3;
 const SEARCH_CACHE_TTL_MS = 10 * 60_000;
+const SEARCH_CACHE_MAX_ENTRIES = 128;
 const DOWNLOADABLE_SEGMENTED_CODECS = new Set(['flac', 'alac', 'aac', 'he-aac', 'm4a', 'mp4']);
 
 const PROVIDER_LABELS: Record<LosslessProviderId, string> = {
@@ -104,19 +105,69 @@ function safeLosslessErrorCode(error: unknown): string {
   return 'UPSTREAM_ERROR';
 }
 
+export interface LosslessTransportCallOptions extends LosslessCallOptions {
+  signal?: AbortSignal;
+}
+
 export interface LosslessResolveTransport {
   isVerified(providerId: LosslessProviderId): boolean;
   search(
     providerId: LosslessProviderId,
     query: string,
     limit: number,
-    opts?: LosslessCallOptions,
+    opts?: LosslessTransportCallOptions,
   ): Promise<LosslessTrack[]>;
   stream(
     providerId: LosslessProviderId,
     trackId: string,
-    opts?: LosslessCallOptions,
+    opts?: LosslessTransportCallOptions,
   ): Promise<LosslessStreamPayload | null>;
+}
+
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') return reason;
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+function isRateLimitError(error: unknown): boolean {
+  if (safeLosslessErrorCode(error) === 'HTTP_429') return true;
+  if (error && typeof error === 'object') {
+    const rec = error as { status?: unknown; rateLimited?: unknown; code?: unknown };
+    if (rec.status === 429 || rec.rateLimited === true || rec.code === 'RATE_LIMITED') return true;
+  }
+  return false;
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(createAbortError(signal.reason));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError(signal.reason));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function toIpcCallOptions(opts?: LosslessTransportCallOptions): LosslessCallOptions | undefined {
+  return opts?.foreground !== undefined ? { foreground: opts.foreground } : undefined;
 }
 
 const defaultTransport: LosslessResolveTransport = {
@@ -124,8 +175,20 @@ const defaultTransport: LosslessResolveTransport = {
     const snap = useGriffinLossless.getState().snapshot;
     return Boolean(snap?.providers[id]?.enabled && snap?.providers[id]?.verified);
   },
-  search: async (id, query, limit, opts) => (await desktop?.griffinLossless?.search(id, query, limit, opts)) ?? [],
-  stream: async (id, trackId, opts) => (await desktop?.griffinLossless?.stream(id, trackId, opts)) ?? null,
+  search: async (id, query, limit, opts) => {
+    if (opts?.signal?.aborted) throw createAbortError(opts.signal.reason);
+    const call = (desktop?.griffinLossless?.search(id, query, limit, toIpcCallOptions(opts)) ?? Promise.resolve([])).then(
+      (rows) => rows ?? [],
+    );
+    return raceWithAbort(call, opts?.signal);
+  },
+  stream: async (id, trackId, opts) => {
+    if (opts?.signal?.aborted) throw createAbortError(opts.signal.reason);
+    const call = (desktop?.griffinLossless?.stream(id, trackId, toIpcCallOptions(opts)) ?? Promise.resolve(null)).then(
+      (payload) => payload ?? null,
+    );
+    return raceWithAbort(call, opts?.signal);
+  },
 };
 
 // ── Keys (`lossless:{tidal|qobuz}:{trackId}`) ──────────────────────────────────
@@ -200,13 +263,65 @@ export function validateBuiltInLosslessUrl(url: string, transport: 'dash' | null
 
 // ── Row & search caches ────────────────────────────────────────────────────────
 
+interface CompletedSearchEntry {
+  providerId: LosslessProviderId;
+  at: number;
+  rows: LosslessTrack[];
+}
+
+interface InFlightSearchEntry {
+  providerId: LosslessProviderId;
+  foreground: boolean;
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<LosslessTrack[]>;
+}
+
 const rememberedRows = new Map<string, LosslessTrack>();
-const searchCache = new Map<string, { at: number; rows: LosslessTrack[] }>();
+const completedSearches = new Map<string, CompletedSearchEntry>();
+const inFlightSearches = new Map<string, InFlightSearchEntry>();
+const providerCacheGen: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
 
 function rememberRow(providerId: LosslessProviderId, row: LosslessTrack): void {
   if (rememberedRows.size > 256) rememberedRows.clear();
   rememberedRows.set(losslessTrackKey(providerId, row.id), row);
 }
+
+function storeCompletedSearch(cacheKey: string, providerId: LosslessProviderId, rows: LosslessTrack[]): void {
+  completedSearches.delete(cacheKey);
+  completedSearches.set(cacheKey, { providerId, at: Date.now(), rows });
+  while (completedSearches.size > SEARCH_CACHE_MAX_ENTRIES) {
+    const oldest = completedSearches.keys().next().value;
+    if (oldest === undefined) break;
+    completedSearches.delete(oldest);
+  }
+}
+
+function clearProviderSearchCache(providerId: LosslessProviderId): void {
+  providerCacheGen[providerId]++;
+  for (const [key, entry] of completedSearches) {
+    if (entry.providerId === providerId) completedSearches.delete(key);
+  }
+  for (const [key, entry] of inFlightSearches) {
+    if (entry.providerId === providerId) {
+      inFlightSearches.delete(key);
+      if (!entry.controller.signal.aborted) entry.controller.abort();
+    }
+  }
+}
+
+useGriffinLossless.subscribe((state, prevState) => {
+  const prev = prevState.snapshot;
+  const next = state.snapshot;
+  if (!prev) return;
+  for (const id of ['tidal', 'qobuz'] as const) {
+    const prevP = prev.providers[id];
+    const nextP = next?.providers[id];
+    if (!nextP || (prevP.enabled && !nextP.enabled) || (prevP.verified && !nextP.verified)) {
+      clearProviderSearchCache(id);
+    }
+  }
+});
 
 async function cachedSearch(
   providerId: LosslessProviderId,
@@ -214,20 +329,117 @@ async function cachedSearch(
   limit: number,
   transport: LosslessResolveTransport,
   opts?: LosslessCallOptions,
+  signal?: AbortSignal,
 ): Promise<LosslessTrack[]> {
+  if (signal?.aborted) throw createAbortError(signal.reason);
+
   const cacheKey = `${providerId}:${limit}:${query.trim().toLowerCase()}`;
-  const hit = searchCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < SEARCH_CACHE_TTL_MS) {
-    return hit.rows;
+  const hit = completedSearches.get(cacheKey);
+  if (hit) {
+    if (Date.now() - hit.at < SEARCH_CACHE_TTL_MS) {
+      // Refresh LRU recency.
+      completedSearches.delete(cacheKey);
+      completedSearches.set(cacheKey, hit);
+      return hit.rows;
+    }
+    completedSearches.delete(cacheKey);
   }
-  const rows = await transport.search(providerId, query, limit, opts);
-  if (searchCache.size > 128) searchCache.clear();
-  searchCache.set(cacheKey, { at: Date.now(), rows });
-  return rows;
+
+  const callerForeground = opts?.foreground !== false;
+  let entry = inFlightSearches.get(cacheKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const gen = providerCacheGen[providerId];
+    const callOpts: LosslessTransportCallOptions =
+      opts?.foreground !== undefined ? { foreground: opts.foreground, signal: controller.signal } : { signal: controller.signal };
+    const created: InFlightSearchEntry = {
+      providerId,
+      foreground: callerForeground,
+      controller,
+      waiters: 0,
+      promise: Promise.resolve([]),
+    };
+    created.promise = (async () => {
+      try {
+        const rows = await transport.search(providerId, query, limit, callOpts);
+        if (inFlightSearches.get(cacheKey) === created) inFlightSearches.delete(cacheKey);
+        if (!controller.signal.aborted && providerCacheGen[providerId] === gen) {
+          storeCompletedSearch(cacheKey, providerId, rows);
+        }
+        return rows;
+      } catch (error) {
+        if (inFlightSearches.get(cacheKey) === created) inFlightSearches.delete(cacheKey);
+        throw error;
+      }
+    })();
+    created.promise.catch(() => {});
+    inFlightSearches.set(cacheKey, created);
+    entry = created;
+  }
+
+  const current = entry;
+  current.waiters++;
+
+  return new Promise<LosslessTrack[]>((resolve, reject) => {
+    let settled = false;
+    const release = (didAbort: boolean) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      current.waiters = Math.max(0, current.waiters - 1);
+      if (didAbort && current.waiters === 0) {
+        if (inFlightSearches.get(cacheKey) === current) inFlightSearches.delete(cacheKey);
+        if (!current.controller.signal.aborted) current.controller.abort();
+      }
+    };
+
+    const onAbort = () => {
+      release(true);
+      reject(createAbortError(signal?.reason));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    current.promise.then(
+      (rows) => {
+        if (settled) return;
+        release(false);
+        if (signal?.aborted) {
+          reject(createAbortError(signal.reason));
+          return;
+        }
+        resolve(rows);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        release(false);
+        if (signal?.aborted) {
+          reject(createAbortError(signal.reason));
+          return;
+        }
+        // A foreground caller joining a background search that failed fast on 429 retries under foreground rules.
+        if (callerForeground && !current.foreground && isRateLimitError(error)) {
+          void cachedSearch(providerId, query, limit, transport, { ...opts, foreground: true }, signal).then(resolve, reject);
+          return;
+        }
+        reject(error);
+      },
+    );
+  });
 }
 
-export function clearLosslessLookups(): void {
-  searchCache.clear();
+export function clearLosslessLookups(providerId?: LosslessProviderId): void {
+  if (providerId) {
+    clearProviderSearchCache(providerId);
+    return;
+  }
+  completedSearches.clear();
 }
 
 // ── Matching & streaming ───────────────────────────────────────────────────────
@@ -439,8 +651,9 @@ export async function matchAndStreamLossless(
       if (signal?.aborted) return [];
       let found: LosslessTrack[];
       try {
-        found = await cachedSearch(providerId, query, MATCH_CANDIDATES, transport, callOpts);
+        found = await cachedSearch(providerId, query, MATCH_CANDIDATES, transport, callOpts, signal);
       } catch (error) {
+        if (signal?.aborted || isAbortError(error)) return [];
         failed = true;
         const code = safeLosslessErrorCode(error);
         trackLog.w(`${label}: search failed (${code})`);
@@ -518,14 +731,17 @@ export async function matchAndStreamLossless(
   );
 
   let floor: ResolvedAddonStream | null = null;
+  const streamOpts: LosslessTransportCallOptions | undefined =
+    callOpts || signal ? { ...(callOpts ?? {}), ...(signal ? { signal } : {}) } : undefined;
   for (const entry of ordered.slice(0, STREAM_ATTEMPTS)) {
     if (signal?.aborted) return null;
     if (floor && top && !canCompareQualityWith(entry, top)) break;
     const row = entry.candidate.row;
     let payload: LosslessStreamPayload | null;
     try {
-      payload = await transport.stream(providerId, row.id, callOpts);
+      payload = await transport.stream(providerId, row.id, streamOpts);
     } catch (error) {
+      if (signal?.aborted || isAbortError(error)) return null;
       const code = safeLosslessErrorCode(error);
       trackLog.w(`${label}: stream failed for ${row.id} (${code})`);
       if (code === 'HTTP_429') {
