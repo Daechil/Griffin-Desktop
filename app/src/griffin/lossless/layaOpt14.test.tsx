@@ -66,7 +66,7 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-import { addonStreamFor } from '@/addons/resolve';
+import { addonStreamFor, MUZO_HEDGE_DELAY_MS } from '@/addons/resolve';
 import { addonsEditor, useAddons, type AddonConfig } from '@/addons/store';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { setLocale } from '@/i18n';
@@ -502,6 +502,222 @@ describe('Desktop v3 Laya optional items 1, 3, and 4', () => {
     } finally {
       act(() => root.unmount());
       host.remove();
+    }
+  });
+
+  it('defers built-in lookup behind Muzo with 1500 ms hedge, starts immediately on miss, and aborts on win (D3)', async () => {
+    expect(MUZO_HEDGE_DELAY_MS).toBe(1_500);
+    const muzo: AddonConfig = {
+      id: 'muzo-hedge',
+      label: 'Muzo',
+      baseUrl: MUZO_ENDPOINT,
+      enabled: true,
+      qualityOptions: [],
+      pickedQuality: null,
+      bitchordAuth: false,
+    };
+    addonsEditor.add(muzo);
+    const losslessSnap: LosslessSnapshot = {
+      autoVerify: false,
+      authMode: 'external',
+      lastPersistError: null,
+      pending: null,
+      providers: {
+        tidal: { id: 'tidal', label: 'Tidal', enabled: true, priority: 0, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+        qobuz: { id: 'qobuz', label: 'Qobuz', enabled: true, priority: 1, verified: true, expired: false, expiresAtMs: null, suppressed: false },
+      },
+    };
+    mocks.griffinLossless.snapshot.mockResolvedValue(losslessSnap);
+    resetLosslessStoreForTest(losslessSnap);
+
+    const muzoOk: MuzoResolveResult = {
+      ok: true,
+      stream: {
+        url: 'https://cdn.muzo.example/track.flac',
+        mirrors: [],
+        durationSec: 238,
+        format: { codec: 'flac', bitDepth: 16, sampleRateHz: 44100, kbps: 950 },
+      },
+    };
+    const target = { videoId: 'ytHedge01', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 };
+
+    vi.useFakeTimers();
+    try {
+      // 1) Fast Muzo win (< 1500ms) -> built-in Tidal/Qobuz NEVER started (0 broker calls)
+      mocks.muzoResolveStream.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve(muzoOk), 200)),
+      );
+      mocks.search.mockResolvedValue([
+        { id: 't1', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238, coverUrl: null, explicit: false, maxBitDepth: 16, maxSampleRateHz: 44100 },
+      ]);
+      mocks.stream.mockResolvedValue({
+        url: 'https://cdn.tidal.example/t1.flac',
+        format: { codec: 'flac', bitDepth: 16, sampleRateHz: 44100, kbps: null },
+        transport: null,
+      });
+
+      const fastWinPromise = addonStreamFor(target);
+      await vi.advanceTimersByTimeAsync(200);
+      const fastWin = await fastWinPromise;
+      expect(fastWin?.configId).toBe('muzo-hedge');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mocks.search).not.toHaveBeenCalled();
+      expect(mocks.stream).not.toHaveBeenCalled();
+
+      // 2) Fast Muzo miss/error (< 1500ms) -> built-in starts immediately at 200ms without waiting 1500ms
+      clearLosslessLookups();
+      mocks.search.mockClear();
+      mocks.stream.mockClear();
+      mocks.muzoResolveStream.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve({ ok: false, kind: 'not_found' }), 200)),
+      );
+
+      const fastMissPromise = addonStreamFor(target);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(mocks.search).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      const fastMiss = await fastMissPromise;
+      expect(fastMiss?.configId).toBe('lossless:tidal');
+      expect(mocks.search).toHaveBeenCalled();
+
+      // 3) Slow Muzo (> 1500ms) that eventually wins -> built-in starts at 1500ms, then aborts when Muzo wins at 2000ms
+      clearLosslessLookups();
+      mocks.search.mockClear();
+      mocks.stream.mockClear();
+      let releaseTidalStream!: (v: null) => void;
+      mocks.muzoResolveStream.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve(muzoOk), 2_000)),
+      );
+      mocks.stream.mockImplementation(
+        () => new Promise((resolve) => {
+          releaseTidalStream = resolve;
+        }),
+      );
+
+      const slowWinPromise = addonStreamFor(target);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(mocks.search).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      // At 1500ms built-in hedge starts Tidal search + stream
+      expect(mocks.search).toHaveBeenCalledWith('tidal', expect.any(String), expect.any(Number), undefined);
+      expect(mocks.stream).toHaveBeenCalledTimes(1);
+
+      // At 2000ms Muzo wins -> raceAbort aborts built-in so Qobuz is NEVER started even after Tidal stream resolves
+      await vi.advanceTimersByTimeAsync(500);
+      const slowWin = await slowWinPromise;
+      expect(slowWin?.configId).toBe('muzo-hedge');
+      releaseTidalStream(null);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(mocks.search).not.toHaveBeenCalledWith('qobuz', expect.any(String), expect.any(Number), expect.anything());
+
+      // 4) Slow Muzo (> 1500ms) that fails -> hedged built-in already started at 1500ms and delivers lossless
+      clearLosslessLookups();
+      mocks.search.mockClear();
+      mocks.stream.mockClear();
+      mocks.muzoResolveStream.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve({ ok: false, kind: 'unreachable' }), 2_000)),
+      );
+      mocks.stream.mockResolvedValue({
+        url: 'https://cdn.tidal.example/t1.flac',
+        format: { codec: 'flac', bitDepth: 16, sampleRateHz: 44100, kbps: null },
+        transport: null,
+      });
+
+      const slowFailPromise = addonStreamFor(target);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(mocks.search).toHaveBeenCalledWith('tidal', expect.any(String), expect.any(Number), undefined);
+      await vi.advanceTimersByTimeAsync(500);
+      const slowFail = await slowFailPromise;
+      expect(slowFail?.configId).toBe('lossless:tidal');
+
+      // 5) External abort during Muzo hedge cancels timer and never starts built-in
+      clearLosslessLookups();
+      mocks.search.mockClear();
+      mocks.stream.mockClear();
+      mocks.muzoResolveStream.mockImplementation(() => new Promise(() => {}));
+      const externalAbort = new AbortController();
+      const abortedPromise = addonStreamFor(target, externalAbort.signal);
+      await vi.advanceTimersByTimeAsync(500);
+      externalAbort.abort();
+      expect(await abortedPromise).toBeNull();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mocks.search).not.toHaveBeenCalled();
+
+      // 6) Muzo + Tidal + Qobuz table: same final choice as before across 16/44.1, 24/96, unknown, missing, error
+      type MuzoCase = '16/44.1' | '24/96' | 'unknown' | 'missing' | 'error';
+      const table: Array<{
+        muzo: MuzoCase;
+        tidal: '16/44.1' | 'missing' | 'error';
+        qobuz: '16/44.1' | '24/96' | 'missing';
+        expectedConfigId: string | null;
+        expectedBuiltInSearchCalls: number;
+      }> = [
+        { muzo: '16/44.1', tidal: '16/44.1', qobuz: '24/96', expectedConfigId: 'muzo-hedge', expectedBuiltInSearchCalls: 0 },
+        { muzo: '24/96', tidal: '16/44.1', qobuz: '24/96', expectedConfigId: 'muzo-hedge', expectedBuiltInSearchCalls: 0 },
+        { muzo: 'unknown', tidal: '16/44.1', qobuz: '24/96', expectedConfigId: 'muzo-hedge', expectedBuiltInSearchCalls: 0 },
+        { muzo: 'missing', tidal: '16/44.1', qobuz: '16/44.1', expectedConfigId: 'lossless:tidal', expectedBuiltInSearchCalls: 2 },
+        { muzo: 'missing', tidal: '16/44.1', qobuz: '24/96', expectedConfigId: 'lossless:qobuz', expectedBuiltInSearchCalls: 2 },
+        { muzo: 'error', tidal: 'missing', qobuz: '24/96', expectedConfigId: 'lossless:qobuz', expectedBuiltInSearchCalls: 3 },
+        { muzo: 'error', tidal: 'error', qobuz: 'missing', expectedConfigId: null, expectedBuiltInSearchCalls: 3 },
+      ];
+
+      for (const tc of table) {
+        clearLosslessLookups();
+        mocks.search.mockReset();
+        mocks.stream.mockReset();
+        mocks.muzoResolveStream.mockReset();
+
+        mocks.muzoResolveStream.mockImplementation(async () => {
+          if (tc.muzo === 'missing') return { ok: false, kind: 'not_found' };
+          if (tc.muzo === 'error') throw new Error('MUZO_BOOM');
+          const fmt =
+            tc.muzo === '24/96'
+              ? { codec: 'flac' as const, bitDepth: 24, sampleRateHz: 96000, kbps: null }
+              : tc.muzo === 'unknown'
+                ? { codec: 'flac' as const, bitDepth: null, sampleRateHz: null, kbps: null }
+                : { codec: 'flac' as const, bitDepth: 16, sampleRateHz: 44100, kbps: 950 };
+          return {
+            ok: true,
+            stream: { url: 'https://cdn.muzo.example/track.flac', mirrors: [], durationSec: 238, format: fmt },
+          };
+        });
+        mocks.search.mockImplementation(async (id: string) => {
+          const mode = id === 'tidal' ? tc.tidal : tc.qobuz;
+          if (mode === 'missing') return [];
+          if (mode === 'error') throw new Error('HTTP_500');
+          return [
+            {
+              id: `${id}-row`,
+              title: 'Dramaturgy',
+              artist: 'Eve',
+              album: 'Bunka',
+              durationSec: 238,
+              coverUrl: null,
+              explicit: false,
+              ...(mode === '24/96'
+                ? { maxBitDepth: 24, maxSampleRateHz: 96000 }
+                : { maxBitDepth: 16, maxSampleRateHz: 44100 }),
+            },
+          ];
+        });
+        mocks.stream.mockImplementation(async (id: string) => {
+          const mode = id === 'tidal' ? tc.tidal : tc.qobuz;
+          return {
+            url: `https://cdn.${id}.example/track.flac`,
+            format:
+              mode === '24/96'
+                ? { codec: 'flac', bitDepth: 24, sampleRateHz: 96000, kbps: null }
+                : { codec: 'flac', bitDepth: 16, sampleRateHz: 44100, kbps: null },
+            transport: null,
+          };
+        });
+
+        const picked = await addonStreamFor(target);
+        expect(picked?.configId ?? null, JSON.stringify(tc)).toBe(tc.expectedConfigId);
+        expect(mocks.search.mock.calls.length, JSON.stringify(tc)).toBe(tc.expectedBuiltInSearchCalls);
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

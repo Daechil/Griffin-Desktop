@@ -71,6 +71,8 @@ const MATCH_CANDIDATES = 15;
 const STREAM_ATTEMPTS = 3;
 /** Runtimes this close are one recording (SAME_RECORDING_SEC). */
 const SAME_RECORDING_SEC = 3;
+// GRIFFIN: hold built-in Tidal/Qobuz lookup behind a higher-ranked Muzo source for at most 1500 ms before hedging.
+export const MUZO_HEDGE_DELAY_MS = 1_500;
 
 // ── Track keys: an addon row in the queue ────────────────────────────────────
 
@@ -412,43 +414,67 @@ export async function addonStreamFor(
     return null;
   }
 
+  if (signal?.aborted) return null;
+
+  // GRIFFIN: isolate per-race AbortController so winning sources abort slower built-in/lower-ranked lookups.
+  const raceAbort = new AbortController();
+
   const runCustom = (source: AddonConfig): Promise<ResolvedAddonStream | null> =>
     isMuzoUrl(source.baseUrl)
-      ? resolveMuzoStream(source, target, { allowLongTrack }).catch(() => null)
-      : matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null);
-
-  // GRIFFIN: query verified built-in Tidal & Qobuz providers sequentially in priority order (never Promise.all against api.zarz.moe)
-  const builtInRun: Promise<ResolvedAddonStream | null> | null = builtIn.length
-    ? resolveBuiltInLosslessSequential(
-        builtIn.map((provider) => provider.id),
-        target,
-        signal,
-        { forDownload, requireLossless, allowLongTrack },
-      )
-    : null;
+      ? resolveMuzoStream(source, target, { allowLongTrack, signal: raceAbort.signal }).catch(() => null)
+      : matchAndStream(source, target, raceAbort.signal, { forDownload, requireLossless }).catch(() => null);
 
   // GRIFFIN: keep newly added Muzo (and any addons the user placed above it) ahead of built-in Tidal/Qobuz.
   let lastMuzoIdx = -1;
   for (let i = 0; i < sources.length; i++) {
     if (isMuzoUrl(sources[i]!.baseUrl)) lastMuzoIdx = i;
   }
-  const beforeBuiltIn = lastMuzoIdx >= 0 ? sources.slice(0, lastMuzoIdx + 1).map(runCustom) : [];
-  const afterBuiltIn = (lastMuzoIdx >= 0 ? sources.slice(lastMuzoIdx + 1) : sources).map(runCustom);
-  const runs = [...beforeBuiltIn, ...(builtInRun ? [builtInRun] : []), ...afterBuiltIn];
-  const answers: (ResolvedAddonStream | null | undefined)[] = runs.map(() => undefined);
+  const beforeSources = lastMuzoIdx >= 0 ? sources.slice(0, lastMuzoIdx + 1) : [];
+  const afterSources = lastMuzoIdx >= 0 ? sources.slice(lastMuzoIdx + 1) : sources;
+  const hasBuiltIn = builtIn.length > 0;
+  const builtInIdx = hasBuiltIn ? beforeSources.length : -1;
+  const deferBuiltIn = hasBuiltIn && lastMuzoIdx >= 0;
+  const muzoSlotIndices = beforeSources.flatMap((s, i) => (isMuzoUrl(s.baseUrl) ? [i] : []));
+
+  const totalSlots = beforeSources.length + (hasBuiltIn ? 1 : 0) + afterSources.length;
+  const answers: (ResolvedAddonStream | null | undefined)[] = Array.from({ length: totalSlots }, () => undefined);
+
   return new Promise((resolve) => {
     let resolved = false;
+    let builtInStarted = false;
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearHedgeTimer = () => {
+      if (hedgeTimer !== null) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+    };
+
     const finish = (value: ResolvedAddonStream | null) => {
       if (resolved) return;
       resolved = true;
+      clearHedgeTimer();
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (!raceAbort.signal.aborted) raceAbort.abort();
       if (value) {
         clearLosslessMiss(target.videoId);
-      } else {
+      } else if (!signal?.aborted) {
         noteLosslessMiss(target.videoId, { kind: 'not_found' });
       }
       resolve(value);
     };
+
+    const onExternalAbort = () => {
+      raceAbort.abort(signal?.reason);
+      finish(null);
+    };
+    if (signal) {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     const settle = () => {
+      if (resolved) return;
       // The highest-ranked acceptable answer, once everything ranked above it has answered.
       for (let i = 0; i < answers.length; i++) {
         const answer = answers[i];
@@ -465,12 +491,62 @@ export async function addonStreamFor(
       for (const answer of answers) if (answer && (!best || isBetter(answer.format, best.format))) best = answer;
       finish(best);
     };
-    runs.forEach((run, i) =>
-      void run.then((answer) => {
+
+    // GRIFFIN: query verified built-in Tidal & Qobuz providers sequentially in priority order (never Promise.all against api.zarz.moe)
+    const startBuiltIn = () => {
+      if (!hasBuiltIn || builtInStarted || resolved || raceAbort.signal.aborted) return;
+      builtInStarted = true;
+      clearHedgeTimer();
+      void resolveBuiltInLosslessSequential(
+        builtIn.map((provider) => provider.id),
+        target,
+        raceAbort.signal,
+        { forDownload, requireLossless, allowLongTrack },
+      )
+        .catch(() => null)
+        .then((answer) => {
+          answers[builtInIdx] = answer;
+          settle();
+        });
+    };
+
+    beforeSources.forEach((source, i) => {
+      void runCustom(source).then((answer) => {
         answers[i] = answer;
+        if (deferBuiltIn && !builtInStarted && !resolved) {
+          if (answer && !answer.belowRequest) {
+            clearHedgeTimer();
+          } else if (
+            muzoSlotIndices.every((idx) => {
+              const muzoAns = answers[idx];
+              return muzoAns !== undefined && (!muzoAns || muzoAns.belowRequest);
+            })
+          ) {
+            startBuiltIn();
+          }
+        }
         settle();
-      }),
-    );
+      });
+    });
+
+    if (hasBuiltIn) {
+      if (deferBuiltIn) {
+        hedgeTimer = setTimeout(() => {
+          hedgeTimer = null;
+          startBuiltIn();
+        }, MUZO_HEDGE_DELAY_MS);
+      } else {
+        startBuiltIn();
+      }
+    }
+
+    afterSources.forEach((source, offset) => {
+      const slot = beforeSources.length + (hasBuiltIn ? 1 : 0) + offset;
+      void runCustom(source).then((answer) => {
+        answers[slot] = answer;
+        settle();
+      });
+    });
   });
 }
 

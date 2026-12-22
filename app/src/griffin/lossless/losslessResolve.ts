@@ -1,4 +1,4 @@
-import { isBetter, isLossless, statesNothingLossy, summary, unplayable } from '@/addons/format';
+import { isBetter, isLossless, statesNothingLossy, summary, unplayable, type StreamFormat } from '@/addons/format';
 import type { AddonTrack } from '@/addons/models';
 import type { ResolvedAddonStream } from '@/addons/resolve';
 import { lengthSlackSec, type AddonConfig } from '@/addons/store';
@@ -8,6 +8,7 @@ import {
   compareConfidence,
   eligibleRows,
   isUnnamed,
+  parseTitle,
   preferredRows,
   queries,
   rankedForSource,
@@ -18,7 +19,7 @@ import {
   type ScoredMatch,
 } from '@/data/match/trackMatcher';
 import { desktop } from '@/desktop';
-import { FALLBACK_LENGTH_SEC, forCrossCatalogue } from '@/griffin/originalNames';
+import { FALLBACK_LENGTH_SEC, forCrossCatalogue, worthTrying } from '@/griffin/originalNames';
 import { trackLog } from '@/playback/trackLog';
 import { isAllowedHttpsUrl, MUZO_LABEL } from '@bitchord/shared/griffin/muzo';
 import { activeLosslessProviders, useGriffinLossless } from './losslessStore';
@@ -494,6 +495,82 @@ export interface MatchLosslessOptions {
   allowLongTrack?: boolean;
   transport?: LosslessResolveTransport;
   lengthSlackSec?: number;
+  /** Internal Option A gate: skip opening rows that cannot beat an already-resolved higher-ranked stream. */
+  beatStream?: ResolvedAddonStream | null;
+}
+
+const TIDAL_CEILING_FORMAT: StreamFormat = {
+  codec: 'flac',
+  kbps: null,
+  bitDepth: 16,
+  sampleRateHz: 44_100,
+};
+
+function hasKnownLosslessQuality(format: StreamFormat): boolean {
+  return (
+    isLossless(format) === true &&
+    format.bitDepth != null &&
+    format.bitDepth > 0 &&
+    format.sampleRateHz != null &&
+    format.sampleRateHz > 0
+  );
+}
+
+function isUnbeatableConfidence(match: ScoredMatch<MatchCandidate>, target: MatchTarget): boolean {
+  if (!match.albumEligible) return false;
+  if (target.durationSec != null && !match.closeDuration) return false;
+  const maxTier = target.album?.trim() ? 'EXACT_ALL' : 'EXACT_CREDIT';
+  if (match.identityTier !== maxTier) return false;
+  const maxExplicitBonus = target.isExplicit != null ? 20 : 0;
+  const maxContextBonus =
+    parseTitle(target.title, target.artist ?? '').context.size > 0 || worthTrying(target.title, target.artist ?? '')
+      ? 20
+      : 0;
+  if (match.metadataBonus >= maxExplicitBonus + maxContextBonus) return true;
+  const albumSafe = Boolean(target.album?.trim()) || !match.candidate.album?.trim();
+  const explicitSafe = target.isExplicit != null || match.candidate.explicit == null;
+  return albumSafe && explicitSafe;
+}
+
+function canProviderBeatCurrent(
+  providerId: LosslessProviderId,
+  current: ResolvedAddonStream,
+  target: MatchTarget,
+): boolean {
+  if (providerId === 'tidal') {
+    if (isBetter(TIDAL_CEILING_FORMAT, current.format)) return true;
+    return !current.match || !isUnbeatableConfidence(current.match, target);
+  }
+  return true;
+}
+
+function canRowBeatCurrent(
+  providerId: LosslessProviderId,
+  entry: ScoredMatch<MatchCandidate & { row: LosslessTrack }>,
+  current: ResolvedAddonStream,
+): boolean {
+  if (!current.match || !hasKnownLosslessQuality(current.format)) return true;
+  if (compareConfidence(entry, current.match) < 0 && !canCompareQualityWith(current.match, entry)) return true;
+  if (!canCompareQualityWith(entry, current.match)) return false;
+  if (providerId === 'tidal') {
+    return isBetter(TIDAL_CEILING_FORMAT, current.format);
+  }
+  const { maxBitDepth, maxSampleRateHz } = entry.candidate.row;
+  if (maxBitDepth == null || maxBitDepth <= 0 || maxSampleRateHz == null || maxSampleRateHz <= 0) return true;
+  return isBetter(
+    { codec: 'flac', kbps: null, bitDepth: maxBitDepth, sampleRateHz: maxSampleRateHz },
+    current.format,
+  );
+}
+
+function pickBestStream(valid: readonly ResolvedAddonStream[]): ResolvedAddonStream | null {
+  if (!valid.length) return null;
+  const scored = valid.flatMap((stream) => (stream.match ? [{ match: stream.match, stream }] : []));
+  if (scored.length) {
+    const picked = selectBestAvailable(scored);
+    if (picked) return picked.stream;
+  }
+  return valid.reduce((best, next) => (isBetter(next.format, best.format) ? next : best));
 }
 
 export interface MuzoResolveTransport {
@@ -521,8 +598,10 @@ export async function resolveMuzoStream(
     allowLongTrack?: boolean;
     lengthSlackSec?: number;
     transport?: MuzoResolveTransport;
+    signal?: AbortSignal;
   } = {},
 ): Promise<ResolvedAddonStream | null> {
+  if (opts.signal?.aborted) return null;
   if (!opts.allowLongTrack && exceedsSubstituteDurationLimit(target.durationSec)) {
     noteLosslessMiss(target.videoId, { kind: 'duration_too_long', durationSec: target.durationSec });
     return null;
@@ -537,11 +616,15 @@ export async function resolveMuzoStream(
 
   let result: MuzoResolveResult | null;
   try {
-    result = await transport.resolveStream(source.id, videoId, {
-      expectedDurationSec: target.durationSec,
-      lengthSlackSec: slack,
-    });
-  } catch {
+    result = await raceWithAbort(
+      transport.resolveStream(source.id, videoId, {
+        expectedDurationSec: target.durationSec,
+        lengthSlackSec: slack,
+      }),
+      opts.signal,
+    );
+  } catch (error) {
+    if (opts.signal?.aborted || isAbortError(error)) return null;
     noteLosslessMiss(videoId, { kind: 'source_error', sourceName, detail: 'UPSTREAM_ERROR' });
     return null;
   }
@@ -736,6 +819,7 @@ export async function matchAndStreamLossless(
   for (const entry of ordered.slice(0, STREAM_ATTEMPTS)) {
     if (signal?.aborted) return null;
     if (floor && top && !canCompareQualityWith(entry, top)) break;
+    if (opts.beatStream && !canRowBeatCurrent(providerId, entry, opts.beatStream)) continue;
     const row = entry.candidate.row;
     let payload: LosslessStreamPayload | null;
     try {
@@ -856,17 +940,18 @@ export async function resolveBuiltInLosslessSequential(
   const valid: ResolvedAddonStream[] = [];
   for (const id of eligible) {
     if (signal?.aborted) break;
-    const res = await matchAndStreamLossless(id, target, signal, opts).catch(() => null);
+    const currentBest = pickBestStream(valid);
+    if (currentBest && !canProviderBeatCurrent(id, currentBest, target)) continue;
+    const res = await matchAndStreamLossless(id, target, signal, {
+      ...opts,
+      ...(currentBest ? { beatStream: currentBest } : {}),
+    }).catch(() => null);
     if (res) valid.push(res);
   }
-  if (!valid.length) return null;
+  const picked = pickBestStream(valid);
+  if (!picked) return null;
   clearLosslessMiss(target.videoId);
-  const scored = valid.flatMap((stream) => (stream.match ? [{ match: stream.match, stream }] : []));
-  if (scored.length) {
-    const picked = selectBestAvailable(scored);
-    if (picked) return picked.stream;
-  }
-  return valid.reduce((best, next) => (isBetter(next.format, best.format) ? next : best));
+  return picked;
 }
 
 /** Searches all enabled & verified built-in lossless providers sequentially for SearchPage's Addons tab. */
@@ -911,9 +996,13 @@ export async function warmLosslessSearch(
   if (isUnnamed(target.artist) || exceedsSubstituteDurationLimit(target.durationSec)) return;
   const query = queries(target)[0];
   if (!query) return;
+  let tidalHit = false;
   for (const provider of activeLosslessProviders()) {
+    // Avoid speculative Qobuz broker search when higher-priority Tidal already returned candidates.
+    if (provider.id === 'qobuz' && tidalHit) continue;
     try {
-      await cachedSearch(provider.id, query, MATCH_CANDIDATES, transport, { foreground: false });
+      const rows = await cachedSearch(provider.id, query, MATCH_CANDIDATES, transport, { foreground: false });
+      if (provider.id === 'tidal' && rows.length > 0) tidalHit = true;
     } catch {
       // Speculative prefetch failure is silently ignored.
     }

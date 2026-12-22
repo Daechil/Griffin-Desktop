@@ -20,7 +20,7 @@ import {
   type LosslessResolveTransport,
 } from './losslessResolve';
 import { useGriffinLossless } from './losslessStore';
-import type { LosslessStreamPayload, LosslessTrack } from './types';
+import type { LosslessProviderId, LosslessStreamPayload, LosslessTrack } from './types';
 
 const SAMPLE_TIDAL_MPD = `<?xml version="1.0" encoding="UTF-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT3M58S">
@@ -436,8 +436,22 @@ describe('losslessResolve', () => {
       seenCalls.length = 0;
       maxInFlight = 0;
 
+      // Tidal priority 0 hits -> skips speculative Qobuz broker search
       await warmLosslessSearch({ title: 'Through the Night', artist: 'IU', durationSec: 253, album: null }, transport);
       expect(maxInFlight).toBe(1);
+      expect(seenCalls).toEqual([{ id: 'tidal', foreground: false }]);
+
+      // Tidal priority 0 misses -> warms Qobuz with foreground:false
+      clearLosslessLookups();
+      seenCalls.length = 0;
+      const missTidalTransport: LosslessResolveTransport = {
+        ...transport,
+        search: async (id, _query, _limit, opts) => {
+          seenCalls.push({ id, foreground: opts?.foreground });
+          return id === 'tidal' ? [] : [makeTrack({ id: 'q-row', title: 'Night', artist: 'IU' })];
+        },
+      };
+      await warmLosslessSearch({ title: 'Through the Night', artist: 'IU', durationSec: 253, album: null }, missTidalTransport);
       expect(seenCalls).toEqual([
         { id: 'tidal', foreground: false },
         { id: 'qobuz', foreground: false },
@@ -812,14 +826,14 @@ describe('losslessResolve', () => {
     };
     useGriffinLossless.setState({ snapshot: baseSnap });
     try {
-      const counts = { tidal: 0, qobuz: 0 };
+      const counts: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
       const transport: LosslessResolveTransport = {
         isVerified: () => true,
-        search: vi.fn(async (id) => {
+        search: vi.fn(async (id: LosslessProviderId) => {
           counts[id]++;
           return [makeTrack({ id: `${id}-1`, title: 'ClearTest', artist: 'Artist', durationSec: 200 })];
         }),
-        stream: vi.fn(async (id) => ({
+        stream: vi.fn(async (id: LosslessProviderId): Promise<LosslessStreamPayload> => ({
           url: `https://cdn.${id}.example/1.flac`,
           format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
           transport: null,
@@ -861,5 +875,361 @@ describe('losslessResolve', () => {
     } finally {
       useGriffinLossless.setState({ snapshot: prevSnapshot });
     }
+  });
+
+  it('preserves identical final choice across Tidal/Qobuz quality table while cutting unnecessary broker calls (D3)', async () => {
+    type AnswerKind = '16/44.1' | '24/96' | 'unknown->16/44.1' | 'unknown->24/96' | 'unknown-stream' | 'missing' | 'error';
+
+    interface TableCase {
+      name: string;
+      order: readonly ('tidal' | 'qobuz')[];
+      tidal: AnswerKind;
+      qobuz: AnswerKind;
+      tidalAlbum?: string;
+      qobuzAlbum?: string;
+      expectedConfigId: string | null;
+      expectedBitDepth?: number | null;
+      expectedTidalStreamCalls: number;
+      expectedQobuzSearchCalls: number;
+      expectedQobuzStreamCalls: number;
+      expectedTidalSearchCalls?: number;
+    }
+
+    const cases: TableCase[] = [
+      // Tidal first, Qobuz second (Option A)
+      {
+        name: 'Tidal 16/44.1 + Qobuz 16/44.1 -> keeps Tidal, 0 Qobuz stream calls',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        qobuz: '16/44.1',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 0,
+      },
+      {
+        name: 'Tidal 16/44.1 + Qobuz 24/96 -> opens Qobuz and upgrades to 24/96',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        qobuz: '24/96',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 24,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Tidal 16/44.1 + Qobuz unknown->24/96 -> opens Qobuz and upgrades to 24/96',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        qobuz: 'unknown->24/96',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 24,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Tidal 16/44.1 + Qobuz unknown->16/44.1 -> opens Qobuz, tie keeps Tidal',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        qobuz: 'unknown->16/44.1',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Tidal unknown stream quality + Qobuz 16/44.1 -> keeps today behavior, opens Qobuz and picks Qobuz',
+        order: ['tidal', 'qobuz'],
+        tidal: 'unknown-stream',
+        qobuz: '16/44.1',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 16,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Tidal missing + Qobuz 16/44.1 -> picks Qobuz',
+        order: ['tidal', 'qobuz'],
+        tidal: 'missing',
+        qobuz: '16/44.1',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 16,
+        expectedTidalStreamCalls: 0,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Tidal error + Qobuz 24/96 -> picks Qobuz',
+        order: ['tidal', 'qobuz'],
+        tidal: 'error',
+        qobuz: '24/96',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 24,
+        expectedTidalStreamCalls: 0,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Tidal 16/44.1 + Qobuz missing -> keeps Tidal',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        qobuz: 'missing',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 2,
+        expectedQobuzStreamCalls: 0,
+      },
+      {
+        name: 'Tidal 16/44.1 + Qobuz error -> keeps Tidal',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        qobuz: 'error',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 0,
+      },
+      // Qobuz first, Tidal second (early stop via isBetter + tie rule)
+      {
+        name: 'Qobuz 16/44.1 + Tidal 16/44.1 -> early stop skips Tidal completely (tie rule)',
+        order: ['qobuz', 'tidal'],
+        tidal: '16/44.1',
+        qobuz: '16/44.1',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 16,
+        expectedTidalSearchCalls: 0,
+        expectedTidalStreamCalls: 0,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Qobuz 24/96 + Tidal 16/44.1 -> early stop skips Tidal completely',
+        order: ['qobuz', 'tidal'],
+        tidal: '16/44.1',
+        qobuz: '24/96',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 24,
+        expectedTidalSearchCalls: 0,
+        expectedTidalStreamCalls: 0,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Qobuz unknown stream quality + Tidal 16/44.1 -> does NOT skip Tidal, picks Tidal',
+        order: ['qobuz', 'tidal'],
+        tidal: '16/44.1',
+        qobuz: 'unknown-stream',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Qobuz missing + Tidal 16/44.1 -> falls back to Tidal',
+        order: ['qobuz', 'tidal'],
+        tidal: '16/44.1',
+        qobuz: 'missing',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 2,
+        expectedQobuzStreamCalls: 0,
+      },
+      {
+        name: 'Qobuz error + Tidal 16/44.1 -> falls back to Tidal',
+        order: ['qobuz', 'tidal'],
+        tidal: '16/44.1',
+        qobuz: 'error',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 0,
+      },
+      // Confidence-anchored cases (Decision 10) and mirror
+      {
+        name: 'Qobuz 1st lower-confidence 24/96 + Tidal 2nd higher-confidence 16/44.1 -> searches & picks Tidal',
+        order: ['qobuz', 'tidal'],
+        qobuz: '24/96',
+        qobuzAlbum: 'Greatest Hits',
+        tidal: '16/44.1',
+        tidalAlbum: 'Bunka',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 1,
+      },
+      {
+        name: 'Qobuz 1st lower-confidence 24/96 + Tidal 2nd equal lower-confidence 16/44.1 -> searches Tidal (0 broker), skips Tidal stream',
+        order: ['qobuz', 'tidal'],
+        qobuz: '24/96',
+        qobuzAlbum: 'Greatest Hits',
+        tidal: '16/44.1',
+        tidalAlbum: 'Other Compilation',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 24,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 0,
+      },
+      {
+        name: 'Mirror: Tidal 1st lower-confidence 16/44.1 + Qobuz 2nd higher-confidence 16/44.1 -> opens & picks Qobuz',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        tidalAlbum: 'Greatest Hits',
+        qobuz: '16/44.1',
+        qobuzAlbum: 'Bunka',
+        expectedConfigId: 'lossless:qobuz',
+        expectedBitDepth: 16,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 1,
+      },
+      {
+        name: 'Mirror: Tidal 1st higher-confidence 16/44.1 + Qobuz 2nd lower-confidence 24/96 -> skips Qobuz stream, keeps Tidal',
+        order: ['tidal', 'qobuz'],
+        tidal: '16/44.1',
+        tidalAlbum: 'Bunka',
+        qobuz: '24/96',
+        qobuzAlbum: 'Greatest Hits',
+        expectedConfigId: 'lossless:tidal',
+        expectedBitDepth: 16,
+        expectedTidalSearchCalls: 1,
+        expectedTidalStreamCalls: 1,
+        expectedQobuzSearchCalls: 1,
+        expectedQobuzStreamCalls: 0,
+      },
+    ];
+
+    const target = { title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 };
+
+    for (const tc of cases) {
+      clearLosslessLookups();
+      const searchCount: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
+      const streamCount: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
+
+      const transport: LosslessResolveTransport = {
+        isVerified: () => true,
+        search: vi.fn(async (id: LosslessProviderId) => {
+          searchCount[id]++;
+          const kind = tc[id];
+          if (kind === 'missing') return [];
+          if (kind === 'error') throw new Error('HTTP_500');
+          const meta =
+            kind === '16/44.1'
+              ? { maxBitDepth: 16, maxSampleRateHz: 44100 }
+              : kind === '24/96'
+                ? { maxBitDepth: 24, maxSampleRateHz: 96000 }
+                : {};
+          const album = id === 'tidal' ? (tc.tidalAlbum ?? 'Bunka') : (tc.qobuzAlbum ?? 'Bunka');
+          return [makeTrack({ id: `${id}-1`, title: 'Dramaturgy', artist: 'Eve', album, durationSec: 238, ...meta })];
+        }),
+        stream: vi.fn(async (id: LosslessProviderId): Promise<LosslessStreamPayload> => {
+          streamCount[id]++;
+          const kind = tc[id];
+          const url = id === 'tidal' ? SAMPLE_DASH_DATA_URI : 'https://cdn.qobuz.example/q.flac';
+          const transportKind: 'dash' | null = id === 'tidal' ? 'dash' : null;
+          if (kind === '24/96' || kind === 'unknown->24/96') {
+            return { url, format: { codec: 'flac', kbps: null, sampleRateHz: 96000, bitDepth: 24 }, transport: transportKind };
+          }
+          if (kind === 'unknown-stream') {
+            return { url, format: { codec: 'flac', kbps: null, sampleRateHz: null, bitDepth: null }, transport: transportKind };
+          }
+          return { url, format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 }, transport: transportKind };
+        }),
+      };
+
+      const picked = await resolveBuiltInLosslessSequential(tc.order, target, undefined, { transport, lengthSlackSec: 5 });
+      expect(picked?.configId ?? null, tc.name).toBe(tc.expectedConfigId);
+      if (tc.expectedBitDepth !== undefined) {
+        expect(picked?.format.bitDepth ?? null, tc.name).toBe(tc.expectedBitDepth);
+      }
+      expect(streamCount.tidal, `${tc.name} tidal streams`).toBe(tc.expectedTidalStreamCalls);
+      expect(searchCount.qobuz, `${tc.name} qobuz searches`).toBe(tc.expectedQobuzSearchCalls);
+      expect(streamCount.qobuz, `${tc.name} qobuz streams`).toBe(tc.expectedQobuzStreamCalls);
+      if (tc.expectedTidalSearchCalls !== undefined) {
+        expect(searchCount.tidal, `${tc.name} tidal searches`).toBe(tc.expectedTidalSearchCalls);
+      }
+    }
+  });
+
+  it('skips Qobuz stream open when a 24/96 Qobuz row is not a same-recording peer of Tidal (D3)', async () => {
+    const streamCount: Record<LosslessProviderId, number> = { tidal: 0, qobuz: 0 };
+    const target = { title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 };
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async (id: LosslessProviderId) =>
+        id === 'tidal'
+          ? [makeTrack({ id: 't1', title: 'Dramaturgy', artist: 'Eve', album: 'Bunka', durationSec: 238 })]
+          : [makeTrack({ id: 'q-other', title: 'Dramaturgy', artist: 'Eve', album: 'Greatest Hits', durationSec: 238, maxBitDepth: 24, maxSampleRateHz: 96000 })],
+      ),
+      stream: vi.fn(async (id: LosslessProviderId): Promise<LosslessStreamPayload> => {
+        streamCount[id]++;
+        return {
+          url: id === 'tidal' ? SAMPLE_DASH_DATA_URI : 'https://cdn.qobuz.example/q.flac',
+          format: { codec: 'flac', kbps: null, sampleRateHz: id === 'tidal' ? 44100 : 96000, bitDepth: id === 'tidal' ? 16 : 24 },
+          transport: id === 'tidal' ? 'dash' : null,
+        };
+      }),
+    };
+
+    const picked = await resolveBuiltInLosslessSequential(['tidal', 'qobuz'], target, undefined, { transport, lengthSlackSec: 5 });
+    expect(picked?.configId).toBe('lossless:tidal');
+    expect(streamCount).toEqual({ tidal: 1, qobuz: 0 });
+  });
+
+  it('propagates abort signal directly to in-flight broker stream calls and stops remaining providers (D3)', async () => {
+    let streamSignal: AbortSignal | undefined;
+    const called: string[] = [];
+    const controller = new AbortController();
+
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async (id) => {
+        called.push(`search:${id}`);
+        return [makeTrack({ id: `${id}-1`, title: 'Dramaturgy', artist: 'Eve', durationSec: 238 })];
+      }),
+      stream: vi.fn((id, _trackId, opts) => {
+        called.push(`stream:${id}`);
+        streamSignal = opts?.signal;
+        return new Promise<LosslessStreamPayload | null>((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }),
+    };
+
+    const promise = resolveBuiltInLosslessSequential(
+      ['tidal', 'qobuz'],
+      { title: 'Dramaturgy', artist: 'Eve', durationSec: 238, album: null },
+      controller.signal,
+      { transport },
+    );
+
+    await vi.waitFor(() => expect(streamSignal).toBeDefined());
+    expect(streamSignal?.aborted).toBe(false);
+
+    controller.abort();
+    expect(streamSignal?.aborted).toBe(true);
+    expect(await promise).toBeNull();
+    expect(called).toEqual(['search:tidal', 'stream:tidal']);
   });
 });
