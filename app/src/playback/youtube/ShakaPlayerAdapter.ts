@@ -38,6 +38,9 @@ interface ShakaResponseArgs {
   arrayBuffer?: Uint8Array | ArrayBuffer;
 }
 
+// GRIFFIN: upstream BitChord-PC 7ea85c15 (track active adapter so dispose never unregisters schemes for another deck)
+let activeAdapter: ShakaPlayerAdapter | null = null;
+
 export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   protected player: shaka.Player | null = null;
   private requestMetadataManager?: RequestMetadataManager;
@@ -62,6 +65,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     if (!shaka.net.HttpFetchPlugin.isSupported())
       throw new Error('The Fetch API is not supported in this browser.');
 
+    activeAdapter = this;
     schemes.forEach((scheme) => {
       networkingEngine.registerScheme(
         scheme, this.parseRequest.bind(this),
@@ -496,8 +500,22 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         networkingEngine.unregisterResponseFilter(this.responseFilter);
       }
 
-      shaka.net.NetworkingEngine.unregisterScheme('http');
-      shaka.net.NetworkingEngine.unregisterScheme('https');
+      // GRIFFIN: upstream BitChord-PC 7ea85c15 (restore HttpFetchPlugin on http/https instead of leaving schemes unregistered)
+      if (activeAdapter === this) {
+        activeAdapter = null;
+        shaka.net.NetworkingEngine.unregisterScheme('http');
+        shaka.net.NetworkingEngine.unregisterScheme('https');
+        shaka.net.NetworkingEngine.registerScheme(
+          'http',
+          shaka.net.HttpFetchPlugin.parse,
+          shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+        );
+        shaka.net.NetworkingEngine.registerScheme(
+          'https',
+          shaka.net.HttpFetchPlugin.parse,
+          shaka.net.NetworkingEngine.PluginPriority.FALLBACK,
+        );
+      }
 
       this.requestFilter = undefined;
       this.responseFilter = undefined;

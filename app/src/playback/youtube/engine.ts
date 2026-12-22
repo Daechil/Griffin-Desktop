@@ -1202,10 +1202,11 @@ export class YouTubeEngine {
     };
   }
 
+  // GRIFFIN: upstream BitChord-PC 7ea85c15 + Griffin sequential failover (refresh addon URL once before falling back)
   /**
-   * The addon stream stopped mid-track (an expired URL, a CDN refusing): a
-   * picked addon row asks its addon once more for a fresh URL; a YouTube
-   * track carries on from YouTube where it stopped.
+   * The addon stream stopped mid-track (an expired URL, a CDN refusing): asks
+   * the addons once more for a fresh URL at the current position before giving
+   * up (for picked addon rows) or failing over / continuing on YouTube (for upgraded tracks).
    */
   private recoverAddon(error: shaka.util.Error) {
     const playing = this.addonPlaying;
@@ -1214,58 +1215,133 @@ export class YouTubeEngine {
     const resumeAt = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
     const picked = isAddonKey(playing.key);
-    if (picked && playing.retried) {
+
+    const recordFailure = (configId = playing.configId, sourceName = playing.sourceName) => {
+      noteSessionSourceFailed(playing.meta ? targetOf(playing.meta, playing.key) : { videoId: playing.key }, configId);
+      noteLosslessMiss(playing.key, { kind: 'source_error', sourceName });
+    };
+
+    const fallbackToYouTube = () => {
+      refuseUpgrades(playing.key);
+      this.load(playing.key, { startSec: resumeAt, autoplay: wasPlaying, meta: playing.meta, youtubeOnly: true })
+        .then((track) => this.onRecovered(track))
+        .catch((failure: unknown) => {
+          if (failure instanceof SupersededError) return;
+          void this.stop();
+          this.onFatal(playing.key, describe(failure), failure instanceof UnplayableError);
+        });
+    };
+
+    if (playing.retried) {
       this.addonPlaying = null;
-      void this.stop();
-      this.onFatal(playing.key, describe(error), false);
+      if (picked) {
+        void this.stop();
+        this.onFatal(playing.key, describe(error), false);
+      } else {
+        recordFailure();
+        fallbackToYouTube();
+      }
       return;
     }
-    this.addonPlaying = picked ? { ...playing, retried: true } : null;
-    if (!picked) {
-      // Remember the broken source for this session so retries advance to the next lossless source before YouTube.
-      noteSessionSourceFailed(playing.meta ? targetOf(playing.meta, playing.key) : { videoId: playing.key }, playing.configId);
-      noteLosslessMiss(playing.key, { kind: 'source_error', sourceName: playing.sourceName });
+
+    if (!picked && !playing.meta) {
+      this.addonPlaying = null;
+      recordFailure();
+      fallbackToYouTube();
+      return;
     }
-    const reload: Promise<LoadedTrack> = picked
-      ? streamForKey(playing.key, { fresh: true }).then(async (resolved) => {
-          if (!resolved) throw new UnplayableError('The addon has no stream for this track');
-          const generation = ++this.generation;
-          return this.startAddonStream(await this.ensurePlayer(), playing.key, resolved, playing.meta, resumeAt, wasPlaying, generation);
-        })
-      : (async () => {
-          if (playing.meta) {
-            const target = targetOf(playing.meta, playing.key);
-            const next = await addonStreamFor(target).catch(() => null);
-            if (next) {
-              try {
-                const generation = ++this.generation;
-                const track = await this.startAddonStream(
-                  await this.ensurePlayer(),
-                  playing.key,
-                  next,
-                  playing.meta,
-                  resumeAt,
-                  wasPlaying,
-                  generation,
-                );
-                clearLosslessMiss(playing.key);
-                return track;
-              } catch (failoverErr) {
-                if (failoverErr instanceof SupersededError) throw failoverErr;
-                noteSessionSourceFailed(target, next.configId);
-                noteLosslessMiss(playing.key, { kind: 'source_error', sourceName: next.sourceName });
-              }
-            }
-          }
-          refuseUpgrades(playing.key);
-          return this.load(playing.key, { startSec: resumeAt, autoplay: wasPlaying, meta: playing.meta, youtubeOnly: true });
-        })();
-    reload
-      .then((track) => this.onRecovered(track))
+
+    this.addonPlaying = { ...playing, retried: true };
+    const generation = ++this.generation;
+    this.loading = true;
+    const retry = async (): Promise<LoadedTrack | null> => {
+      if (picked) {
+        const resolved = await streamForKey(playing.key, { fresh: true });
+        this.checkCurrent(generation);
+        if (!resolved) return null;
+        return await this.startAddonStream(
+          await this.ensurePlayer(),
+          playing.key,
+          resolved,
+          playing.meta,
+          resumeAt,
+          wasPlaying,
+          generation,
+        );
+      }
+
+      clearAddonLookups();
+      const target = targetOf(playing.meta!, playing.key);
+      const resolved = await addonStreamFor(target);
+      this.checkCurrent(generation);
+      if (!resolved) return null;
+      try {
+        const track = await this.startAddonStream(
+          await this.ensurePlayer(),
+          playing.key,
+          resolved,
+          playing.meta,
+          resumeAt,
+          wasPlaying,
+          generation,
+        );
+        clearLosslessMiss(playing.key);
+        return track;
+      } catch (firstErr) {
+        if (firstErr instanceof SupersededError) throw firstErr;
+        recordFailure(resolved.configId, resolved.sourceName);
+        const next = await addonStreamFor(target).catch(() => null);
+        this.checkCurrent(generation);
+        if (!next || next.configId === resolved.configId) throw firstErr;
+        try {
+          const track = await this.startAddonStream(
+            await this.ensurePlayer(),
+            playing.key,
+            next,
+            playing.meta,
+            resumeAt,
+            wasPlaying,
+            generation,
+          );
+          clearLosslessMiss(playing.key);
+          return track;
+        } catch (failoverErr) {
+          if (failoverErr instanceof SupersededError) throw failoverErr;
+          recordFailure(next.configId, next.sourceName);
+          throw failoverErr;
+        }
+      }
+    };
+
+    void retry()
+      .then((track) => {
+        if (generation === this.generation) this.loading = false;
+        if (generation !== this.generation) return;
+        if (track) {
+          this.onRecovered(track);
+          return;
+        }
+        this.addonPlaying = null;
+        if (picked) {
+          void this.stop();
+          this.onFatal(playing.key, 'The addon has no stream for this track', false);
+          return;
+        }
+        recordFailure();
+        fallbackToYouTube();
+      })
       .catch((failure: unknown) => {
+        if (generation === this.generation) this.loading = false;
         if (failure instanceof SupersededError) return;
-        void this.stop();
-        this.onFatal(playing.key, describe(failure), failure instanceof UnplayableError);
+        this.addonPlaying = null;
+        if (picked) {
+          void this.stop();
+          this.onFatal(playing.key, describe(failure), failure instanceof UnplayableError);
+          return;
+        }
+        recordFailure();
+        trackLog.w(`addon stream retry failed (${describe(failure)}); playing from YouTube`, playing.key);
+        fallbackToYouTube();
       });
   }
 
