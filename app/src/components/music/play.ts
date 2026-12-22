@@ -1,6 +1,38 @@
+import { loadWholePlaylist, playlistCachedTracks } from '@/data/music/queries';
 import type { ArtistRef, MusicItem, Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';
-import { usePlayer } from '@/state/player';
+import { canExtendQueue, usePlayer } from '@/state/player';
+
+// GRIFFIN: upstream BitChord-PC ed2a212b + 51ab086b (a long playlist plays past its loaded pages)
+let playlistFill = 0;
+
+/**
+ * Feeds the queue the pages the list didn't have yet. Only for the whole loaded
+ * list, in its own order unless shuffled: a sorted or filtered one is left as it
+ * is. Stops once the listener plays something else.
+ */
+function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered: boolean): void {
+  const token = ++playlistFill;
+  const { source } = context;
+  if (source.type !== 'playlist' || !source.id || source.id.startsWith('spotify:')) return;
+  const cached = playlistCachedTracks(source.id);
+  if (!cached.length || tracks.length !== cached.length) return;
+  if (ordered && cached.some((t, i) => tracks[i]?.videoId !== t.videoId)) return;
+
+  const holdsSource = () => {
+    const { queue, index } = usePlayer.getState();
+    return index >= 0 && queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === source.id);
+  };
+  const wanted = () => token === playlistFill && canExtendQueue() && holdsSource();
+  let fed = cached.length;
+  void loadWholePlaylist(source.id, wanted, (all) => {
+    if (!wanted() || all.length <= fed) return;
+    const fresh = all.slice(fed);
+    const firstRow = fed;
+    fed = all.length;
+    usePlayer.getState().appendContextTracks(prepareTracks(fresh, context), source, firstRow);
+  });
+}
 
 /** A shelf or search item as a queue track. */
 export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null): Track {
@@ -64,12 +96,19 @@ export function rowsIn(list: Track[], tracks: Track[]): number[] {
 /** An album, playlist or list of songs, from [startIndex]: the list becomes the queue's context. */
 export function playList(tracks: Track[], startIndex: number, context: ListContext) {
   usePlayer.getState().playTracks(prepareTracks(tracks, context), startIndex, context.source, rowsIn(context.list ?? tracks, tracks));
+  keepPlaylistQueueFilled(context, tracks, true);
 }
 
-/** The header's Shuffle: shuffle on, and the list from a random track. */
+/** The header's Shuffle: shuffle on, and the list from a random track (not the one already playing). */
 export function shuffleList(tracks: Track[], context: ListContext) {
   if (!tracks.length) return;
   const player = usePlayer.getState();
   if (!player.shuffle) player.toggleShuffle();
-  player.playTracks(prepareTracks(tracks, context), Math.floor(Math.random() * tracks.length), context.source, rowsIn(context.list ?? tracks, tracks));
+  const playing = player.nowPlaying?.videoId;
+  const others = tracks.flatMap((t, i) => (t.videoId !== playing ? [i] : []));
+  const start = others.length
+    ? others[Math.floor(Math.random() * others.length)]!
+    : Math.floor(Math.random() * tracks.length);
+  player.playTracks(prepareTracks(tracks, context), start, context.source, rowsIn(context.list ?? tracks, tracks));
+  keepPlaylistQueueFilled(context, tracks, false);
 }

@@ -13,6 +13,7 @@ import {
   buildOneOffQueue,
   playedUserQueueIndices,
   sectionedOrder,
+  shuffled,
   shuffledStartingOrder,
   shuffledUpcomingOrder,
   upcomingUserQueueIndices,
@@ -120,6 +121,8 @@ interface PlayerState extends Settings {
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
   /** GRIFFIN: [rows]: where each is in the source's own list, when [tracks] is that list sorted or filtered. */
   playTracks: (tracks: Track[], startIndex: number, source: QueueSource, rows?: number[]) => void;
+  /** GRIFFIN: a later page of the playlist that is playing joins its queue; [firstRow]: where in the playlist it starts. */
+  appendContextTracks: (tracks: Track[], source: QueueSource, firstRow: number) => void;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
@@ -944,7 +947,7 @@ export const isRemote = () => !!remoteHooks?.active();
 const remote = () => (remoteHooks?.active() ? remoteHooks : null);
 const inParty = () => !!partyHooks?.inParty();
 /** GRIFFIN: a phone's queue and a party's are not this computer's to extend. */
-const canExtendQueue = () => !isRemote() && !inParty();
+export const canExtendQueue = () => !isRemote() && !inParty();
 
 // ---- Store ------------------------------------------------------------------------
 
@@ -989,6 +992,35 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       void startAt(built.startIndex);
     }
     intent();
+  },
+
+  // GRIFFIN: upstream BitChord-PC ed2a212b
+  appendContextTracks(tracks, source, firstRow) {
+    if (!tracks.length || !canExtendQueue()) return;
+    const { queue, index, shuffle, radioActive } = get();
+    const ofSource = (e: QueueEntry) => e.tier === 'context' && e.source?.type === source.type && e.source.id === source.id;
+    if (index < 0 || radioActive || !queue.slice(index).some(ofSource)) return;
+
+    const added = tracks.map((t, i) => ({ ...asEntry(t, 'context', source), row: firstRow + i }));
+    if (canonical) {
+      let at = Math.max(-1, ...canonical.values());
+      for (const entry of added) canonical.set(entry.entryId, ++at);
+    }
+    const upcoming = queue.slice(index + 1);
+    const user = upcoming.filter((e) => e.tier === 'user');
+    const rest = upcoming.filter((e) => e.tier === 'context');
+    // Shuffled, the new songs mix into what's left; the next one stays put, so
+    // what's already being fetched and blended for it isn't thrown away.
+    const mixed = shuffle && rest.length ? [rest[0]!, ...shuffled([...rest.slice(1), ...added])] : [...rest, ...added];
+    // AutoPlay's picks give way: it tops up again once the playlist really ends.
+    const next = [...queue.slice(0, index + 1), ...user, ...mixed];
+    const changed = queue[index + 1]?.entryId !== next[index + 1]?.entryId;
+    autoplaySeed = null;
+    set({ queue: next });
+    if (changed) {
+      convertNextMusicOnly();
+      scheduleNextPrefetch();
+    }
   },
 
   playTrack(track, source) {
