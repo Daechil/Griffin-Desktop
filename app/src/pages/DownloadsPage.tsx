@@ -97,10 +97,11 @@ const getDownloadsSource = () => ({ title: i18nT('nav.downloads'), type: 'other'
 const getDownloadsContext = (): ListContext => ({ source: getDownloadsSource() });
 const isDownloadsSource = (src: { title?: string; type?: string } | null | undefined) =>
   src?.type === 'other' && (src.title === i18nT('nav.downloads') || src.title === 'Downloads' || src.title === '다운로드');
+// GRIFFIN: by the room the page has, not the window: the side panel takes 300px of it.
 const DOWNLOADS_TABLE_COLS =
-  'grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,36fr)_minmax(0,22fr)_minmax(0,24fr)_minmax(0,18fr)]';
+  'grid-cols-[minmax(0,1fr)_auto] @min-[700px]:grid-cols-[minmax(0,36fr)_minmax(0,22fr)_minmax(0,24fr)_minmax(0,18fr)]';
 const DOWNLOADS_SONG_CELL = 'flex h-full min-w-0 items-center gap-3';
-const DOWNLOADS_META_CELL = 'hidden h-full min-w-0 items-center pe-3 md:flex';
+const DOWNLOADS_META_CELL = 'hidden h-full min-w-0 items-center pe-3 @min-[700px]:flex';
 const DOWNLOADS_TIME_CELL = 'relative flex h-full min-w-0 items-center justify-end gap-2.5 pe-2 tabular-nums';
 
 export function formatFileSize(bytes: number): string {
@@ -935,7 +936,7 @@ export default function DownloadsPage() {
         ) : (
           <div className="mx-(--body-gutter) type-callout text-secondary" role="table" aria-label={t('downloads.songsTableAria')}>
             <div
-              className={`hidden h-8 items-center px-2 type-callout-emphasized text-secondary md:grid ${DOWNLOADS_TABLE_COLS}`}
+              className={`hidden h-8 items-center px-2 type-callout-emphasized text-secondary @min-[700px]:grid ${DOWNLOADS_TABLE_COLS}`}
               aria-hidden="true"
             >
               <div className={DOWNLOADS_SONG_CELL}>
@@ -1017,7 +1018,7 @@ export default function DownloadsPage() {
                         {entry.track.explicit === true && <ExplicitBadge />}
                         <DownloadQualitySymbol ext={entry.ext} className="ms-1.5 text-primary/75" />
                       </div>
-                      <div className="flex min-w-0 items-center gap-1.5 truncate type-callout text-secondary md:hidden">
+                      <div className="flex min-w-0 items-center gap-1.5 truncate type-callout text-secondary @min-[700px]:hidden">
                         <ArtistLinks artists={entry.track.artists} className="truncate" />
                         {entry.track.album?.name && (
                           <>
@@ -1055,13 +1056,13 @@ export default function DownloadsPage() {
                     {entry.animatedArtExt && (
                       <span
                         title={t('downloads.motionSavedTooltip')}
-                        className="rounded-[5px] bg-quinary px-1.5 py-[1px] type-caption-2 text-secondary ring-1 ring-white/10 max-lg:hidden"
+                        className="rounded-[5px] bg-quinary px-1.5 py-[1px] type-caption-2 whitespace-nowrap text-secondary ring-1 ring-white/10 @max-[980px]:hidden"
                       >
                         {t('downloads.motionBadge')}
                       </span>
                     )}
                     {entry.sizeBytes > 0 && (
-                      <span className="w-[58px] text-right type-caption-1 text-secondary max-sm:hidden">
+                      <span className="w-[58px] text-right type-caption-1 whitespace-nowrap text-secondary @max-[520px]:hidden">
                         {formatFileSize(entry.sizeBytes)}
                       </span>
                     )}

@@ -42,9 +42,10 @@ interface TrackListProps {
 const cell = 'flex h-full min-w-0 items-center';
 // 396 / 274 / 274 / 141 at 1440px (report §14).
 const playlistColumns = 'grid-cols-[minmax(0,36.5fr)_minmax(0,25.25fr)_minmax(0,25.25fr)_minmax(0,13fr)]';
-// Artist and album: playlists only, and not below 768px.
-const secondary = `${cell} pe-2.5 max-md:hidden`;
-const tertiary = `${cell} pe-4 max-md:hidden`;
+// Artist and album: playlists only.
+// GRIFFIN: and only where the page, not the window, has 700px: the side panel takes 300px of it. Below that the artist goes under the title.
+const secondary = `${cell} pe-2.5 @max-[700px]:hidden`;
+const tertiary = `${cell} pe-4 @max-[700px]:hidden`;
 // A row from another catalogue with no YouTube Music song (yet) is dimmed.
 const dimmed = 'group-data-unavailable/row:opacity-45';
 const link = 'text-inherit hover:underline group-data-current/row:text-primary';
@@ -62,7 +63,7 @@ const row = [
 
 const rowVariant: Record<Variant, string> = {
   album: 'h-[46px] grid-cols-[minmax(0,1fr)_auto] rounded-row [content-visibility:auto] [contain-intrinsic-size:auto_46px]',
-  playlist: `h-[54px] ${playlistColumns} rounded-[12px] [content-visibility:auto] [contain-intrinsic-size:auto_54px] max-md:grid-cols-[minmax(0,1fr)_auto]`,
+  playlist: `h-[54px] ${playlistColumns} rounded-[12px] [content-visibility:auto] [contain-intrinsic-size:auto_54px] @max-[700px]:grid-cols-[minmax(0,1fr)_auto]`,
 };
 
 function Artists({ artists }: { artists: ArtistRef[] }) {
@@ -174,8 +175,8 @@ function Row({ track, variant, position, list, row: at, fallbackArtwork, fallbac
             <span className="truncate type-body text-primary">{track.title}</span>
             {track.explicit && <ExplicitBadge />}
           </div>
-          {variant === 'album' && track.artists.length > 0 && (
-            <div className="truncate type-callout">
+          {track.artists.length > 0 && (
+            <div className={`truncate type-callout${variant === 'playlist' ? ' @min-[700px]:hidden' : ''}`}>
               <Artists artists={track.artists} />
             </div>
           )}
@@ -222,7 +223,7 @@ function Row({ track, variant, position, list, row: at, fallbackArtwork, fallbac
 function Header() {
   const t = useT();
   return (
-    <div className={`grid h-8 items-center ${playlistColumns} type-callout-emphasized text-secondary max-md:hidden`} aria-hidden="true">
+    <div className={`grid h-8 items-center ${playlistColumns} type-callout-emphasized text-secondary @max-[700px]:hidden`} aria-hidden="true">
       <div className={`${cell} gap-3 ps-[7px]`}>{t('trackList.colSong')}</div>
       <div className={secondary}>{t('trackList.colArtist')}</div>
       <div className={tertiary}>{t('trackList.colAlbum')}</div>
