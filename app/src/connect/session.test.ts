@@ -350,6 +350,24 @@ describe('used while the phone plays, this computer', () => {
     expect(shown()).toEqual(phonesSong);
   });
 
+  it.each<[string, () => unknown]>([
+    ['playing next', () => usePlayer.getState().playNext([track('b')], source)],
+    ['adding', () => usePlayer.getState().addToQueue([track('b')], source)],
+    ['removing', () => usePlayer.getState().removeAt(1)],
+    ['moving', () => usePlayer.getState().move(1, 2)],
+    ['clearing', () => usePlayer.getState().clearUpNext()],
+  ])('leaves the phone’s queue as it is, and says so, on %s', async (_, change) => {
+    const tracks = ['phoneSong01', 'phoneSong02', 'phoneSong03'].map((id) => ({ id, title: id }));
+    useConnect.setState({ snapshot: { devices: [{ ...phone, queue: { t: 'queue', index: 0, tracks } }] } as never });
+    await handedOver();
+    const before = usePlayer.getState().queue;
+    useToast.setState({ current: null });
+    expect(change()).toBeFalsy();
+    expect(usePlayer.getState().queue).toBe(before);
+    expect(useToast.getState().current?.message).toBe('휴대폰에서 재생하는 동안에는 대기열을 바꿀 수 없어요');
+    expect(told()).toEqual([]);
+  });
+
   it('gives songs to play next to a phone that has none', async () => {
     useConnect.setState({ snapshot: { devices: [{ ...phone, state: null, queue: null }] } as never });
     await transferTo('phone');

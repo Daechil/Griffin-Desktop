@@ -9,7 +9,7 @@ import type { Track } from '@/data/music/types';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mockPlayTracks = vi.fn();
-const mockPlayNext = vi.fn();
+const mockPlayNext = vi.fn().mockReturnValue(true);
 const mockShuffleToggle = vi.fn();
 const mockReveal = vi.fn().mockResolvedValue(true);
 const mockRemove = vi.fn().mockResolvedValue(true);

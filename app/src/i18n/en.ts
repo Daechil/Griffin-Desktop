@@ -127,6 +127,7 @@ export const en = {
   'upNext.title': 'Up Next',
   'upNext.playingFrom': 'Playing from {title}',
   'upNext.radioTitle': '{title} Radio',
+  'upNext.phoneQueueKept': 'The queue can’t be changed while a phone plays',
   'upNext.autoPlay': 'AutoPlay',
   'upNext.autoPlayTooltip': 'AutoPlay: keep playing similar music when the queue ends',
   'upNext.playbackOptions': 'Playback options',

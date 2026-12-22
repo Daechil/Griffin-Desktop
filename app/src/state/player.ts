@@ -130,8 +130,9 @@ interface PlayerState extends Settings {
   stopRadio: () => void;
   /** Plays a bare video id (the Debug page). */
   playVideo: (videoId: string, hint?: Partial<Omit<NowPlaying, 'videoId'>>) => Promise<void>;
-  playNext: (tracks: Track[], source?: QueueSource | null) => void;
-  addToQueue: (tracks: Track[], source?: QueueSource | null) => void;
+  /** GRIFFIN: both false when the queue can't take them now, which the listener has then been told. */
+  playNext: (tracks: Track[], source?: QueueSource | null) => boolean;
+  addToQueue: (tracks: Track[], source?: QueueSource | null) => boolean;
   /** Tapping a row in Up Next (QueueTimeline.computeJumpOrder). */
   jumpTo: (index: number) => void;
   removeAt: (index: number) => void;
@@ -1079,13 +1080,15 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   playNext(tracks, source = null) {
-    insertUser(tracks, source, true);
+    if (!insertUser(tracks, source, true)) return false;
     intent();
+    return true;
   },
 
   addToQueue(tracks, source = null) {
-    insertUser(tracks, source, false);
+    if (!insertUser(tracks, source, false)) return false;
     intent();
+    return true;
   },
 
   jumpTo(target) {
@@ -1102,7 +1105,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   removeAt(at) {
     const { queue, index } = get();
-    if (at === index || at < 0 || at >= queue.length) return;
+    if (at === index || at < 0 || at >= queue.length || phoneQueueKept()) return;
     set({ queue: queue.filter((_, i) => i !== at), index: at < index ? index - 1 : index });
     void refillAutoplay();
     intent();
@@ -1110,7 +1113,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   move(from, to) {
     const { queue, index } = get();
-    if (from <= index || to <= index || from >= queue.length || to >= queue.length || from === to) return;
+    if (from <= index || to <= index || from >= queue.length || to >= queue.length || from === to || phoneQueueKept()) return;
     const next = [...queue];
     const [entry] = next.splice(from, 1);
     next.splice(to, 0, entry!);
@@ -1119,6 +1122,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   clearUpNext() {
+    if (phoneQueueKept()) return;
     const { queue, index } = get();
     const drop = new Set(upcomingUserQueueIndices(queue.map((e) => e.tier), index));
     set({ queue: queue.filter((_, i) => !drop.has(i)) });
@@ -1368,19 +1372,32 @@ function positions(queue: readonly QueueEntry[]): Map<string, number> {
   return new Map(queue.map((e, i) => [e.entryId, i]));
 }
 
-function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean) {
-  if (!tracks.length) return;
+/**
+ * GRIFFIN: whether the queue shown is a phone's, and so stays as it is: a phone is only ever sent
+ * a whole new queue, and starts its song again for it. Says so when it is.
+ */
+function phoneQueueKept(): boolean {
+  if (!isRemote()) return false;
+  toast(i18nT('upNext.phoneQueueKept'));
+  return true;
+}
+
+/** Whether they were added. */
+function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean): boolean {
+  if (!tracks.length) return true;
   const { queue, index } = usePlayer.getState();
   const entries = tracks.map((t) => asEntry(t, 'user', source));
   if (index < 0) {
     // GRIFFIN: a phone with nothing on plays them, as any other song picked here.
-    if (remoteHooks?.playTracks(tracks, 0)) return;
+    if (remoteHooks?.playTracks(tracks, 0)) return true;
     usePlayer.setState({ queue: entries });
     void startAt(0);
-    return;
+    return true;
   }
+  if (phoneQueueKept()) return false;
   const at = userQueueInsertionIndex(queue, index, isNext);
   usePlayer.setState({ queue: [...queue.slice(0, at), ...entries, ...queue.slice(at)] });
+  return true;
 }
 
 // ---- Loading and moving through the queue -------------------------------------------

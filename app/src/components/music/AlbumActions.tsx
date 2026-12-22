@@ -212,8 +212,7 @@ function AlbumMenuItems({
         disabled={playableTracks.length === 0}
         onSelect={() => {
           onClose();
-          playNext(playableTracks, context.source);
-          toast(t('albumActions.playingNextToast'));
+          if (playNext(playableTracks, context.source)) toast(t('albumActions.playingNextToast'));
         }}
       >
         {t('albumActions.playNext')}
@@ -223,8 +222,7 @@ function AlbumMenuItems({
         disabled={playableTracks.length === 0}
         onSelect={() => {
           onClose();
-          addToQueue(playableTracks, context.source);
-          toast(t('albumActions.addedToQueueToast'));
+          if (addToQueue(playableTracks, context.source)) toast(t('albumActions.addedToQueueToast'));
         }}
       >
         {t('albumActions.addToQueue')}

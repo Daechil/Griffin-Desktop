@@ -790,7 +790,7 @@ export default function DownloadsPage() {
                   type="button"
                   onClick={() => {
                     const chosen = filteredEntries.filter((e) => selectedIds.has(e.videoId)).map((e) => e.track);
-                    playNext(chosen, downloadsSource);
+                    if (!playNext(chosen, downloadsSource)) return;
                     toast(t('downloads.playingNextCount', { count: chosen.length }));
                     exitSelection();
                   }}

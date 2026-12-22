@@ -11,8 +11,8 @@ import type { ArtworkColor } from '@/lib/artworkColor';
 
 const mockCopyText = vi.fn().mockResolvedValue(true);
 const mockToast = vi.fn();
-const mockPlayNext = vi.fn();
-const mockAddToQueue = vi.fn();
+const mockPlayNext = vi.fn().mockReturnValue(true);
+const mockAddToQueue = vi.fn().mockReturnValue(true);
 const mockDownloadTrack = vi.fn().mockResolvedValue(undefined);
 const mockAddMutate = vi.fn();
 let mockSignedIn = true;
@@ -373,6 +373,18 @@ describe('AlbumActions', () => {
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[2] as HTMLButtonElement).click());
     expect(mockAddToQueue).toHaveBeenCalledTimes(1);
     expect(mockToast).toHaveBeenCalledWith('대기열에 추가했어요');
+
+    // Refused, as while a phone plays: the player has said so, and nothing was added.
+    mockToast.mockClear();
+    mockPlayNext.mockReturnValueOnce(false);
+    mockAddToQueue.mockReturnValueOnce(false);
+    for (const at of [1, 2]) {
+      openMenu();
+      act(() => (document.body.querySelectorAll('[role="menuitem"]')[at] as HTMLButtonElement).click());
+    }
+    expect(mockPlayNext).toHaveBeenCalledTimes(2);
+    expect(mockAddToQueue).toHaveBeenCalledTimes(2);
+    expect(mockToast).not.toHaveBeenCalled();
 
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[0] as HTMLButtonElement).click());

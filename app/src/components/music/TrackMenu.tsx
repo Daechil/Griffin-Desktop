@@ -755,10 +755,10 @@ function TrackMenuItems({
           {t('trackMenu.startRadio')}
         </MenuItem>
       )}
-      <MenuItem icon={<PlayNextIcon size={17} />} onSelect={() => (onClose(), playNext([track]), toast(t('albumActions.playingNextToast')))}>
+      <MenuItem icon={<PlayNextIcon size={17} />} onSelect={() => (onClose(), playNext([track]) && toast(t('albumActions.playingNextToast')))}>
         {t('albumActions.playNext')}
       </MenuItem>
-      <MenuItem icon={<PlayLastIcon size={17} />} onSelect={() => (onClose(), addToQueue([track]), toast(t('albumActions.addedToQueueToast')))}>
+      <MenuItem icon={<PlayLastIcon size={17} />} onSelect={() => (onClose(), addToQueue([track]) && toast(t('albumActions.addedToQueueToast')))}>
         {t('albumActions.addToQueue')}
       </MenuItem>
       <DownloadMenuRow track={track} onClose={onClose} />
