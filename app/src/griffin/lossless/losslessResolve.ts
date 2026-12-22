@@ -280,7 +280,6 @@ interface InFlightSearchEntry {
   providerId: LosslessProviderId;
   foreground: boolean;
   controller: AbortController;
-  waiters: number;
   promise: Promise<LosslessTrack[]>;
 }
 
@@ -363,16 +362,14 @@ async function cachedSearch(
       providerId,
       foreground: callerForeground,
       controller,
-      waiters: 0,
       promise: Promise.resolve([]),
     };
     created.promise = (async () => {
       try {
         const rows = await transport.search(providerId, query, limit, callOpts);
         if (inFlightSearches.get(cacheKey) === created) inFlightSearches.delete(cacheKey);
-        if (!controller.signal.aborted && providerCacheGen[providerId] === gen) {
-          storeCompletedSearch(cacheKey, providerId, rows);
-        }
+        if (controller.signal.aborted || providerCacheGen[providerId] !== gen) throw createAbortError();
+        storeCompletedSearch(cacheKey, providerId, rows);
         return rows;
       } catch (error) {
         if (inFlightSearches.get(cacheKey) === created) inFlightSearches.delete(cacheKey);
@@ -384,61 +381,15 @@ async function cachedSearch(
     entry = created;
   }
 
-  const current = entry;
-  current.waiters++;
-
-  return new Promise<LosslessTrack[]>((resolve, reject) => {
-    let settled = false;
-    const release = (didAbort: boolean) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener('abort', onAbort);
-      current.waiters = Math.max(0, current.waiters - 1);
-      if (didAbort && current.waiters === 0) {
-        if (inFlightSearches.get(cacheKey) === current) inFlightSearches.delete(cacheKey);
-        if (!current.controller.signal.aborted) current.controller.abort();
-      }
-    };
-
-    const onAbort = () => {
-      release(true);
-      reject(createAbortError(signal?.reason));
-    };
-
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
+  // The IPC search has already been sent. Abort only this caller's wait.
+  try {
+    return await raceWithAbort(entry.promise, signal);
+  } catch (error) {
+    if (!signal?.aborted && !entry.controller.signal.aborted && callerForeground && !entry.foreground && isRateLimitError(error)) {
+      return cachedSearch(providerId, query, limit, transport, { ...opts, foreground: true }, signal);
     }
-
-    current.promise.then(
-      (rows) => {
-        if (settled) return;
-        release(false);
-        if (signal?.aborted) {
-          reject(createAbortError(signal.reason));
-          return;
-        }
-        resolve(rows);
-      },
-      (error: unknown) => {
-        if (settled) return;
-        release(false);
-        if (signal?.aborted) {
-          reject(createAbortError(signal.reason));
-          return;
-        }
-        // A foreground caller joining a background search that failed fast on 429 retries under foreground rules.
-        if (callerForeground && !current.foreground && isRateLimitError(error)) {
-          void cachedSearch(providerId, query, limit, transport, { ...opts, foreground: true }, signal).then(resolve, reject);
-          return;
-        }
-        reject(error);
-      },
-    );
-  });
+    throw error;
+  }
 }
 
 export function clearLosslessLookups(providerId?: LosslessProviderId): void {
@@ -460,10 +411,8 @@ const toCandidate = (row: LosslessTrack): MatchCandidate => ({
 });
 
 function advertisedQualityRank(row: LosslessTrack): number {
-  const bitDepth = row.maxBitDepth != null && row.maxBitDepth > 0 ? row.maxBitDepth : 0;
-  const sampleRateHz = row.maxSampleRateHz != null && row.maxSampleRateHz > 0 ? row.maxSampleRateHz : 0;
-  if (bitDepth === 0 && sampleRateHz === 0) return 0;
-  return bitDepth * 10_000_000 + sampleRateHz;
+  const { maxBitDepth: bits, maxSampleRateHz: hz } = row;
+  return bits && bits > 0 && hz && hz > 0 ? bits * 10_000_000 + hz : 0;
 }
 
 function toOpenableStream(
@@ -836,20 +785,30 @@ export async function matchAndStreamLossless(
 
   const sameLen = strict ? Math.max(SAME_RECORDING_SEC, slack) : SAME_RECORDING_SEC;
   const eligible = eligibleRows(matches, target, sameLen);
-  // Order same-recording peers by advertised bit depth / sample rate while keeping confidence tiers intact.
-  const ordered = preferredRows(eligible, (c) => advertisedQualityRank(c.row));
-  const top = ordered.reduce<ScoredMatch<RowCandidate> | null>(
-    (best, cur) => (!best || compareConfidence(cur, best) < 0 ? cur : best),
-    null,
-  );
+  const top = eligible[0];
+  if (!top) return null;
+  const ordered = preferredRows(eligible, () => 1);
+  // preferredRows groups comparable rows first, still in descending confidence order.
+  const peers = ordered.filter((m) => canCompareQualityWith(m, top) && compareConfidence(m, top) === 0);
+  if (peers.length > 1 && peers.every((m) => advertisedQualityRank(m.candidate.row))) {
+    peers.sort((a, b) => advertisedQualityRank(b.candidate.row) - advertisedQualityRank(a.candidate.row));
+    ordered.splice(0, peers.length, ...peers);
+    if (ordered.indexOf(top) >= STREAM_ATTEMPTS) ordered[STREAM_ATTEMPTS - 1] = top;
+  }
 
+  let skipped = false;
   let floor: ResolvedAddonStream | null = null;
   const streamOpts: LosslessTransportCallOptions | undefined =
     callOpts || signal ? { ...(callOpts ?? {}), ...(signal ? { signal } : {}) } : undefined;
   for (const entry of ordered.slice(0, STREAM_ATTEMPTS)) {
     if (signal?.aborted) return null;
-    if (floor && top && !canCompareQualityWith(entry, top)) break;
-    if (opts.beatStream && !canRowBeatCurrent(providerId, entry, opts.beatStream)) continue;
+    if (floor && !canCompareQualityWith(entry, top)) break;
+    const current = opts.beatStream;
+    if (current && ((skipped && current.match && !canCompareQualityWith(entry, current.match)) ||
+      !canRowBeatCurrent(providerId, entry, current))) {
+      skipped = true;
+      continue;
+    }
     const row = entry.candidate.row;
     let payload: LosslessStreamPayload | null;
     try {

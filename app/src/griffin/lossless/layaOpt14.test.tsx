@@ -608,7 +608,7 @@ describe('Desktop v3 Laya optional items 1, 3, and 4', () => {
       expect(slowWin?.configId).toBe('muzo-hedge');
       releaseTidalStream(null);
       await vi.advanceTimersByTimeAsync(50);
-      expect(mocks.search).not.toHaveBeenCalledWith('qobuz', expect.any(String), expect.any(Number), expect.anything());
+      expect(mocks.search.mock.calls.filter(([id]) => id === 'qobuz')).toHaveLength(0);
 
       // 4) Slow Muzo (> 1500ms) that fails -> hedged built-in already started at 1500ms and delivers lossless
       clearLosslessLookups();

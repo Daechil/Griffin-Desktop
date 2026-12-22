@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isBetter } from '@/addons/format';
+import { canCompareQualityWith, preferredRows, rankedForSource } from '@/data/match/trackMatcher';
 import { selectBestAvailable } from '@/addons/upgrade';
 import {
   configureOriginalNames,
@@ -62,7 +64,8 @@ describe('losslessResolve', () => {
   });
 
   afterEach(() => {
-    clearLosslessLookups();
+    clearLosslessLookups('tidal');
+    clearLosslessLookups('qobuz');
     resetOriginalNamesForTest();
   });
 
@@ -599,7 +602,7 @@ describe('losslessResolve', () => {
     }
   });
 
-  it('keeps shared search alive when one caller cancels, and aborts transport only when every caller leaves (D2)', async () => {
+  it('keeps shared search alive when one caller cancels, and caches a clean answer even after every caller leaves (D2)', async () => {
     let releaseShared!: (rows: LosslessTrack[]) => void;
     let seenSignal: AbortSignal | undefined;
 
@@ -651,7 +654,7 @@ describe('losslessResolve', () => {
     expect(await matchAndStreamLossless('qobuz', target, preAborted.signal, { transport: unsentTransport })).toBeNull();
     expect(unsentTransport.search).not.toHaveBeenCalled();
 
-    // When EVERY in-flight caller aborts, the shared transport signal aborts and nothing is cached
+    // When EVERY in-flight caller aborts, the IPC search still finishes
     let lastSignal: AbortSignal | undefined;
     let releaseOrphan!: (rows: LosslessTrack[]) => void;
     let searchCount = 0;
@@ -682,16 +685,15 @@ describe('losslessResolve', () => {
     ac1.abort();
     expect(lastSignal?.aborted).toBe(false);
     ac2.abort();
-    expect(lastSignal?.aborted).toBe(true);
+    expect(lastSignal?.aborted).toBe(false);
     expect(await w1).toBeNull();
     expect(await w2).toBeNull();
-    // Late resolution of the aborted request must NOT poison the cache
-    releaseOrphan([]);
+    releaseOrphan([makeTrack({ id: 'late', title: 'Orphan Song', artist: 'Artist', durationSec: 200 })]);
     await Promise.resolve();
 
     const recovered = await matchAndStreamLossless('qobuz', orphanTarget, undefined, { transport: allAbortTransport });
-    expect(recovered?.trackId).toBe('fresh-1');
-    expect(searchCount).toBe(2);
+    expect(recovered?.trackId).toBe('late');
+    expect(searchCount).toBe(1);
   });
 
   it('retries under foreground rules when a foreground caller joins a background search that hits 429 (D2)', async () => {
@@ -877,9 +879,97 @@ describe('losslessResolve', () => {
       await matchAndStreamLossless('tidal', target, undefined, { transport });
       await matchAndStreamLossless('qobuz', target, undefined, { transport });
       expect(counts).toEqual({ tidal: 3, qobuz: 3 });
+
+      for (const key of ['enabled', 'verified'] as const) {
+        useGriffinLossless.setState({ snapshot: baseSnap });
+        clearLosslessLookups();
+        let release!: (rows: LosslessTrack[]) => void;
+        const search = vi.fn((...args: Parameters<LosslessResolveTransport['search']>) => transport.search(...args)).mockImplementationOnce(() => new Promise<LosslessTrack[]>((resolve) => { release = resolve; }));
+        const opts = { transport: { ...transport, search } };
+        const pending = matchAndStreamLossless('qobuz', target, undefined, opts);
+        useGriffinLossless.setState({ snapshot: {
+          ...baseSnap, providers: { ...baseSnap.providers, qobuz: { ...baseSnap.providers.qobuz, [key]: false } },
+        } });
+        expect(search.mock.calls[0]?.[3]?.signal?.aborted).toBe(true);
+        useGriffinLossless.setState({ snapshot: baseSnap });
+        release([makeTrack({ ...target, id: 'stale' })]);
+        expect(await pending).toBeNull();
+        expect((await matchAndStreamLossless('qobuz', target, undefined, opts))?.trackId).toBe('qobuz-1');
+        expect(search).toHaveBeenCalledTimes(2);
+      }
     } finally {
       useGriffinLossless.setState({ snapshot: prevSnapshot });
     }
+  });
+
+  describe('multi-row lossless selection', () => {
+    const title = 'Song (From "Movie")';
+    const target = { title, artist: 'Artist', album: null, durationSec: 238 };
+    const row = (id: string, album = 'Alpha', bits = 16, hz = 44100, name = title) =>
+      makeTrack({ ...target, title: name, id, album, maxBitDepth: bits, maxSampleRateHz: hz });
+    const format = (r: LosslessTrack) => ({
+      codec: 'flac', kbps: null, bitDepth: r.maxBitDepth ?? 24, sampleRateHz: r.maxSampleRateHz ?? 96000,
+    });
+    async function run(qobuz: LosslessTrack[], tidal: LosslessTrack[], first: LosslessProviderId) {
+      clearLosslessLookups();
+      const rows = { tidal, qobuz };
+      const opened: string[] = [];
+      const transport: LosslessResolveTransport = {
+        isVerified: (id) => rows[id].length > 0,
+        search: async (id) => rows[id],
+        stream: async (id, key) => {
+          opened.push(key);
+          if (key.startsWith('dead')) return null;
+          return { format: format(rows[id].find((r) => r.id === key)!), url: 'https://cdn.example/audio.flac', transport: null };
+        },
+      };
+      const order: LosslessProviderId[] = first === 'tidal' ? ['tidal', 'qobuz'] : ['qobuz', 'tidal'];
+      const picked = await resolveBuiltInLosslessSequential(order, target, undefined, { transport });
+      return { picked, opened, order };
+    }
+
+    it('keeps the title context bonus ahead of a higher-rate peer', async () => {
+      const { picked } = await run([row('top', 'Beta', 24), row('peer', 'Beta', 24, 96000, 'Song')], [row('t')], 'qobuz');
+      expect(picked?.trackId).toBe('top');
+    });
+
+    it('does not switch albums after skipping an equal-quality peer', async () => {
+      const { picked, opened } = await run([row('q'), row('other', 'Beta')], [row('t', 'Alpha', 16, 44100, 'Song')], 'tidal');
+      expect(picked?.trackId).toBe('t');
+      expect(opened).toEqual(['t']);
+    });
+
+    it('reserves an attempt for the original top row even with three broken peers', async () => {
+      const { picked, opened } = await run([row('top'), ...[1, 2, 3].map((n) => row('dead' + n, 'Alpha', 24))], [], 'qobuz');
+      expect(picked?.trackId).toBe('top');
+      expect(opened).toHaveLength(3);
+    });
+
+    it.each([{}, { maxBitDepth: 24 }, { maxSampleRateHz: 96000 }])('keeps order for incomplete labels %j', async (label) => {
+      const { picked } = await run([makeTrack({ ...target, album: 'Alpha', id: 'unknown', ...label }), row('cd')], [], 'qobuz');
+      expect(picked?.trackId).toBe('unknown');
+    });
+
+    it('keeps the old recording and at least its quality across 2500 seeded catalogues', async () => {
+      let seed = 73821;
+      const next = (n: number) => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) >>> 8) % n;
+      const generate = (provider: LosslessProviderId) => Array.from({ length: 1 + next(3) }, (_, i) => {
+        const quality = provider === 'tidal' ? 0 : next(3);
+        return row(provider + i, next(2) ? 'Alpha' : 'Beta', quality ? 24 : 16, quality === 2 ? 96000 : 44100, next(2) ? title : 'Song');
+      });
+      for (let i = 0; i < 2500; i++) {
+        const rows = { tidal: generate('tidal'), qobuz: generate('qobuz') };
+        const { picked, order } = await run(rows.qobuz, rows.tidal, next(2) ? 'tidal' : 'qobuz');
+        // All rows open and have identical duration. The old resolver opened the first ranked row per provider.
+        const old = selectBestAvailable(order.map((id) => {
+          const match = preferredRows(rankedForSource(rows[id], target), () => 1)[0]!;
+          return { match, stream: { format: format(match.candidate) } };
+        }))!;
+        if (!picked?.match || !canCompareQualityWith(picked.match, old.match) || isBetter(old.stream.format, picked.format)) {
+          throw new Error(JSON.stringify({ i, order, rows, expected: old.match.candidate.id, actual: picked?.trackId }));
+        }
+      }
+    });
   });
 
   it('preserves identical final choice across Tidal/Qobuz quality table while cutting unnecessary broker calls (D3)', async () => {
