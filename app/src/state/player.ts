@@ -2640,6 +2640,8 @@ export const connectPlayer = {
   /** GRIFFIN: a phone plays now: empties both decks, so that nothing still loading is heard or shown here later. */
   handOver(): void {
     loadToken++;
+    // A station still looked up was for whoever played before.
+    radioToken++;
     cancelCrossfade();
     cancelNextPrefetch(false);
     prefetching = null;

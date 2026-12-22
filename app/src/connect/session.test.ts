@@ -112,6 +112,8 @@ const phone = {
   queue: { t: 'queue', index: 0, tracks: [{ id: 'phoneSong01', title: 'phone' }, { id: 'phoneSong02', title: 'after' }] },
 } as unknown as ConnectDevice;
 
+const tablet = { ...phone, id: 'tablet', name: 'Tablet' };
+
 const shown = () => {
   const { nowPlaying, status, error, index, queue } = usePlayer.getState();
   return { song: nowPlaying?.videoId, status, error, row: queue[index]?.track.videoId };
@@ -292,18 +294,21 @@ describe('used while the phone plays, this computer', () => {
   });
 
   it.each([
-    ['another song was picked', () => usePlayer.getState().playTrack(track('c'), source), ['c']],
-    ['the music is back here', () => takeBack(), null],
-  ])('leaves a radio alone that is only found once %s', async (_, meanwhile, last) => {
+    ['another song was picked', () => usePlayer.getState().playTrack(track('c'), source), ['c'], 'phone'],
+    ['the music is back here', () => takeBack(), null, null],
+    ['a second phone plays', () => transferTo('tablet'), ['phoneSong01', 'phoneSong02'], 'tablet'],
+  ])('leaves a radio alone that is only found once %s', async (_, meanwhile, last, playedBy) => {
+    useConnect.setState({ snapshot: { devices: [phone, tablet] } as never });
     await handedOver();
     const answer = deferred<typeof station>();
     api.fetchRadio.mockReturnValue(answer.promise);
     const radio = usePlayer.getState().startRadio(track('b'));
-    meanwhile();
+    await meanwhile();
     answer.resolve(station);
     await radio;
     expect(told().map((l) => l.songs)).toEqual(last ? [last] : []);
     expect(loads.map((l) => l.videoId)).toEqual(last ? [] : ['phoneSong01']);
+    expect(useConnect.getState().remote).toBe(playedBy);
   });
 
   it('only keeps the setting when Prefer Music Only is switched on', async () => {
@@ -417,7 +422,6 @@ describe('music taken back from a phone', () => {
 });
 
 describe('music moved from one phone to another', () => {
-  const tablet = { ...phone, id: 'tablet', name: 'Tablet' };
   const released = () => sent.filter(({ message }) => message.t === 'release').map(({ to }) => to);
   const sources = () => new Set(usePlayer.getState().queue.map((e) => e.source?.title));
 
