@@ -383,7 +383,7 @@ function getDecks(): Promise<Deck[]> {
         usePlayer.setState({ status: 'error', error: message });
       };
       engine.onRecovered = (track) => {
-        if (decks?.[active] !== deck) return;
+        if (decks?.[active] !== deck || isRemote()) return;
         // Keep YouTube Music's title and artist: without the queue's track the
         // video's own ("Doja Cat - Woman" by "dojacatVEVO") would replace them.
         const { queue, index } = usePlayer.getState();
@@ -1420,6 +1420,7 @@ async function startAt(
       }
     }
     const all = await getDecks();
+    if (token !== loadToken) return;
     const deck = all[active]!;
     all[1 - active]!.engine.stop().catch(() => {});
     deck.gain = 1;
@@ -2116,6 +2117,7 @@ async function swapSourceUpgrade(
   if (!decks || decks[active] !== fromDeck || fade || graph?.dj.mixing || mixLoaded) {
     return 'unavailable';
   }
+  if (isRemote()) return 'cancelled';
   const front = fromDeck;
   const back = decks[1 - active]!;
   cancelNextPrefetch(false);
@@ -2400,7 +2402,7 @@ function bindElement(deck: Deck, n: number) {
   const element = deck.audio;
   const inFront = () => active === n;
   const set = (status: PlayerStatus) => {
-    if (!inFront() || holding || deck.engine.isExclusiveActive()) return;
+    if (!inFront() || holding || deck.engine.isExclusiveActive() || isRemote()) return;
     if (prefetching && !prefetching.startPlay) return;
     if (usePlayer.getState().status === 'error' && status !== 'playing') return;
     usePlayer.setState({ status });
@@ -2613,6 +2615,17 @@ export const connectPlayer = {
       shuffle: view.shuffle,
       radioActive: false,
     });
+  },
+  /** GRIFFIN: a phone plays now: empties both decks, so that nothing still loading is heard or shown here later. */
+  handOver(): void {
+    loadToken++;
+    cancelCrossfade();
+    cancelNextPrefetch(false);
+    prefetching = null;
+    prefetchedVideoId = null;
+    // With nothing loaded, Play has to load the song shown.
+    restoredPositionSec = 0;
+    for (const { engine } of decks ?? []) void engine.stop().catch(() => {});
   },
   /** Puts this computer's own settings back after mirroring a phone. */
   restoreSettings(settings: Pick<Settings, 'volume' | 'muted' | 'repeat' | 'shuffle'>): void {

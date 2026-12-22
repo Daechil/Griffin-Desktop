@@ -314,6 +314,38 @@ describe('YouTubeEngine addon recovery', () => {
     expect(fatalPicked).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['while its stream loads', false],
+    ['while another source is looked for', true],
+  ])('an upgrade stopped %s does not start the song again', async (_, sourceFails) => {
+    const engine = new YouTubeEngine(makeAudio());
+    let failLoad!: (err: unknown) => void;
+    let answerLookup!: (stream: unknown) => void;
+    const startAddonStream = vi.fn(() => new Promise<LoadedTrack>((_resolve, reject) => (failLoad = reject)));
+    const load = vi.fn(async () => sampleLoaded('VISIONOS'));
+    addonStreamForMock.mockImplementation(() => new Promise((resolve) => (answerLookup = resolve)));
+    Object.assign(engine as unknown as Record<string, unknown>, { ensurePlayer: vi.fn(async () => ({})), startAddonStream, load });
+
+    const upgrade = (engine as unknown as { swapIn: (id: string, meta: unknown, stream: unknown) => Promise<string> }).swapIn(
+      'vid-1',
+      { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null },
+      sampleStream,
+    );
+    await vi.waitFor(() => expect(startAddonStream).toHaveBeenCalled());
+    if (sourceFails) {
+      failLoad(new Error('refused'));
+      await vi.waitFor(() => expect(addonStreamForMock).toHaveBeenCalled());
+    }
+    void engine.stop();
+    if (sourceFails) answerLookup(null);
+    else failLoad({ severity: 2, category: 7, code: 7000, message: 'LOAD_INTERRUPTED' });
+
+    expect(await upgrade).toBe('stopped');
+    expect(load).not.toHaveBeenCalled();
+    expect(refuseUpgradesMock).not.toHaveBeenCalled();
+    expect(noteSessionSourceFailedMock).toHaveBeenCalledTimes(sourceFails ? 1 : 0);
+  });
+
   it('falls back to YouTube when the fresh addon retry finds no stream', async () => {
     const engine = new YouTubeEngine(makeAudio());
     const recovered: LoadedTrack[] = [];

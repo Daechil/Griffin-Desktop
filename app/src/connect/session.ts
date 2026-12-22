@@ -166,6 +166,7 @@ function enterRemote(id: string) {
     localSettings = { volume, muted, repeat, shuffle };
   }
   useConnect.setState({ remote: id });
+  connectPlayer.handOver(); // GRIFFIN
   mirror(id);
 }
 

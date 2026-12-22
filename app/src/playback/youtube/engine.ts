@@ -963,7 +963,8 @@ export class YouTubeEngine {
       }
       throw lastErr instanceof Error ? lastErr : new Error('upgrade stream failed');
     } catch (error) {
-      if (error instanceof SupersededError) return 'stopped';
+      // GRIFFIN: a load that was stopped fails with the player's own error: not this source's fault, and nothing to resume.
+      if (error instanceof SupersededError || generation !== this.generation) return 'stopped';
       trackLog.w(`the upgrade to ${stream.sourceName} wouldn't play (${describe(error)}); checking next lossless source`, videoId);
       noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
       noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
@@ -980,6 +981,7 @@ export class YouTubeEngine {
           noteLosslessMiss(videoId, { kind: 'source_error', sourceName: next.sourceName });
         }
       }
+      if (generation !== this.generation) return 'stopped';
       refuseUpgrades(videoId);
       this.resumeOnYouTube(videoId, meta, at, wasPlaying);
       return 'stopped';
