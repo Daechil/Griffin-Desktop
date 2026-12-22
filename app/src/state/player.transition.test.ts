@@ -207,3 +207,15 @@ describe('AutoMix’s hand-over', () => {
     expect(stopped).toEqual([back]);
   });
 });
+
+it('a list started while AutoPlay is being asked for plays from the song picked', async () => {
+  usePlayer.setState({ autoplay: true });
+  await playList('a');
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  usePlayer.getState().next();
+  usePlayer.getState().playTracks([track('x'), track('y')], 0, source);
+  radio.answer!.resolve({ candidates: [track('r')], seedIsVideo: false });
+  await settle();
+  expect(playing()).toBe('x');
+  expect(loads.map((l) => l.videoId)).toEqual(['x']);
+});

@@ -1444,7 +1444,10 @@ function planNext(auto: boolean): NextPlan | null {
 async function advance(auto: boolean, autoplay = true): Promise<void> {
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
+    const token = loadToken;
     await refillAutoplay(true);
+    // GRIFFIN: something else was started meanwhile: nothing left to move on from.
+    if (token !== loadToken) return;
     plan = planNext(auto);
   }
   if (!plan) {
