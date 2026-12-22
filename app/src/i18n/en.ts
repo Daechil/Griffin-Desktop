@@ -1177,6 +1177,7 @@ export const en = {
   'downloads.playingNextCount': 'Playing {count} next',
   'downloads.emptyTitle': 'No Downloaded Songs',
   'downloads.emptyDetail': 'Download individual tracks from any ⋯ menu or save an entire album using Download all. Files land in Music/Griffin/songs.',
+  'downloads.saveFailed': 'Couldn’t save the downloads list. Check your free space. The files themselves are kept.',
   'downloads.settingsButton': 'Downloads Settings',
   'downloads.scanFolder': 'Scan Folder',
   'downloads.noMatches': 'No downloaded music matching “{query}”',

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
+import { t } from '@/i18n';
+import { toast } from '@/state/toast';
 
 const DOWNLOADED_KEY = 'bitchord:downloaded-tracks';
 const DOWNLOADED_META_KEY = 'bitchord:downloaded-meta';
@@ -54,13 +56,32 @@ function loadDownloaded(): Record<string, string> {
   }
 }
 
-export function persistDownloaded(downloaded: Record<string, string>): void {
+/** GRIFFIN: every save writes the whole list, so changes close together share one. */
+const SAVE_DELAY_MS = 500;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveFailed = false;
+
+/** Writes the list out shortly; the store itself already has the change. */
+export function saveDownloads(): void {
+  saveTimer ??= setTimeout(flushDownloads, SAVE_DELAY_MS);
+}
+
+/** Writes a waiting change now: at the end of a batch, and as the window closes. A failure is said once. */
+export function flushDownloads(): void {
+  if (saveTimer === null) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const { downloaded, meta } = useDownloads.getState();
   try {
     localStorage.setItem(DOWNLOADED_KEY, JSON.stringify(downloaded));
+    localStorage.setItem(DOWNLOADED_META_KEY, JSON.stringify(meta));
+    saveFailed = false;
   } catch {
-    // Storage full or unavailable.
+    if (!saveFailed) toast(t('downloads.saveFailed'), undefined, 6000);
+    saveFailed = true;
   }
 }
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flushDownloads);
 
 function loadDownloadedMeta(): Record<string, DownloadedTrackMeta> {
   try {
@@ -74,14 +95,6 @@ function loadDownloadedMeta(): Record<string, DownloadedTrackMeta> {
     return out;
   } catch {
     return {};
-  }
-}
-
-export function persistDownloadedMeta(meta: Record<string, DownloadedTrackMeta>): void {
-  try {
-    localStorage.setItem(DOWNLOADED_META_KEY, JSON.stringify(meta));
-  } catch {
-    // Storage full or unavailable.
   }
 }
 
@@ -121,10 +134,9 @@ export function setDownloadedEntry(videoId: string, path: string | null, entryMe
       downloaded[videoId] = path;
       if (entryMeta) meta[videoId] = entryMeta;
     }
-    persistDownloaded(downloaded);
-    persistDownloadedMeta(meta);
     return { downloaded, meta };
   });
+  saveDownloads();
 }
 
 /** Custom scheme URL served directly from `Music/BitChord/songs` by the desktop main process. */

@@ -17,11 +17,11 @@ import { fetchTrackCover, tagAudioFile } from '@/playback/mediaTagger';
 import { premiumRouteActive } from '@/playback/youtube/premium';
 import { trackLog } from '@/playback/trackLog';
 import {
+  flushDownloads,
   hasLocalDownload,
   localDownloadUrlForPath,
-  persistDownloaded,
-  persistDownloadedMeta,
   resolveLocalDownload,
+  saveDownloads,
   setDownloadedEntry,
   songsToDownload,
   useDownloads,
@@ -177,10 +177,9 @@ export async function removeDownloadsByIds(videoIds: string[], toastMessage?: st
       delete downloaded[id];
       delete meta[id];
     }
-    persistDownloaded(downloaded);
-    persistDownloadedMeta(meta);
     return { downloaded, meta };
   });
+  saveDownloads();
 
   const remove = desktop?.downloads?.remove;
   if (remove) {
@@ -260,8 +259,7 @@ export async function syncDownloadsWithDisk(): Promise<void> {
   }
 
   useDownloads.setState({ downloaded: nextDownloaded, meta: nextMeta });
-  persistDownloaded(nextDownloaded);
-  persistDownloadedMeta(nextMeta);
+  saveDownloads();
 }
 
 const ADDON_FILE_LIMIT = 1024 * 1024 * 1024;
@@ -889,14 +887,8 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
     }
   }
 
-  if (batchAbort.signal.aborted) {
-    toast(`Cancelled download for “${albumTitle}”`);
-    return;
-  }
-  if (!trackIds.length) return;
-  if (failed === 0 && trackIds.length === pending.length) {
-    toast(`Downloaded “${albumTitle}”`);
-    return;
-  }
-  toast(`Downloaded ${completed} of ${trackIds.length} songs from “${albumTitle}”`);
+  if (batchAbort.signal.aborted) toast(`Cancelled download for “${albumTitle}”`);
+  else if (failed === 0 && trackIds.length === pending.length) toast(`Downloaded “${albumTitle}”`);
+  else if (trackIds.length) toast(`Downloaded ${completed} of ${trackIds.length} songs from “${albumTitle}”`);
+  flushDownloads(); // last, so a failed save is what stays on screen
 }

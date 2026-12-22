@@ -1179,6 +1179,7 @@ export const ko: Record<I18nKey, string> = {
   'downloads.playingNextCount': '{count}곡을 바로 다음에 재생해요',
   'downloads.emptyTitle': '다운로드한 노래가 없어요',
   'downloads.emptyDetail': '곡의 ⋯ 메뉴에서 한 곡씩 받거나, ‘모두 다운로드’로 앨범을 통째로 저장해 보세요. 파일은 Music/Griffin/songs 폴더에 저장돼요.',
+  'downloads.saveFailed': '다운로드 목록을 저장하지 못했어요. 저장 공간을 확인해 주세요. 받은 파일은 그대로 있어요.',
   'downloads.settingsButton': '다운로드 설정',
   'downloads.scanFolder': '폴더 다시 스캔',
   'downloads.noMatches': '“{query}”와 일치하는 다운로드 음악이 없어요',
