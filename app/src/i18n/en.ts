@@ -126,6 +126,7 @@ export const en = {
   // Up Next & Automix Warning
   'upNext.title': 'Up Next',
   'upNext.playingFrom': 'Playing from {title}',
+  'upNext.radioTitle': '{title} Radio',
   'upNext.autoPlay': 'AutoPlay',
   'upNext.autoPlayTooltip': 'AutoPlay: keep playing similar music when the queue ends',
   'upNext.playbackOptions': 'Playback options',

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
+import { getLocale, setLocale } from '@/i18n';
 import { queryClient } from '@/lib/queryClient';
 import type { AutomixHost } from '@/playback/automix/engine/autodj';
 import type { LoadedTrack } from '@/playback/youtube/engine';
@@ -461,6 +462,34 @@ it('a list started while AutoPlay is being asked for plays from the song picked'
   await settle();
   expect(playing()).toBe('x');
   expect(loads.map((l) => l.videoId)).toEqual(['x']);
+});
+
+// GRIFFIN: the "playing from" title of a radio follows the app language.
+it.each([
+  ['ko', 'manual-ko', 'auto-ko', '“manual-ko” 라디오', '“auto-ko” 라디오'],
+  ['en', 'manual-en', 'auto-en', 'manual-en Radio', 'auto-en Radio'],
+] as const)('names a radio in %s, started by hand or by AutoPlay', async (locale, manual, auto, manualTitle, autoTitle) => {
+  const before = getLocale();
+  setLocale(locale);
+  try {
+    await playList(manual);
+    void usePlayer.getState().startRadio(track(manual));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    answerRadio('r');
+    await vi.waitFor(() => expect(queued()).toEqual([manual, 'r']));
+    expect(usePlayer.getState().queue[1]?.source?.title).toBe(manualTitle);
+
+    usePlayer.getState().stopRadio();
+    radio.answer = null;
+    usePlayer.setState({ autoplay: true });
+    await playList(auto);
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    answerRadio('s');
+    await vi.waitFor(() => expect(queued()).toEqual([auto, 's']));
+    expect(usePlayer.getState().queue[1]?.source?.title).toBe(autoTitle);
+  } finally {
+    setLocale(before);
+  }
 });
 
 it('Prefer Music Only converts a video again when it is picked again', async () => {

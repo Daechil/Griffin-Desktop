@@ -27,6 +27,8 @@ import { isAddonKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { desktop, exclusiveDevicesKey, getCachedDesktopSettings, isBitPerfectEligibleDevice, type ExclusiveAudioState } from '@/desktop';
 import { getExclusiveFallbackReason } from '@/playback/exclusiveTransport';
 import { toast } from '@/state/toast';
+// GRIFFIN: i18n
+import { t as i18nT } from '@/i18n';
 import { equalPowerCrossfade } from '@/playback/equalPowerFade';
 import { hasLocalDownload, updateDownloadedDuration } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
@@ -980,7 +982,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   async startRadio(track) {
-    const source: QueueSource = { title: `${track.title} Radio`, type: 'radio', id: `RDAMVM${track.videoId}` };
+    const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: track.title }), type: 'radio', id: `RDAMVM${track.videoId}` };
     const before = get();
     const myRadioToken = ++radioToken;
     if (!before.radioActive && before.queue.length > 0 && before.index >= 0) {
@@ -1767,7 +1769,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
         exhaustedSeeds.add(seed.videoId);
         return;
       }
-      const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
+      const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: seed.title }), type: 'radio', id: `RDAMVM${seed.videoId}` };
       // Still on the same track? One that moved on gets its own top-up.
       if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
         autoplaySeed = null;

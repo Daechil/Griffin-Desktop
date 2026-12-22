@@ -128,6 +128,7 @@ export const ko: Record<I18nKey, string> = {
   // Up Next & Automix Warning
   'upNext.title': '다음 재생',
   'upNext.playingFrom': '{title}에서 재생 중',
+  'upNext.radioTitle': '“{title}” 라디오',
   'upNext.autoPlay': '자동 재생',
   'upNext.autoPlayTooltip': '자동 재생: 대기열이 끝나면 비슷한 음악을 이어서 틀어요',
   'upNext.playbackOptions': '재생 옵션',
