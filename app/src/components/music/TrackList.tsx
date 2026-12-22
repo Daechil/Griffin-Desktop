@@ -1,14 +1,15 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { ArtistRef, Track } from '@/data/music/types';
+import { occurrences } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
 import { Artwork } from './Artwork';
 import { ExplicitBadge } from './ExplicitBadge';
 import { albumHref, artistHref, formatDuration } from './links';
 import { playList, playTrack, prepareTrack, type ListContext } from './play';
-import { isTrackRowCurrent } from './nowPlayingMatch';
+import { isTrackRowCurrent, normalizeListId } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
 // GRIFFIN: i18n
@@ -94,20 +95,28 @@ interface RowProps {
   track: Track;
   variant: Variant;
   position: number;
+  /** GRIFFIN: which one of its song's rows in the list it is. */
+  nth: number;
   fallbackArtwork: string | null | undefined;
   fallbackArtists?: ArtistRef[];
   source?: ListContext['source'];
   onPlayRow: () => void;
 }
 
-function Row({ track, variant, position, fallbackArtwork, fallbackArtists, source, onPlayRow }: RowProps) {
+function Row({ track, variant, position, nth, fallbackArtwork, fallbackArtists, source, onPlayRow }: RowProps) {
   const t = useT();
-  const current = usePlayer((s) =>
-    isTrackRowCurrent(s.nowPlaying, s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null, track, {
-      source,
-      fallbackArtists,
-    }),
-  );
+  const current = usePlayer((s) => {
+    const entry = s.nowPlaying ? s.queue[s.index] : undefined;
+    // GRIFFIN: started from this list, but from another of the song's rows: this one plays from here.
+    const otherRow =
+      entry?.nth !== undefined &&
+      entry.nth !== nth &&
+      [entry.track.videoId, ...(entry.aliasVideoIds ?? [])].includes(track.videoId) &&
+      Boolean(source?.id) &&
+      entry.source?.type === source?.type &&
+      normalizeListId(entry.source?.id) === normalizeListId(source?.id);
+    return !otherRow && isTrackRowCurrent(s.nowPlaying, entry?.source ?? null, track, { source, fallbackArtists });
+  });
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
   const togglePlay = usePlayer((s) => s.togglePlay);
   const unavailable = track.unavailable;
@@ -236,6 +245,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
     }
     playTrack(track.artists.length || !fallbackArtists ? track : { ...track, artists: fallbackArtists }, fallbackArtwork);
   };
+  const nth = useMemo(() => occurrences(tracks), [tracks]); // GRIFFIN
   const container = useRef<HTMLDivElement>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
   useEffect(() => setScrollElement(document.getElementById('scrollable-page')), []);
@@ -277,6 +287,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                   track={tracks[item.index]!}
                   variant={variant}
                   position={item.index + 1}
+                  nth={nth[item.index]!}
                   fallbackArtwork={fallbackArtwork}
                   fallbackArtists={fallbackArtists}
                   source={source}
@@ -292,6 +303,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
               track={track}
               variant={variant}
               position={i + 1}
+              nth={nth[i]!}
               fallbackArtwork={fallbackArtwork}
               fallbackArtists={fallbackArtists}
               source={source}
