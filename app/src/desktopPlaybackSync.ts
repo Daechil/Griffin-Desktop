@@ -30,6 +30,8 @@ import {
   usePlayer,
 } from '@/state/player';
 import { toast } from '@/state/toast';
+// GRIFFIN: i18n
+import { t as i18nT } from '@/i18n';
 import { useUi } from '@/state/ui';
 
 const SAVE_INTERVAL_MS = 5_000;
@@ -546,7 +548,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
           return;
         }
         void player.startRadio(track).catch(() => {
-          toast('Couldn’t start a radio for this song');
+          toast(i18nT('trackMenu.couldntStartRadio'));
         });
       } else if (action === 'openArtist') {
         const state = usePlayer.getState();

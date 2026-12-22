@@ -14,6 +14,8 @@ interface Deck {
 const engines = vi.hoisted(() => [] as Deck[]);
 /** Every load waits here for the test to let it finish. */
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; finish: Deferred<void> }[]);
+/** The DAC this computer plays on by itself, when it does, and what it reports. */
+const dac = vi.hoisted(() => ({ on: false, report: null as unknown as (state: { deviceLost: boolean }) => void }));
 /** What was sent to the phones. */
 const sent = vi.hoisted(() => [] as { to: string; message: SessionMessage }[]);
 /** Lets the test speak for the phones. */
@@ -33,7 +35,10 @@ vi.hoisted(() => {
     network.say = callback;
     return () => {};
   };
-  Object.assign(window, { bitchordDesktop: { connect: { send, snapshot: async () => null, onEvent } } });
+  Object.assign(window, { bitchordDesktop: {
+      connect: { send, snapshot: async () => null, onEvent },
+      exclusiveAudio: { onStateChange: (callback: typeof dac.report) => void (dac.report = callback) },
+    } });
 });
 const api = vi.hoisted(() => ({ fetchAudioVersion: vi.fn(), fetchRadio: vi.fn() }));
 vi.mock('@/data/music/api', async (original) => ({ ...(await original<typeof import('@/data/music/api')>()), ...api }));
@@ -62,7 +67,9 @@ vi.mock('@/playback/youtube/engine', () => ({
       this.generation++;
       this.audio.pause();
     };
-    isExclusiveActive = () => false;
+    isExclusiveActive = () => dac.on;
+    syncExclusiveSnapshot = () => {};
+    clearExclusiveSession = () => void (dac.on = false);
     isPaused = () => this.audio.paused;
     promotePrefetched = () => {};
     seekControl = () => {};
@@ -564,4 +571,18 @@ describe('what is said about a phone', () => {
     await installAddon({ url: 'https://addon.test', name: 'Local', kind: 'module' });
     expect(said()).toBe(phoneOnly);
   });
+});
+
+it.each([
+  ['ko', '외장 DAC 연결이 끊겨 시스템 출력으로 바꿨어요'],
+  ['en', 'External DAC disconnected — switched to system output'],
+] as const)('says in the app’s language that the DAC is gone (%s)', async (locale, message) => {
+  await playList('a');
+  setLocale(locale);
+  dac.on = true;
+  dac.report({ deviceLost: true });
+  expect(useToast.getState().current?.message).toBe(message);
+  setLocale('ko');
+  (await loading('a')).finish.resolve();
+  await settle();
 });

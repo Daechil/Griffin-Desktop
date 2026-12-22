@@ -45,12 +45,14 @@ const setTrackLikedSpy = vi.fn(async () => {});
 const fetchPlaylistOptionsSpy = vi.fn(async () => [{ playlistId: 'PL1', title: 'Favorites' }]);
 const addToPlaylistSpy = vi.fn(async () => {});
 let trackLinksMock: { album: { name: string; id: string | null } | null; artists: Array<{ name: string; id: string | null }> } | null = null;
+let radioFails = false;
 const navigateSpy = vi.fn();
 const thumbarActionListeners = new Set<
   (action: 'toggleShuffle' | 'previous' | 'togglePlay' | 'next' | 'cycleRepeat') => void
 >();
 
 vi.mock('@/desktop', () => ({
+  desktopSettingsKey: ['desktop', 'settings'],
   desktop: {
     platform: 'win32',
     settings: { get: async () => ({ closeToTray: true }), set: async () => ({ closeToTray: true }) },
@@ -120,7 +122,7 @@ vi.mock('@/data/music/api', async (importOriginal) => {
     fetchPlaylistOptions: fetchPlaylistOptionsSpy,
     addToPlaylist: addToPlaylistSpy,
     fetchTrackLinks: async () => trackLinksMock,
-    fetchRadio: async () => ({
+    fetchRadio: async () => radioFails ? Promise.reject(new Error('offline')) : ({
       candidates: [{ track: { ...song, videoId: 'v-radio-99', title: 'Radio 99' }, isVideo: false }],
       seedIsVideo: false,
     }),
@@ -132,6 +134,8 @@ const { extensionQueryKey } = await import('./extension/useExtension');
 const { queryClient } = await import('./lib/queryClient');
 const { usePlayer } = await import('./state/player');
 const { useUi } = await import('./state/ui');
+const { useToast } = await import('./state/toast');
+const { setLocale } = await import('./i18n');
 import * as playerModule from './state/player';
 
 function Harness({ tick: _tick }: { tick: number }) {
@@ -899,5 +903,24 @@ describe('useDesktopPlaybackSync', () => {
     );
     expect(reopenedChoice?.track.videoId).toBe('src:local:newSong');
     spy.mockRestore();
+  });
+
+  it.each([
+    ['ko', '이 곡으로 라디오를 시작하지 못했어요'],
+    ['en', 'Couldn’t start a radio for this song'],
+  ] as const)('says in the app’s language that the tray’s radio found nothing (%s)', async (locale, message) => {
+    setLocale(locale);
+    radioFails = true;
+    const nowPlaying = { videoId: song.videoId, title: song.title, artist: 'Test Artist', artworkUrl: null, durationSec: 200, streamInfo: null, stream: null };
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+      usePlayer.setState({ queue: [{ entryId: 'e', track: song, tier: 'context', source: null }], index: 0, nowPlaying, status: 'playing', radioActive: false });
+    });
+    await act(async () => {
+      for (const listener of trayActionListeners) listener('startRadio');
+    });
+    await vi.waitFor(() => expect(useToast.getState().current?.message).toBe(message));
+    radioFails = false;
+    setLocale('ko');
   });
 });

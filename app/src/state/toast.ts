@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+// GRIFFIN: i18n
+import { t } from '@/i18n';
 
 /**
  * Short confirmations ("Link copied", "Removed from playlist"), the phone's
@@ -45,7 +47,7 @@ export async function copyText(text: string, done: string): Promise<boolean> {
     toast(done);
     return true;
   } catch {
-    toast('Couldn’t copy to the clipboard');
+    toast(t('common.couldntCopy'));
     return false;
   }
 }

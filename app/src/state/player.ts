@@ -2358,7 +2358,7 @@ function bindExclusiveEvents() {
         const atSec = front.engine.currentTimeSec();
         exclusiveMuteHold = false;
         front.engine.clearExclusiveSession(true);
-        toast('External DAC disconnected — switched to system output');
+        toast(i18nT('player.dacDisconnected'));
         void rebindAudioOutputMode(atSec);
         return;
       }
