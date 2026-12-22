@@ -743,8 +743,7 @@ describe('user rows queued while a radio loads or runs', () => {
     },
   );
 
-  it('are kept on stopRadio while loading and after the station loads, dropping station and AutoPlay rows', async () => {
-    // 1) stopRadio while loading (already playing 'a' -> matchIdx = 0)
+  it('are kept on stopRadio while loading and ignore a late station answer', async () => {
     await playList('a', 'b', 'c');
     const pending = usePlayer.getState().startRadio(track('a'));
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
@@ -761,10 +760,10 @@ describe('user rows queued while a radio loads or runs', () => {
     answerRadio('late');
     await expect(pending).resolves.toBeUndefined();
     expect(queued()).toEqual(['a', 'n1', 'q1', 'b', 'b', 'c']);
+  });
 
-    // 2) stopRadio after station loaded (with station rows and AutoPlay rows)
+  it('are kept on stopRadio after the station loads, dropping station and AutoPlay rows', async () => {
     await playList('a', 'b', 'c');
-    radio.answer = null;
     const loaded = usePlayer.getState().startRadio(track('x'));
     (await loading('x')).answer();
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
@@ -789,8 +788,7 @@ describe('user rows queued while a radio loads or runs', () => {
     expect(usePlayer.getState().queue.map((e) => e.tier)).toEqual(['context', 'user', 'user', 'context', 'context']);
   });
 
-  it('fit shuffle canonical so turning shuffle off loses nothing and doubles nothing (empty and stopRadio)', async () => {
-    // 1) Empty answer while shuffle is ON (with a pre-radio user row too)
+  it('fit shuffle canonical on empty radio so turning shuffle off loses nothing and doubles nothing', async () => {
     await playList('a', 'b', 'c', 'd');
     usePlayer.getState().addToQueue([track('uOld')]);
     usePlayer.getState().toggleShuffle();
@@ -811,12 +809,12 @@ describe('user rows queued while a radio loads or runs', () => {
     expect(queued()).toEqual(['x', 'n1', 'q1', 'b', 'uOld', 'b', 'c', 'd']);
     const afterEmptyIds = usePlayer.getState().queue.map((e) => e.entryId);
     expect(new Set(afterEmptyIds).size).toBe(afterEmptyIds.length);
+  });
 
-    // 2) stopRadio while shuffle is ON
+  it('fit shuffle canonical on stopRadio so turning shuffle off loses nothing and doubles nothing', async () => {
     await playList('a', 'b', 'c', 'd');
     usePlayer.getState().toggleShuffle();
     const shuffled2 = queued().slice(1);
-    radio.answer = null;
     const p2 = usePlayer.getState().startRadio(track('x'));
     (await loading('x')).answer();
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
