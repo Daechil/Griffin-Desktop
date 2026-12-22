@@ -54,4 +54,18 @@ describe('Prefer Music Only', () => {
     // Sources are still looked up by the catalogue song's own credits.
     expect(metaOf(entry.track)).toMatchObject({ title: 'Song', artist: 'Catalogue Artist', album: 'Catalogue Album', durationSec: 201 });
   });
+
+  it('leaves the length unknown rather than match the song by the video’s', async () => {
+    fetchAudioVersion.mockResolvedValue(track({ videoId: 'audio-no-length', title: 'Song' }));
+    usePlayer.setState({
+      queue: [{ entryId: 'e2', track: track({ videoId: 'video-long', durationSec: 250 }), tier: 'context', source: null }],
+      index: 0,
+      status: 'idle',
+    });
+
+    usePlayer.getState().setPreferMusicOnly(true);
+    await vi.waitFor(() => expect(usePlayer.getState().queue[0]!.track.videoId).toBe('audio-no-length'));
+
+    expect(metaOf(usePlayer.getState().queue[0]!.track).durationSec).toBeNull();
+  });
 });

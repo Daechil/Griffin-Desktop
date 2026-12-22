@@ -844,7 +844,8 @@ function convertMusicOnly(at: number): Promise<void> {
         title: now.track.title || compatibleCut.title,
         artists: now.track.artists.length ? now.track.artists : compatibleCut.artists,
         album: now.track.album ?? compatibleCut.album,
-        durationSec: compatibleCut.durationSec ?? now.track.durationSec,
+        // Never the video's: sources would be matched by it. An unknown length is filled in once the song loads.
+        durationSec: compatibleCut.durationSec,
         explicit: now.track.explicit ?? compatibleCut.explicit,
         thumbnail: now.track.thumbnail ?? compatibleCut.thumbnail,
         matchAs: { title: compatibleCut.title, artists: compatibleCut.artists, album: compatibleCut.album },
