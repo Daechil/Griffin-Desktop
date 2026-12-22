@@ -330,6 +330,12 @@ describe('QobuzProvider', () => {
           },
         });
       }
+      if (url.includes('/bootstrap?')) {
+        return jsonResponse({ challenge_url: 'https://api.zarz.moe/v2/challenge?id=ch_qbz_expired' });
+      }
+      if (url.endsWith('/session/refresh')) {
+        return jsonResponse({ code: 'SESSION_INVALID' }, 401);
+      }
       return jsonResponse({}, 404);
     });
 
@@ -804,5 +810,120 @@ describe('Per-attempt fresh download tickets (Tidal & Qobuz)', () => {
     // Expected: /tickets (200) -> /dl/qbz (429 #1, retry 1) -> /tickets (429 #2, retry 2) -> /tickets (429 #3, fail-fast) = 4 calls total
     expect(brokerCalls).toBe(4);
     expect(sess2.verified).toBe(true);
+  });
+
+  it('treats non-challenge/non-rejection bootstrap replies (403 HTML, 3xx, 404) as transient with cooldown while real rejections drop the session (P2-4)', async () => {
+    const cases: Array<{ label: string; reply: () => Response }> = [
+      {
+        label: '403 HTML',
+        reply: () => new Response('<html><body>Access Denied</body></html>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+      },
+      {
+        label: '302 captive portal',
+        reply: () => new Response('', { status: 302, headers: { Location: 'http://captive.local/login' } }),
+      },
+      {
+        label: '404 transient',
+        reply: () => jsonResponse({ error: 'not found' }, 404),
+      },
+    ];
+
+    for (const c of cases) {
+      let nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+      let ticketSeq = 0;
+      let bootstrapCalls = 0;
+      const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+        if (url.endsWith('/tickets')) return jsonResponse({ ticket_id: `tk_${++ticketSeq}` });
+        if (url.endsWith('/dl/tid')) return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+        if (url.includes('/bootstrap?')) {
+          bootstrapCalls++;
+          return c.reply();
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const session = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, new BrokerThrottle({ nowMs: () => nowMs }));
+      const lostSpy = vi.fn();
+      session.onLost(lostSpy);
+      const tidal = new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+      await expect(tidal.stream('42')).rejects.toBeInstanceOf(ZarzError);
+      expect(bootstrapCalls).toBe(1);
+      expect(session.verified).toBe(true);
+      expect(session.expired).toBe(false);
+      expect(lostSpy).not.toHaveBeenCalled();
+
+      // Immediate follow-up hits bootstrap cooldown (no second /bootstrap call) and still keeps session.
+      await expect(tidal.stream('42')).rejects.toBeInstanceOf(ZarzError);
+      expect(bootstrapCalls).toBe(1);
+      expect(session.verified).toBe(true);
+    }
+
+    // Explicit broker session rejection on /bootstrap (428 VERIFY_REQUIRED) MUST still drop the session.
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    let tk = 0;
+    const rejectFetch = vi.fn<ZarzFetch>(async (url) => {
+      if (url.endsWith('/tickets')) return jsonResponse({ ticket_id: `tk_rej_${++tk}` });
+      if (url.endsWith('/dl/tid')) return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+      if (url.includes('/bootstrap?')) return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+      return jsonResponse({}, 404);
+    });
+    const rejSession = verifiedSession('tidal-web@1.2.5', rejectFetch, () => nowMs, new BrokerThrottle({ nowMs: () => nowMs }));
+    const rejLost = vi.fn();
+    rejSession.onLost(rejLost);
+    const rejTidal = new TidalProvider({ session: rejSession, fetchImpl: rejectFetch, now: () => nowMs });
+
+    await expect(rejTidal.stream('42')).rejects.toBeInstanceOf(VerificationRequiredError);
+    expect(rejSession.verified).toBe(false);
+    expect(rejSession.expired).toBe(true);
+    expect(rejLost).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-mints ticket when session credentials rotate between /tickets and /dl signing so both share one session (P3-1)', async () => {
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    const throttle = new BrokerThrottle({ nowMs: () => nowMs });
+    let ticketSeq = 0;
+    const ticketOwners = new Map<string, string>();
+    const dlSeen: Array<{ session: string; ticket: string }> = [];
+    let sessionRef!: ZarzSession;
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      const sessId = headers['X-Zarz-Session'] ?? '';
+      if (url.endsWith('/session/refresh')) {
+        return jsonResponse({
+          session_id: 'sess_rotated_p31',
+          session_secret: 'sec_rotated_p31',
+          expires_at: '2099-06-01T00:00:00.000Z',
+        });
+      }
+      if (url.endsWith('/tickets')) {
+        const ticketId = `tk_p31_${++ticketSeq}_${sessId}`;
+        ticketOwners.set(ticketId, sessId);
+        // Simulate concurrent refresh rotating credentials right as the first /tickets finishes.
+        if (ticketSeq === 1) {
+          void sessionRef.renewNow();
+        }
+        return jsonResponse({ ticket_id: ticketId });
+      }
+      if (url.endsWith('/dl/tid')) {
+        const ticket = headers['X-Zarz-Ticket'] ?? '';
+        dlSeen.push({ session: sessId, ticket });
+        if (ticketOwners.get(ticket) !== sessId) {
+          return jsonResponse({ origin: 'gateway', code: 'INVALID_TICKET' }, 400);
+        }
+        return makeDownloadSuccess('tidal');
+      }
+      return jsonResponse({}, 404);
+    });
+
+    sessionRef = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, throttle);
+    const tidal = new TidalProvider({ session: sessionRef, fetchImpl: fetchMock, now: () => nowMs });
+
+    const stream = await tidal.stream('999');
+    expect(stream?.url).toContain('.flac');
+    // First ticket (minted under sess_1) must NEVER be sent signed with sess_rotated_p31!
+    expect(ticketSeq).toBe(2);
+    expect(dlSeen).toEqual([{ session: 'sess_rotated_p31', ticket: 'tk_p31_2_sess_rotated_p31' }]);
   });
 });

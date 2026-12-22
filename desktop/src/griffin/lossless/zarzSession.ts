@@ -51,6 +51,7 @@ export type ZarzExtraHeaders =
 interface CallAttemptContext {
   rateLimitState: { retries: number };
   headerDepth: number;
+  ticketSessionId?: string;
 }
 
 const callAttemptContexts = new WeakMap<ZarzCallOptions, CallAttemptContext>();
@@ -571,6 +572,7 @@ export class ZarzSession {
 
     let providerRetries = 0;
     let concurrentCredRetries = 0;
+    let sessionMismatchRetries = 0;
     let recoveredOnce = false;
     const cleanPath = path.split('?')[0] ?? path;
 
@@ -584,16 +586,22 @@ export class ZarzSession {
       await this.throttle.beforeRequest({ foreground, signal });
 
       let resolvedExtraHeaders: Record<string, string>;
+      let attemptCtx: CallAttemptContext | undefined;
       if (typeof extraHeaders === 'function') {
         const attemptOpts: ZarzCallOptions = { foreground, signal };
-        callAttemptContexts.set(attemptOpts, {
+        attemptCtx = {
           rateLimitState,
           headerDepth: headerDepth + 1,
-        });
+        };
+        callAttemptContexts.set(attemptOpts, attemptCtx);
         resolvedExtraHeaders = await extraHeaders(attemptOpts);
         if (signal?.aborted) throw makeAbortError();
       } else {
         resolvedExtraHeaders = extraHeaders;
+      }
+
+      if (typeof extraHeaders === 'function') {
+        await this.throttle.beforeRequest({ foreground, signal });
       }
 
       const opGen = this.generation;
@@ -602,8 +610,14 @@ export class ZarzSession {
         await this.withLock(async () => this.lose(current));
         throw new VerificationRequiredError();
       }
-      if (typeof extraHeaders === 'function') {
-        await this.throttle.beforeRequest({ foreground, signal });
+      // P3-1: if credentials rotated between ticket issuance and signing, re-mint so ticket and HMAC share the same session.
+      if (
+        attemptCtx?.ticketSessionId &&
+        attemptCtx.ticketSessionId !== current.session_id &&
+        sessionMismatchRetries < MAX_CONCURRENT_CRED_RETRIES
+      ) {
+        sessionMismatchRetries++;
+        continue;
       }
 
       const signed = signedHeaders({
@@ -630,6 +644,7 @@ export class ZarzSession {
 
       if (response.status >= 200 && response.status <= 299) {
         if (!parsed) throw new ZarzError(`Invalid JSON response for ${cleanPath}`);
+        if (inheritedCtx) inheritedCtx.ticketSessionId = current.session_id;
         return parsed;
       }
 
@@ -811,7 +826,21 @@ export class ZarzSession {
       }
       if (response.status < 200 || response.status > 299) {
         const challenge = this.extractChallengeUrl(parsed);
-        return challenge ? { kind: 'challenge', url: challenge } : { kind: 'rejected' };
+        if (challenge) return { kind: 'challenge', url: challenge };
+        const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
+        const safeOrigin = sanitizeErrorOrigin(strField(parsed, 'origin'));
+        // P2-4: only explicit broker session-rejection codes drop the session; proxy 403 HTML, 3xx, or 404 are transient.
+        if (rejectsSession(response.status, safeCode, safeOrigin)) {
+          return { kind: 'rejected' };
+        }
+        this.lastBootstrapFailureMs = this.now();
+        return {
+          kind: 'transient',
+          error: new ZarzError(formatZarzHttpError(response.status, '/bootstrap', parsed), {
+            status: response.status,
+            code: safeCode || undefined,
+          }),
+        };
       }
       if (!parsed) {
         this.lastBootstrapFailureMs = this.now();
@@ -834,7 +863,12 @@ export class ZarzSession {
       }
 
       const challenge = this.extractChallengeUrl(parsed);
-      return challenge ? { kind: 'challenge', url: challenge } : { kind: 'rejected' };
+      if (challenge) return { kind: 'challenge', url: challenge };
+      this.lastBootstrapFailureMs = this.now();
+      return {
+        kind: 'transient',
+        error: new ZarzError('Verification service returned neither a session nor a challenge'),
+      };
     });
   }
 
