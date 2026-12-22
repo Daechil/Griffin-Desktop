@@ -25,7 +25,7 @@ import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
 // GRIFFIN: i18n
 import { t as i18nT } from '@/i18n';
-import type { QueueSource } from '@/playback/queue/timeline';
+import { asEntry, type QueueEntry, type QueueSource } from '@/playback/queue/timeline';
 import { trackLog } from '@/playback/trackLog';
 import { connectPlayer, getAudio, getPlayhead, setRemoteHooks, usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
@@ -138,31 +138,47 @@ const connected = () => useConnect.getState().snapshot?.devices.filter((d) => d.
 let chosen = 0;
 let settled = 0;
 
+/** GRIFFIN: a queue and the place in it. */
+interface Playing {
+  queue: QueueEntry[];
+  index: number;
+  sec: number;
+  playing: boolean;
+}
+/** GRIFFIN: what a phone was given to play, until it says that it plays: what comes back if it never does. */
+let given: Playing | null = null;
+
+/** GRIFFIN: what plays now, here or on the phone this computer is the remote of. Null when it can't be sent on. */
+function playingNow(): Playing | null {
+  if (given) return given;
+  const { queue, index, status } = usePlayer.getState();
+  const now = { sec: getPlayhead()?.sec ?? 0, playing: status === 'playing' || status === 'loading' || status === 'buffering' };
+  const from = deviceOf(useConnect.getState().remote);
+  if (!from) return { queue, index, ...now };
+  // The song the phone shows, which the rows mirrored here may not be at yet.
+  const there = playableOf(from);
+  return there && { queue: phoneRows(there.tracks, from), index: there.index, ...now };
+}
+
+const phoneRows = (tracks: ConnectTrack[], device: ConnectDevice) =>
+  tracks.map((t) => asEntry(toTrack(t), 'context', PHONE_SOURCE(device.name)));
+
 /** Hands what plays here to [id] and becomes its remote. */
 export async function transferTo(id: string) {
-  const { queue, index, status, repeat } = usePlayer.getState();
+  const { queue, index, repeat } = usePlayer.getState();
   const device = deviceOf(id);
   if (!device?.connected) return;
   const choice = ++chosen;
-  if (index < 0 || !queue[index]) {
+  if (!given && (index < 0 || !queue[index])) {
     // Nothing here to send: just become its remote.
     settled = choice;
     enterRemote(id);
     return;
   }
-  // GRIFFIN: from another phone, the song it shows, which the rows mirrored here may not be at yet.
-  const from = deviceOf(useConnect.getState().remote);
-  const moved = from ? playableOf(from) : windowOf(queue.map((e) => e.track), index);
-  if (!moved) return toast(i18nT('devices.cantPlayOn', { name: device.name }));
-  const { tracks, index: at } = moved;
-  const load: Load = {
-    t: 'load',
-    tracks,
-    index: at,
-    positionMs: Math.round((getPlayhead()?.sec ?? 0) * 1000),
-    playing: status === 'playing' || status === 'loading' || status === 'buffering',
-    repeat,
-  };
+  const now = playingNow();
+  if (!now) return toast(i18nT('devices.cantPlayOn', { name: device.name }));
+  const { tracks, index: at } = windowOf(now.queue.map((e) => e.track), now.index);
+  const load: Load = { t: 'load', tracks, index: at, positionMs: Math.round(now.sec * 1000), playing: now.playing, repeat };
   const reached = await send(id, load);
   if (choice < settled) {
     if (reached && useConnect.getState().remote !== id) void send(id, { t: 'release', stop: true });
@@ -173,6 +189,7 @@ export async function transferTo(id: string) {
   settled = choice;
   connectPlayer.pause();
   servingFor = null;
+  given = now;
   enterRemote(id);
 }
 
@@ -217,10 +234,18 @@ function leaveRemote(play: boolean) {
   useConnect.setState({ remote: null });
   if (localSettings) connectPlayer.restoreSettings(localSettings);
   localSettings = null;
+  if (given) {
+    // GRIFFIN: the phone never got to play it.
+    const { queue, index, sec } = given;
+    given = null;
+    void connectPlayer.putBack(queue, index, sec, play);
+    return;
+  }
   const here = device && playableOf(device);
   if (!device || !here) {
-    // GRIFFIN: nothing of it can play here: no song shown and no queue left, or Play would start another.
-    usePlayer.setState({ queue: [], index: -1, nowPlaying: null, status: 'idle' });
+    // GRIFFIN: its song can't play here: none is shown, or Play would start another. The rows that can are left to pick from.
+    const rest = device ? phoneRows(portable(device.queue?.tracks ?? [], -1).tracks, device) : [];
+    usePlayer.setState({ queue: rest, index: -1, nowPlaying: null, status: 'idle' });
     if (device?.state?.track) toast(i18nT('devices.cantPlayHere'));
     return;
   }
@@ -264,10 +289,10 @@ export function takeBack() {
   if (!id) return;
   const device = deviceOf(id);
   // GRIFFIN: a song that can't play here goes on where it is.
-  if (device?.state?.track && !playableOf(device)) return toast(i18nT('devices.cantPlayHere'));
+  if (!given && device?.state?.track && !playableOf(device)) return toast(i18nT('devices.cantPlayHere'));
   settled = ++chosen; // GRIFFIN
   void send(id, { t: 'release', stop: true });
-  leaveRemote(device?.state?.playing ?? true);
+  leaveRemote(given?.playing ?? device?.state?.playing ?? true);
 }
 
 /** A Control to the phone this computer is the remote of. */
@@ -296,6 +321,7 @@ function onLoad(from: string, load: Load) {
     useConnect.setState({ remote: null });
     if (localSettings) connectPlayer.restoreSettings(localSettings);
     localSettings = null;
+    given = null; // GRIFFIN
   }
   servingFor = from;
   if (load.repeat) usePlayer.setState({ repeat: load.repeat });
@@ -484,7 +510,10 @@ function onEvent(event: ConnectEvent) {
         ),
       },
     }));
-    if (useConnect.getState().remote === from) mirror(from);
+    if (useConnect.getState().remote === from) {
+      if (message.t === 'state' && message.track && !message.buffering) given = null; // GRIFFIN: it plays what it was given.
+      mirror(from);
+    }
   }
   switch (message.t) {
     case 'load':

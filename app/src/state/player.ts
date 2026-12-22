@@ -1096,6 +1096,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     if (r) return r.jumpTo(target);
     const { queue, index } = get();
     if (target === index) return;
+    // GRIFFIN: rows a phone left behind, with none of them playing.
+    if (index < 0 && queue[target]) return void startAt(target).then(intent);
     const jumped = applyJump(queue, index, target);
     if (!jumped) return;
     set({ queue: jumped.timeline });
@@ -1390,7 +1392,7 @@ function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean
   if (index < 0) {
     // GRIFFIN: a phone with nothing on plays them, as any other song picked here.
     if (remoteHooks?.playTracks(tracks, 0)) return true;
-    usePlayer.setState({ queue: entries });
+    usePlayer.setState({ queue: [...entries, ...queue] });
     void startAt(0);
     return true;
   }
@@ -2609,6 +2611,12 @@ export const connectPlayer = {
     radioRestore = null;
     radioToken++;
     usePlayer.setState({ queue: tracks.map((t) => asEntry(t, 'context', source)), radioActive: false });
+    return startAt(index, { startSec, autoplay: play });
+  },
+  /** GRIFFIN: the queue handed to a phone, back in its place as it was. */
+  putBack(queue: QueueEntry[], index: number, startSec: number, play: boolean): Promise<void> {
+    radioToken++;
+    usePlayer.setState({ queue, radioActive: false });
     return startAt(index, { startSec, autoplay: play });
   },
   /** Replaces everything after the playing track, as the phone's queue now has it. */

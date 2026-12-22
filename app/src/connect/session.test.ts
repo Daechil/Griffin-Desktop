@@ -13,7 +13,7 @@ interface Deck {
 }
 const engines = vi.hoisted(() => [] as Deck[]);
 /** Every load waits here for the test to let it finish. */
-const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; finish: Deferred<void> }[]);
+const loads = vi.hoisted(() => [] as { videoId: string; startSec: number; audio: HTMLAudioElement; finish: Deferred<void> }[]);
 /** The DAC this computer plays on by itself, when it does, and what it reports. */
 const dac = vi.hoisted(() => ({ on: false, report: null as unknown as (state: { deviceLost: boolean }) => void }));
 /** What was sent to the phones. */
@@ -53,10 +53,10 @@ vi.mock('@/playback/youtube/engine', () => ({
     constructor(readonly audio: HTMLAudioElement) {
       engines.push(this);
     }
-    async load(videoId: string, { autoplay = true } = {}) {
+    async load(videoId: string, { autoplay = true, startSec = 0 } = {}) {
       const generation = ++this.generation;
       const finish = deferred<void>();
-      loads.push({ videoId, audio: this.audio, finish });
+      loads.push({ videoId, startSec, audio: this.audio, finish });
       await finish.promise;
       if (generation !== this.generation) throw Object.assign(new Error('stopped'), { name: 'SupersededError' });
       if (autoplay) await this.audio.play();
@@ -135,7 +135,14 @@ const shown = () => {
 };
 const phonesSong = { song: 'phoneSong01', status: 'playing', error: null, row: 'phoneSong01' };
 
+/** The phone says what it plays: its own song goes on, or it took what it was sent. */
+const reports = (over: object = {}) => network.say({ kind: 'message', from: 'phone', message: { ...phone.state, ...over } } as never);
+const refuses = () => network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never);
+const leaves = () => network.say({ kind: 'snapshot', snapshot: { devices: [] } as never });
+
 afterAll(startConnect());
+// Nothing of one test is still with a phone in the next.
+afterEach(leaves);
 
 beforeEach(() => {
   loads.length = 0;
@@ -220,6 +227,7 @@ describe('music handed to the phone while this computer still loads', () => {
   it.each(unfinished)('%s: handed back before that is done, the phone’s song plays', async (_, start) => {
     const late = await start();
     await transferTo('phone');
+    reports();
     takeBack();
     const back = await loading('phoneSong01');
     late.finish.resolve();
@@ -265,10 +273,13 @@ it.each(['a', 'phoneSong01'])('Play loads the song shown when the phone turns ou
   (await loading(id)).finish.resolve();
   await settle();
   await transferTo('phone');
-  useConnect.setState({ remote: null });
-  usePlayer.setState({ status: 'paused' });
+  reports();
+  refuses();
+  const { audio, finish } = await loading('phoneSong01');
+  finish.resolve();
+  await vi.waitFor(() => expect(shown()).toEqual({ ...phonesSong, status: 'paused' }));
   usePlayer.getState().togglePlay();
-  await loading('phoneSong01');
+  await vi.waitFor(() => expect(sounding()).toEqual([audio]));
 });
 
 /** The songs the phone was told to play, and from where. */
@@ -280,6 +291,7 @@ describe('used while the phone plays, this computer', () => {
   const handedOver = async () => {
     await playList('a');
     await transferTo('phone');
+    reports();
     sent.length = 0;
   };
   const silent = async () => {
@@ -345,6 +357,7 @@ describe('used while the phone plays, this computer', () => {
     api.fetchAudioVersion.mockReturnValue(answer.promise);
     usePlayer.getState().setPreferMusicOnly(true);
     await transferTo('phone');
+    reports();
     if (back) {
       usePlayer.setState({ preferMusicOnly: false });
       takeBack();
@@ -405,11 +418,63 @@ describe('used while the phone plays, this computer', () => {
   });
 });
 
+const endings: [string, () => void][] = [
+  ['leaves', leaves],
+  ['can’t play what it was sent', refuses],
+];
+
+describe('music a phone was given but has not said it plays', () => {
+  /** a is handed over at 98 s, with c queued by hand; the phone was on a song of its own before. */
+  const handOver = async () => {
+    await playList('a');
+    usePlayer.setState((s) => ({ queue: [...s.queue, { ...s.queue[0]!, entryId: 'mine', track: track('c'), tier: 'user' }] }));
+    const { queue } = usePlayer.getState();
+    await transferTo('phone');
+    expect(shown().song).toBe('phoneSong01');
+    return queue;
+  };
+
+  it.each(endings)('is back in its place here, paused, when the phone %s', async (_, happens) => {
+    const queue = await handOver();
+    reports({ buffering: true });
+    happens();
+    expect(usePlayer.getState()).toMatchObject({ queue, index: 0 });
+    const load = await loading('a');
+    expect(load.startSec).toBe(98);
+    load.finish.resolve();
+    await vi.waitFor(() => expect(shown()).toEqual({ song: 'a', status: 'paused', error: null, row: 'a' }));
+    expect(sounding()).toEqual([]);
+  });
+
+  it('plays on here when it is taken back', async () => {
+    const queue = await handOver();
+    takeBack();
+    expect(usePlayer.getState().queue).toEqual(queue);
+    const { audio, finish } = await loading('a');
+    finish.resolve();
+    await vi.waitFor(() => expect(sounding()).toEqual([audio]));
+  });
+
+  it('goes to a second phone as it was', async () => {
+    useConnect.setState({ snapshot: { devices: [phone, tablet] } as never });
+    await handOver();
+    await transferTo('tablet');
+    expect(told()).toEqual([1, 2].map(() => ({ songs: ['a', 'c'], index: 0, positionMs: 98_000 })));
+  });
+
+  it.each(endings)('is the phone’s from then on: that comes here when it %s', async (_, happens) => {
+    await handOver();
+    reports();
+    happens();
+    await loading('phoneSong01');
+    expect(rows()).toEqual(['phoneSong01', 'phoneSong02']);
+  });
+});
+
 describe('music taken back from a phone', () => {
   const phoneWith = (over: object) => useConnect.setState({ snapshot: { devices: [{ ...phone, ...over }] } as never });
   const state = (id: string) => ({ ...phone.state!, playing: false, track: { id, title: id }, positionMs: 42_000 });
   const released = () => sent.filter(({ message }) => message.t === 'release').map(({ to }) => to);
-  const disconnect = () => network.say({ kind: 'snapshot', snapshot: { devices: [] } as never });
 
   it.each([
     ['has not told its queue yet', null],
@@ -432,12 +497,6 @@ describe('music taken back from a phone', () => {
     expect(shown().song).toBe('local:file');
   });
 
-  const refuse = () => network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never);
-  const endings: [string, () => void][] = [
-    ['leaves', disconnect],
-    ['can’t play what it was sent', refuse],
-  ];
-
   it.each(endings)('leaves nothing to play when it can’t play here and the phone %s', async (_, happens) => {
     phoneWith({ state: { ...state('local:file'), playing: true }, queue: phone.queue });
     await transferTo('phone');
@@ -448,6 +507,32 @@ describe('music taken back from a phone', () => {
     usePlayer.getState().togglePlay();
     await settle();
     expect(loads).toEqual([]);
+  });
+
+  it('leaves the songs that can play here to pick from, and Play starts none of them', async () => {
+    const tracks = ['local:file', 'phoneSong02', 'phoneSong03'].map((id) => ({ id, title: id }));
+    phoneWith({ state: state('local:file'), queue: { t: 'queue', index: 0, tracks } });
+    await transferTo('phone');
+    leaves();
+    expect(shown()).toEqual({ song: undefined, status: 'idle', error: null, row: undefined });
+    expect(rows()).toEqual(['phoneSong02', 'phoneSong03']);
+    usePlayer.getState().togglePlay();
+    await settle();
+    expect(loads).toEqual([]);
+    usePlayer.getState().jumpTo(1);
+    await loading('phoneSong03');
+    expect(rows()).toEqual(['phoneSong02', 'phoneSong03']);
+    expect(shown()).toMatchObject({ song: 'phoneSong03', row: 'phoneSong03' });
+  });
+
+  it('keeps those songs when another is to play next', async () => {
+    const tracks = ['local:file', 'phoneSong02'].map((id) => ({ id, title: id }));
+    phoneWith({ state: state('local:file'), queue: { t: 'queue', index: 0, tracks } });
+    await transferTo('phone');
+    leaves();
+    usePlayer.getState().playNext([track('b')], source);
+    await loading('b');
+    expect(rows()).toEqual(['b', 'phoneSong02']);
   });
 
   it.each(endings)('is the song Play starts when the phone %s', async (_, happens) => {
@@ -461,7 +546,7 @@ describe('music taken back from a phone', () => {
 
   it('is loaded, paused, when the phone leaves', async () => {
     await transferTo('phone');
-    disconnect();
+    leaves();
     (await loading('phoneSong01')).finish.resolve();
     await vi.waitFor(() => expect(shown().status).toBe('paused'));
     expect(sounding()).toEqual([]);
