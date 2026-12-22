@@ -232,4 +232,27 @@ describe('desktop downloads storage', () => {
     await deleteDownload(song2);
     expect(await findAnimatedArt({ album: 'Shared Album' })).toBeNull();
   });
+
+  it('preserves lyrics and animated cover sidecars while another audio file with the same base name remains (R-4)', async () => {
+    const m4aPath = (await saveDownload('Artist - Shared Base', 'm4a', new Uint8Array([1, 2, 3, 4])))!;
+    const flacPath = (await saveDownload('Artist - Shared Base', 'flac', new Uint8Array([0x66, 0x4c, 0x61, 0x43])))!;
+    const lrcPath = (await saveLyrics('Artist - Shared Base', 'lrc', '[00:01.00]Keep me'))!;
+    const ttmlPath = (await saveLyrics('Artist - Shared Base', 'ttml', '<tt><body><div><p>Keep me</p></div></body></tt>'))!;
+    const motionPath = (await saveAnimatedArt('Artist - Shared Base', 'mp4', new Uint8Array([0, 0, 0, 24])))!;
+
+    // Deleting/cancelling the .flac copy must NOT delete shared .lrc/.ttml/.mp4 while .m4a still exists.
+    expect(await deleteDownload(flacPath)).toBe(true);
+    expect(downloadExists(flacPath)).toBe(false);
+    expect(downloadExists(m4aPath)).toBe(true);
+    expect(readFileSync(lrcPath, 'utf8')).toContain('Keep me');
+    expect(readFileSync(ttmlPath, 'utf8')).toContain('Keep me');
+    expect(readFileSync(motionPath).byteLength).toBe(4);
+
+    // Deleting the last remaining audio file with that base name cleans up all sidecars.
+    expect(await deleteDownload(m4aPath)).toBe(true);
+    expect(downloadExists(m4aPath)).toBe(false);
+    expect(() => readFileSync(lrcPath, 'utf8')).toThrow();
+    expect(() => readFileSync(ttmlPath, 'utf8')).toThrow();
+    expect(() => readFileSync(motionPath)).toThrow();
+  });
 });

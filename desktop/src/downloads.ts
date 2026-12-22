@@ -500,23 +500,36 @@ export async function deleteDownload(path: unknown): Promise<boolean> {
   const deletedTags = await readMediaTags(target).catch(() => null);
   await unlink(target);
   const stem = basename(target, extname(target));
-  const removeSidecars = async (dir: string, extensions: Set<string>) => {
-    for (const ext of extensions) {
-      const sidecar = join(dir, stem + ext);
-      if (existsSync(sidecar)) {
-        await unlink(sidecar).catch(() => {});
+  const normStem = stem.toLowerCase();
+  // GRIFFIN (R-4): keep lyrics and animated art sidecars when another audio file with the same base name remains
+  // (covers both cancelled-save cleanup and normal user deletion).
+  const remainingSongs = await readdir(songsDir(), { withFileTypes: true }).catch(() => null);
+  const sameBaseRemaining =
+    remainingSongs === null ||
+    remainingSongs.some(
+      (entry) =>
+        entry.isFile() &&
+        AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase()) &&
+        basename(entry.name, extname(entry.name)).toLowerCase() === normStem,
+    );
+  if (!sameBaseRemaining) {
+    const removeSidecars = async (dir: string, extensions: Set<string>) => {
+      for (const ext of extensions) {
+        const sidecar = join(dir, stem + ext);
+        if (existsSync(sidecar)) {
+          await unlink(sidecar).catch(() => {});
+        }
       }
-    }
-  };
-  await removeSidecars(lyricsDir(), LYRICS_EXTENSIONS);
-  await removeSidecars(thumbnailsDir(), ANIMATED_ART_EXTENSIONS);
+    };
+    await removeSidecars(lyricsDir(), LYRICS_EXTENSIONS);
+    await removeSidecars(thumbnailsDir(), ANIMATED_ART_EXTENSIONS);
+  }
 
   // Clean up an album-shared animated cover only once no remaining song shares that album.
   const deletedAlbum = deletedTags?.album?.trim();
-  if (deletedAlbum) {
-    const songs = await readdir(songsDir(), { withFileTypes: true }).catch(() => []);
+  if (deletedAlbum && remainingSongs !== null) {
     let albumStillUsed = false;
-    for (const entry of songs) {
+    for (const entry of remainingSongs) {
       if (!entry.isFile() || !AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
       const tags = await readMediaTags(join(songsDir(), entry.name)).catch(() => null);
       if (tags?.album && normMeta(tags.album) === normMeta(deletedAlbum)) {
