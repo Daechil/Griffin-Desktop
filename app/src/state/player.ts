@@ -522,6 +522,11 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
           const entry = usePlayer.getState().queue.find((e) => e.track.videoId === videoId);
           try {
             const track = await back.engine.load(videoId, { autoplay: false, meta: entry ? metaOf(entry.track) : null, inParty: inParty() });
+            // GRIFFIN: AutoMix ended while this loaded.
+            if (mixingHeld()) {
+              void back.engine.stop().catch(() => {});
+              return false;
+            }
             mixLoaded = { videoId, track };
             return true;
           } catch (error) {
@@ -652,26 +657,35 @@ function playDeckAudio(audio: HTMLAudioElement): Promise<void> {
   return audio.play();
 }
 
+/**
+ * AutoMix is off, or can't run here. A party never mixes, as on the phone
+ * (CrossfadeController.mixingHeld): every member would start the next track at
+ * a moment of their own.
+ */
+const mixingHeld = () =>
+  !usePlayer.getState().automix || inParty() || Boolean(decks?.[active]?.engine.isExclusiveActive());
+
+/** GRIFFIN: stops the mix loop and what it had going. An ordinary fade isn't its own, and goes on. */
+function stopAutomix() {
+  const had = endMix();
+  graph?.dj.stop();
+  if (had) syncNextPrefetch();
+}
+
 /** Starts or stops the mix loop to match the setting; the first start builds the graph. */
 function syncAutomix() {
-  const { automix, status } = usePlayer.getState();
+  const { status } = usePlayer.getState();
   automixDeferred = false;
-  // A party never mixes, as on the phone (CrossfadeController.mixingHeld): every
-  // member would start the next track at a moment of their own.
-  if (!automix || inParty() || decks?.[active]?.engine.isExclusiveActive()) {
-    graph?.dj.stop();
-    return;
-  }
+  if (mixingHeld()) return stopAutomix();
   // A live AudioContext opened while nothing plays (a startup restore) would open the output device early,
   // and with Bit-Perfect on hold it in shared mode; the mix starts with the first 'playing' instead (bindElement).
   if (status !== 'playing' && status !== 'buffering') {
     automixDeferred = true;
-    graph?.dj.stop();
-    return;
+    return stopAutomix();
   }
   void ensureAutomix().then((g) => {
     const current = usePlayer.getState();
-    if (!g || !current.automix || inParty() || (current.status !== 'playing' && current.status !== 'buffering')) return;
+    if (!g || mixingHeld() || (current.status !== 'playing' && current.status !== 'buffering')) return;
     void g.ctx.resume();
     g.dj.transitionBars = current.automixBars;
     g.dj.start();
@@ -864,6 +878,8 @@ export function setPartyHooks(hooks: PartyHooks | null): void {
  * The user's settings are left as they are.
  */
 export function syncPartyMixing(): void {
+  // GRIFFIN: a new party keeps the playing song, so nothing else ends a fade already going.
+  if (inParty()) cancelCrossfade();
   syncAutomix();
 }
 const intent = () => partyHooks?.onIntent();
@@ -1800,13 +1816,17 @@ const FADE_STEP_MS = 40;
 
 let fade: { token: number; frame: number; pending: boolean } | null = null;
 
+/** GRIFFIN: ends AutoMix's blend, or drops its preloaded next track: the deck in front plays on. True if there was one. */
+function endMix(): boolean {
+  const had = Boolean(graph?.dj.mixing || mixLoaded);
+  mixLoaded = null;
+  graph?.dj.cancel();
+  if (had && decks) void decks[1 - active]!.engine.stop().catch(() => {});
+  return had;
+}
+
 function cancelCrossfade() {
-  // AutoMix's blend or preloaded next track goes the same way as a fade: the deck in front plays on.
-  if (graph && (graph.dj.mixing || mixLoaded)) {
-    mixLoaded = null;
-    graph.dj.cancel();
-    if (decks) void decks[1 - active]!.engine.stop().catch(() => {});
-  } else graph?.dj.cancel();
+  endMix();
   if (!fade) return;
   clearTimeout(fade.frame);
   const wasPending = fade.pending;
@@ -2253,7 +2273,8 @@ function handleFrontEnded() {
   if (stopAfterTrack) {
     const done = stopAfterTrack;
     stopAfterTrack = null;
-    if (fade?.pending) cancelCrossfade();
+    // GRIFFIN: a blend or fade under way ends too: moving on may load nothing that would stop it.
+    cancelCrossfade();
     void advance(true, false).then(done);
     return;
   }
@@ -2499,7 +2520,8 @@ export const partyPlayer = {
       return;
     }
     const audio = front.audio;
-    if (!audio.paused) {
+    // GRIFFIN: a loop mix plays with both elements paused.
+    if (!audio.paused || graph?.dj.loopMixing) {
       cancelCrossfade();
       audio.pause();
     }
@@ -2553,6 +2575,8 @@ export const connectPlayer = {
     source: QueueSource;
   }): void {
     const before = usePlayer.getState();
+    // GRIFFIN: a station this computer was playing ends here: turning it off would put its old queue back.
+    radioRestore = null;
     const sameQueue =
       before.queue.length === view.queue.length && before.queue.every((e, i) => e.track.videoId === view.queue[i]?.videoId);
     usePlayer.setState({
@@ -2567,6 +2591,7 @@ export const connectPlayer = {
       muted: false,
       repeat: view.repeat,
       shuffle: view.shuffle,
+      radioActive: false,
     });
   },
   /** Puts this computer's own settings back after mirroring a phone. */

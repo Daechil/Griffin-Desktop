@@ -12,7 +12,7 @@ import { deferred, type Deferred } from '@/testing/deferred';
 /** Every load waits here for the test to answer it. */
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
-const automix = vi.hoisted(() => ({ host: null as null | AutomixHost }));
+const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }> }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
 
@@ -46,12 +46,12 @@ vi.mock('@/playback/automix', () => ({
       ctx: { currentTime: 0, resume: async () => {} },
       master: { gain },
       decks: audios.map(() => ({ fader: { gain } })),
-      dj: { cancel: () => {}, stop: () => {}, start: () => {} },
+      dj: automix.dj,
     };
   },
 }));
 
-const { connectPlayer, karaokeRoute, prefetchRestoredTrack, restoreLastPlayback, setStopAfterTrack, usePlayer } = await import('./player');
+const { connectPlayer, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -85,6 +85,9 @@ async function loading(videoId: string) {
   };
 }
 
+/** The element [playList] started. */
+let front: HTMLAudioElement | null = null;
+
 /** Plays the first of [ids], and returns its element, two seconds from its end. */
 async function playList(...ids: string[]) {
   usePlayer.getState().playTracks(ids.map((id) => track(id)), 0, source);
@@ -94,7 +97,7 @@ async function playList(...ids: string[]) {
   Object.defineProperty(first.audio, 'duration', { value: 100, configurable: true });
   Object.defineProperty(first.audio, 'currentTime', { value: 98, writable: true, configurable: true });
   usePlayer.setState({ status: 'playing' });
-  return first.audio;
+  return (front = first.audio);
 }
 
 /** Lets the wait before the next song's prefetch pass. */
@@ -108,6 +111,11 @@ async function untilPrefetch() {
   }
 }
 
+const enterParty = () => {
+  setPartyHooks({ onIntent: () => {}, shouldDeferPlay: () => false, onLockedTransport: () => false, inParty: () => true });
+  syncPartyMixing();
+};
+
 /** The front song comes within the crossfade's length of its end. */
 function nearEnd(audio: HTMLAudioElement) {
   usePlayer.setState({ crossfadeSec: 5 });
@@ -118,6 +126,14 @@ beforeEach(() => {
   loads.length = 0;
   stopped.length = 0;
   radio.answer = null;
+  // Ending a loop mix starts the front element again, as the real one does.
+  const cancel = () => {
+    if (automix.dj.loopMixing) void front?.play();
+    automix.dj.mixing = automix.dj.loopMixing = false;
+  };
+  Object.assign(automix.dj, { mixing: false, loopMixing: false, cancel, stop: cancel });
+  front = null;
+  setPartyHooks(null);
   setStopAfterTrack(null);
   queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt'] } });
   usePlayer.setState({
@@ -168,6 +184,26 @@ describe('a crossfade whose next song is still loading', () => {
     expect(usePlayer.getState().status).toBe('paused');
   });
 
+  it('stays out of a party opened meanwhile', async () => {
+    const audio = await playList('a', 'b');
+    nearEnd(audio);
+    const next = await loading('b');
+    enterParty();
+    next.answer();
+    await settle();
+    expect(playing()).toBe('a');
+    expect(stopped).toContain(next.audio);
+  });
+
+  it('goes on when AutoMix, already off, is looked at again', async () => {
+    const audio = await playList('a', 'b');
+    nearEnd(audio);
+    const next = await loading('b');
+    usePlayer.getState().setAutomix(false);
+    next.answer();
+    await vi.waitFor(() => expect(playing()).toBe('b'));
+  });
+
   it('doesn’t bring back a song removed meanwhile', async () => {
     const audio = await playList('a', 'b', 'c');
     nearEnd(audio);
@@ -181,11 +217,13 @@ describe('a crossfade whose next song is still loading', () => {
 
 describe('AutoMix’s hand-over', () => {
   const blendInto = async (videoId: string) => {
+    usePlayer.setState({ automix: true });
     await karaokeRoute();
     const loaded = automix.host!.loadBack(videoId);
     const back = await loading(videoId);
     back.answer();
     await loaded;
+    automix.dj.mixing = true;
     return back.audio;
   };
 
@@ -208,6 +246,69 @@ describe('AutoMix’s hand-over', () => {
     expect(automix.host!.handoff()).toBe(false);
     expect(playing()).toBe('a');
     expect(stopped).toEqual([back]);
+  });
+
+  it.each([
+    ['AutoMix is turned off', () => usePlayer.getState().setAutomix(false)],
+    ['Crossfade is chosen instead', () => usePlayer.getState().setCrossfade(5)],
+    ['a party is opened', enterParty],
+  ])('is called off, and the second deck stopped, when %s', async (_, change) => {
+    await playList('a', 'b', 'c');
+    const back = await blendInto('b');
+    stopped.length = 0;
+    change();
+    expect(automix.dj.mixing).toBe(false);
+    expect(stopped).toEqual([back]);
+    expect(playing()).toBe('a');
+  });
+
+  it('makes way for the next song’s own prefetch when it is called off', async () => {
+    await playList('a', 'b');
+    await blendInto('b');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      usePlayer.getState().setAutomix(false);
+      await vi.advanceTimersByTimeAsync(PREFETCH_GRACE_MS + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(loads.map((l) => l.videoId)).toEqual(['b']);
+  });
+
+  it('is called off when the last song ends with playback to stop after it', async () => {
+    const audio = await playList('a', 'b');
+    const back = await blendInto('b');
+    usePlayer.setState({ repeat: 'one' });
+    const done = vi.fn();
+    setStopAfterTrack(done);
+    stopped.length = 0;
+    audio.dispatchEvent(new Event('ended'));
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(stopped).toEqual([back]);
+    expect(usePlayer.getState().status).toBe('paused');
+  });
+
+  it('leaves the second deck free when AutoMix ends while it still loads', async () => {
+    await playList('a', 'b');
+    usePlayer.setState({ automix: true });
+    await karaokeRoute();
+    const loaded = automix.host!.loadBack('b');
+    const back = await loading('b');
+    usePlayer.getState().setAutomix(false);
+    stopped.length = 0;
+    back.answer();
+    expect(await loaded).toBe(false);
+    expect(stopped).toEqual([back.audio]);
+  });
+
+  it('stops for a pause from the phone or party while a loop mix holds both elements', async () => {
+    const audio = await playList('a', 'b');
+    await blendInto('b');
+    audio.pause();
+    automix.dj.loopMixing = true;
+    partyPlayer.pause();
+    expect(automix.dj.loopMixing).toBe(false);
+    expect(audio.paused).toBe(true);
   });
 });
 
@@ -257,6 +358,19 @@ it('Prefer Music Only converts each row of a video that is still being looked up
   await vi.waitFor(() => expect(loads.length).toBe(1));
   expect(loads[0]!.videoId).toBe('tune');
   expect(queued()).toEqual(['tune', 'tune']);
+});
+
+it('a phone shown on this player ends the radio here', async () => {
+  await playList('a', 'b');
+  void usePlayer.getState().startRadio(track('a'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  const view = { index: 0, nowPlaying: null, status: 'playing' as const, volume: 1, repeat: 'off' as const, shuffle: false };
+  connectPlayer.mirror({ ...view, queue: [track('p'), track('q')], source: { title: 'Phone', type: 'other' } });
+  expect(usePlayer.getState().radioActive).toBe(false);
+  answerRadio('r');
+  await settle();
+  usePlayer.getState().stopRadio();
+  expect(queued()).toEqual(['p', 'q']);
 });
 
 it('a phone handing its music over ends the radio here', async () => {

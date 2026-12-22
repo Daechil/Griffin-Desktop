@@ -174,7 +174,9 @@ export class AutoDJ {
     const plan = this.loopPlan;
     const times = this.loopTimes;
     if (!plan || !times) return null;
-    const side = videoId === plan.out.key ? 'out' : videoId === plan.in.key ? 'in' : null;
+    // GRIFFIN: a song mixed into itself is on both sides: the one in front is meant.
+    const sides = this.blend?.handedOff ? (['in', 'out'] as const) : (['out', 'in'] as const);
+    const side = sides.find((s) => plan[s].key === videoId);
     return side ? mixPositionAt(plan, times, side, this.host.ctx.currentTime) : null;
   }
 
