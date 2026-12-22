@@ -171,6 +171,18 @@ function enterRemote(id: string) {
 }
 
 /**
+ * GRIFFIN: what a phone plays, as this computer would load it: its queue, or the song alone when
+ * the queue it sent isn't there yet or is still at another song. Null when it can't play here.
+ */
+function playableOf(device: ConnectDevice): ReturnType<typeof portable> | null {
+  const { queue, state } = device;
+  const now = state?.track;
+  const row = queue?.tracks[queue.index];
+  const here = queue && row && (!now || row.id === now.id) ? portable(queue.tracks, queue.index) : portable(now ? [now] : [], 0);
+  return here.index < 0 ? null : here;
+}
+
+/**
  * Stops being a phone's remote. The phone's queue is put on this computer at
  * the phone's place either way, so the player is never left showing a track
  * its audio isn't holding; [play] starts it (the listener chose this computer).
@@ -182,14 +194,13 @@ function leaveRemote(play: boolean) {
   useConnect.setState({ remote: null });
   if (localSettings) connectPlayer.restoreSettings(localSettings);
   localSettings = null;
-  const queue = device?.queue;
-  if (!device || !queue || !queue.tracks[queue.index]) return;
-  const { tracks, index } = portable(queue.tracks, queue.index);
-  if (index < 0) {
-    if (play) toast('That track can’t play on this computer');
+  const here = device && playableOf(device);
+  if (!device || !here) {
+    // GRIFFIN: nothing is loaded here.
+    usePlayer.setState({ status: 'paused' });
     return;
   }
-  void connectPlayer.load(tracks.map(toTrack), index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name));
+  void connectPlayer.load(here.tracks.map(toTrack), here.index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name));
 }
 
 /** Shows the phone's playback on this computer's player. */
@@ -227,8 +238,11 @@ function mirror(id: string) {
 export function takeBack() {
   const id = useConnect.getState().remote;
   if (!id) return;
+  const device = deviceOf(id);
+  // GRIFFIN: a song that can't play here goes on where it is.
+  if (device?.state?.track && !playableOf(device)) return toast('That track can’t play on this computer');
   void send(id, { t: 'release', stop: true });
-  leaveRemote(deviceOf(id)?.state?.playing ?? true);
+  leaveRemote(device?.state?.playing ?? true);
 }
 
 /** A Control to the phone this computer is the remote of. */
@@ -473,6 +487,7 @@ function onEvent(event: ConnectEvent) {
         useConnect.setState({ remote: null });
         if (localSettings) connectPlayer.restoreSettings(localSettings);
         localSettings = null;
+        usePlayer.setState({ status: 'paused' }); // GRIFFIN: nothing is loaded here.
         toast(`That track can’t play on ${deviceOf(from)?.name ?? 'the phone'}`);
       }
       return;

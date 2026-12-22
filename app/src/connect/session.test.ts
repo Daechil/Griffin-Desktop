@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectDevice, SessionMessage } from '@bitchord/shared/connect';
+import type { ConnectDevice, ConnectEvent, SessionMessage } from '@bitchord/shared/connect';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
@@ -16,10 +16,16 @@ const engines = vi.hoisted(() => [] as Deck[]);
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; finish: Deferred<void> }[]);
 /** What was sent to the phones. */
 const sent = vi.hoisted(() => [] as { to: string; message: SessionMessage }[]);
+/** Lets the test speak for the phones. */
+const network = vi.hoisted(() => ({ say: null as unknown as (event: ConnectEvent) => void }));
 
 vi.hoisted(() => {
   const send = async (to: string, message: SessionMessage) => !!sent.push({ to, message });
-  Object.assign(window, { bitchordDesktop: { connect: { send, snapshot: async () => null, onEvent: () => () => {} } } });
+  const onEvent = (callback: (event: ConnectEvent) => void) => {
+    network.say = callback;
+    return () => {};
+  };
+  Object.assign(window, { bitchordDesktop: { connect: { send, snapshot: async () => null, onEvent } } });
 });
 const api = vi.hoisted(() => ({ fetchAudioVersion: vi.fn(), fetchRadio: vi.fn() }));
 vi.mock('@/data/music/api', async (original) => ({ ...(await original<typeof import('@/data/music/api')>()), ...api }));
@@ -354,5 +360,55 @@ describe('used while the phone plays, this computer', () => {
     usePlayer.setState({ status: 'paused' });
     await prefetchRestoredTrack();
     expect(loads).toEqual([]);
+  });
+});
+
+describe('music taken back from a phone', () => {
+  const phoneWith = (over: object) => useConnect.setState({ snapshot: { devices: [{ ...phone, ...over }] } as never });
+  const state = (id: string) => ({ ...phone.state!, playing: false, track: { id, title: id }, positionMs: 42_000 });
+  const released = () => sent.filter(({ message }) => message.t === 'release').map(({ to }) => to);
+  const disconnect = () => network.say({ kind: 'snapshot', snapshot: { devices: [] } as never });
+
+  it.each([
+    ['has not told its queue yet', null],
+    ['has told a queue that is at another song', phone.queue],
+  ])('is the song it shows, alone, when the phone %s', async (_, queue) => {
+    phoneWith({ state: state('newSong0001'), queue });
+    await transferTo('phone');
+    takeBack();
+    expect(released()).toEqual(['phone']);
+    await loading('newSong0001');
+    expect(usePlayer.getState().queue.map((e) => e.track.videoId)).toEqual(['newSong0001']);
+  });
+
+  it('stays on the phone when it can’t play here', async () => {
+    phoneWith({ state: state('local:file'), queue: null });
+    await transferTo('phone');
+    takeBack();
+    expect(released()).toEqual([]);
+    expect(useConnect.getState().remote).toBe('phone');
+    expect(shown().song).toBe('local:file');
+  });
+
+  it.each([
+    ['the phone leaves with a song that can’t play here', disconnect],
+    ['the phone can’t play what it was sent', () => network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never)],
+  ])('is not shown as playing when %s', async (_, happens) => {
+    phoneWith({ state: { ...state('local:file'), playing: true }, queue: null });
+    await transferTo('phone');
+    expect(shown().status).toBe('playing');
+    happens();
+    await settle();
+    expect(useConnect.getState().remote).toBeNull();
+    expect(loads).toEqual([]);
+    expect(shown().status).toBe('paused');
+  });
+
+  it('is loaded, paused, when the phone leaves', async () => {
+    await transferTo('phone');
+    disconnect();
+    (await loading('phoneSong01')).finish.resolve();
+    await vi.waitFor(() => expect(shown().status).toBe('paused'));
+    expect(sounding()).toEqual([]);
   });
 });
