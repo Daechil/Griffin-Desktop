@@ -95,10 +95,13 @@ export function AccountButton() {
           title={auth.problem ?? undefined}
           disabled={signInAgain.isPending}
           onClick={() => {
-            void signInAgain.mutateAsync().finally(() => {
-              setRetryFailed(false);
-              window.open(SIGN_IN_URL, '_blank', 'noopener,noreferrer');
-            });
+            void signInAgain
+              .mutateAsync()
+              .catch(() => undefined)
+              .finally(() => {
+                setRetryFailed(false);
+                window.open(SIGN_IN_URL, '_blank', 'noopener,noreferrer');
+              });
           }}
         >
           <GoogleIcon size={18} />

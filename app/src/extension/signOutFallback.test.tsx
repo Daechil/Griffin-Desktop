@@ -191,4 +191,73 @@ describe('sign-out retry fallback to Sign In Again', () => {
     expect(calls[1]?.params).toEqual({ connected: false });
     expect(calls[2]?.params).toEqual({ connected: true });
   });
+
+  it('catches signInAgain rejection on AccountButton without unhandledRejection and still opens Google sign-in (P3-2)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+    try {
+      const ext = {
+        info: { capabilities: ['yt.auth'] },
+        bridge: {
+          call: vi.fn(async (method: string) => {
+            if (method === 'yt.authState') {
+              return {
+                browserSignedIn: true,
+                connected: true,
+                signedIn: false,
+                accounts: [],
+                active: null,
+                problem: 'Could not read account',
+              };
+            }
+            throw new Error('bridge unavailable');
+          }),
+          subscribe: () => () => {},
+        },
+      } as unknown as DetectedExtension;
+      queryClient.setQueryData(extensionQueryKey, ext);
+      queryClient.setQueryData(ytAuthQueryKey, {
+        browserSignedIn: true,
+        connected: true,
+        signedIn: false,
+        accounts: [],
+        active: null,
+        problem: 'Could not read account',
+      });
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <AccountButton />
+          </QueryClientProvider>,
+        );
+      });
+
+      await vi.waitFor(() => expect(host.querySelector('button')).not.toBeNull());
+      await act(async () => {
+        host.querySelector('button')!.click();
+      });
+      await vi.waitFor(() => {
+        expect(host.querySelector('button')?.textContent).toMatch(/Sign In Again|다시 로그인/);
+      });
+
+      await act(async () => {
+        host.querySelector('button')!.click();
+      });
+      await vi.waitFor(() => {
+        expect(openSpy).toHaveBeenCalledWith(
+          expect.stringContaining('accounts.google.com'),
+          '_blank',
+          'noopener,noreferrer',
+        );
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

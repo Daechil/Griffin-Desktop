@@ -4,7 +4,7 @@ import { createSignOutBridgeHandler, forgetSession, signOutOf, type CookieEntryL
 
 function makeFakeSession(
   initialCookies: CookieEntryLike[],
-  opts?: { keepCookieNames?: Set<string>; failSecondGet?: boolean },
+  opts?: { keepCookieNames?: Set<string>; failSecondGet?: boolean; failClearStorage?: boolean },
 ) {
   let store = [...initialCookies];
   const removed: Array<{ url: string; name: string }> = [];
@@ -34,6 +34,9 @@ function makeFakeSession(
     },
     clearStorageData: vi.fn(async (o) => {
       clearedOrigins.push(o);
+      if (opts?.failClearStorage) {
+        throw new Error('storage clear failed');
+      }
     }),
   };
 
@@ -177,5 +180,71 @@ describe('signOut', () => {
     const handlerDiscord = createSignOutBridgeHandler(dispatchDiscord, forgetDiscord);
     await handlerDiscord(req('discord.disconnect', {}), { senderKey: '1:main' });
     expect(order).toEqual(['dispatch', 'forget']);
+  });
+
+  it('ignores consent/visitor/CDN cookies during post-clear check while still catching remaining sign-in cookies and Discord storage failures (R-2)', async () => {
+    const req = (method: string, params: unknown) => ({ id: 'req-r2', method, params }) as unknown as BridgeRequest;
+    const okRes = { id: 'req-r2', ok: true, data: {} } as unknown as BridgeResponse;
+
+    // 1) YouTube: CONSENT / VISITOR_INFO1_LIVE / NID survive clear, but real sign-in cookies (SAPISID / __Secure-3PAPISID / SID) are cleared -> succeeds (connected: true)
+    const ytConsentSess = makeFakeSession(
+      [
+        { domain: '.google.com', name: 'CONSENT', path: '/', secure: true },
+        { domain: '.youtube.com', name: 'VISITOR_INFO1_LIVE', path: '/', secure: true },
+        { domain: '.google.co.kr', name: 'NID', path: '/', secure: true },
+        { domain: 'music.youtube.com', name: 'SAPISID', path: '/', secure: true },
+        { domain: '.youtube.com', name: '__Secure-3PAPISID', path: '/', secure: true },
+      ],
+      { keepCookieNames: new Set(['CONSENT', 'VISITOR_INFO1_LIVE', 'NID']) },
+    );
+    const dispatchYtOk = vi.fn(async () => okRes);
+    const ytHandler = createSignOutBridgeHandler(dispatchYtOk, (svc) => forgetSession(svc, ytConsentSess.fake));
+    await ytHandler(req('yt.setConnected', { connected: false }), { senderKey: '1:main' });
+    expect(dispatchYtOk).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'yt.setConnected', params: { connected: true } }),
+      { senderKey: '1:main' },
+    );
+
+    // 2) YouTube: __Secure-1PSID remains -> fails verification (connected: false)
+    const ytAuthStuck = makeFakeSession(
+      [{ domain: '.google.com', name: '__Secure-1PSID', path: '/', secure: true }],
+      { keepCookieNames: new Set(['__Secure-1PSID']) },
+    );
+    expect(await forgetSession('youtube', ytAuthStuck.fake)).toBe(false);
+
+    // 3) Spotify: sp_t / OptanonConsent survive, sp_dc / sp_key cleared -> succeeds (connected: true)
+    const spVisitorSess = makeFakeSession(
+      [
+        { domain: '.spotify.com', name: 'sp_t', path: '/', secure: true },
+        { domain: '.spotify.com', name: 'OptanonConsent', path: '/', secure: true },
+        { domain: '.spotify.com', name: 'sp_dc', path: '/', secure: true },
+        { domain: '.spotify.com', name: 'sp_key', path: '/', secure: true },
+      ],
+      { keepCookieNames: new Set(['sp_t', 'OptanonConsent']) },
+    );
+    const dispatchSpOk = vi.fn(async () => okRes);
+    const spHandler = createSignOutBridgeHandler(dispatchSpOk, (svc) => forgetSession(svc, spVisitorSess.fake));
+    await spHandler(req('spotify.setConnected', { connected: false }), { senderKey: '1:main' });
+    expect(dispatchSpOk).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'spotify.setConnected', params: { connected: true } }),
+      { senderKey: '1:main' },
+    );
+
+    // 4) Spotify: sp_key remains -> fails verification
+    const spKeyStuck = makeFakeSession(
+      [{ domain: '.spotify.com', name: 'sp_key', path: '/', secure: true }],
+      { keepCookieNames: new Set(['sp_key']) },
+    );
+    expect(await forgetSession('spotify', spKeyStuck.fake)).toBe(false);
+
+    // 5) Discord: non-auth CDN cookie (__cf_bm) remains but localStorage cleared -> true; clearStorageData fails -> false
+    const dcCdnSess = makeFakeSession(
+      [{ domain: '.discord.com', name: '__cf_bm', path: '/', secure: true }],
+      { keepCookieNames: new Set(['__cf_bm']) },
+    );
+    expect(await forgetSession('discord', dcCdnSess.fake)).toBe(true);
+
+    const dcStorageFail = makeFakeSession([], { failClearStorage: true });
+    expect(await forgetSession('discord', dcStorageFail.fake)).toBe(false);
   });
 });
