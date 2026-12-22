@@ -168,7 +168,8 @@ export async function transferTo(id: string) {
     if (reached && useConnect.getState().remote !== id) void send(id, { t: 'release', stop: true });
     return;
   }
-  if (!reached) return toast(i18nT('devices.couldntReach', { name: device.name }));
+  // Sent only says it was written out: the phone may have left meanwhile, and there is nothing to control then.
+  if (!reached || !deviceOf(id)?.connected) return toast(i18nT('devices.couldntReach', { name: device.name }));
   settled = choice;
   connectPlayer.pause();
   servingFor = null;
@@ -290,6 +291,7 @@ function onLoad(from: string, load: Load) {
     void send(from, { t: 'error', code: 'unplayable' });
     return;
   }
+  settled = ++chosen; // GRIFFIN: a phone still being sent the music here comes too late.
   if (useConnect.getState().remote) {
     useConnect.setState({ remote: null });
     if (localSettings) connectPlayer.restoreSettings(localSettings);

@@ -537,6 +537,39 @@ describe('music moved from one phone to another', () => {
     expect(released()).toEqual(stopped);
   });
 
+  it.each([
+    ['another phone', 'phone'],
+    ['this computer', null],
+  ])('stays on %s when the one chosen leaves before it has the music', async (_, playedBy) => {
+    const audio = await playList('a');
+    if (playedBy) await transferTo(playedBy);
+    else await audio.play();
+    const slow = deferred<void>();
+    network.slow = { tablet: slow.promise };
+    const moving = transferTo('tablet');
+    network.say({ kind: 'snapshot', snapshot: { devices: [phone, { ...tablet, connected: false }] } as never });
+    useToast.setState({ current: null });
+    slow.resolve();
+    await moving;
+    expect(useConnect.getState().remote).toBe(playedBy);
+    expect(released()).toEqual([]);
+    expect(sounding()).toEqual(playedBy ? [] : [audio]);
+    expect(useToast.getState().current?.message).toBe('Tablet에 연결하지 못했어요');
+  });
+
+  it('comes here for good when a phone sends its own before the one chosen answers', async () => {
+    await playList('a');
+    const slow = deferred<void>();
+    network.slow = { tablet: slow.promise };
+    const moving = transferTo('tablet');
+    network.say({ kind: 'message', from: 'phone', message: { t: 'load', tracks: [{ id: 'phoneSong01', title: 'phone' }], index: 0, positionMs: 0, playing: true } } as never);
+    slow.resolve();
+    await moving;
+    expect(useConnect.getState().remote).toBeNull();
+    expect(released()).toEqual(['tablet']);
+    expect(rows()).toEqual(['phoneSong01']);
+  });
+
   it('keeps its rows while the same phone goes on', async () => {
     await transferTo('phone');
     const before = usePlayer.getState().queue;
