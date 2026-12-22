@@ -4,6 +4,8 @@ import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { isInnertubeParserError, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+// GRIFFIN: never leave the body blank when no shelf is usable.
+import { EmptyFeed } from '@/griffin/EmptyFeed';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
@@ -77,14 +79,24 @@ export default function HomePage() {
       const normalized = shelf.title.trim().toLowerCase();
       return !(recent.length > 0 && (normalized === 'recently played' || normalized === recentTitle.toLowerCase()));
     });
+  // GRIFFIN: an empty page with a continuation isn't final; the sentinel below asks for the next one.
+  const empty = shelves.length === 0;
+  const awaitingMore = empty && home.hasNextPage && !home.isFetchNextPageError;
   return (
     <>
       <PageHeader title={t('nav.home')} />
       {recent.length > 0 && <TrackShelf title={recentTitle} to="/library/recent" tracks={recent} source={recentSource} />}
       <Shelves shelves={shelves} />
+      {empty && !awaitingMore && (
+        <EmptyFeed
+          pending={home.isFetching}
+          skeleton={<ShelfSkeleton kind="square" />}
+          onRetry={() => void home.refetch()}
+        />
+      )}
       <div ref={sentinel} />
-      {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
-      {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}
+      {(home.isFetchingNextPage || awaitingMore) && <ShelfSkeleton kind="square" />}
+      {!empty && home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}
     </>
   );
 }

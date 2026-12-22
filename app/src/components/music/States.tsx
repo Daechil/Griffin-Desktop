@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
@@ -62,11 +63,13 @@ export function LoadError({
   );
 }
 
-export function EmptyState({ title, detail }: { title: string; detail?: string }) {
+// GRIFFIN: optional children for an action under the message (sign-in, retry).
+export function EmptyState({ title, detail, children }: { title: string; detail?: string; children?: ReactNode }) {
   return (
     <div className={stateStyles.state}>
       <p className={stateStyles.title}>{title}</p>
       {detail && <p className={stateStyles.detail}>{detail}</p>}
+      {children}
     </div>
   );
 }
