@@ -1202,6 +1202,20 @@ export const en = {
   'downloads.clearAllToast': 'Removed all downloads',
   'downloads.clearAllBodyOne': 'This deletes 1 saved audio file along with downloaded lyrics and animated art sidecars from Music/Griffin.',
   'downloads.clearAllBody': 'This deletes {count} saved audio files along with downloaded lyrics and animated art sidecars from Music/Griffin.',
+  'downloads.removedToast': 'Removed download',
+  'downloads.removedAlbumToast': 'Removed downloads for “{title}”',
+  'downloads.downloadedToast': 'Downloaded “{title}”',
+  'downloads.showAction': 'Show',
+  'downloads.alreadyDownloading': 'Already downloading',
+  'downloads.downloadingToast': 'Downloading “{title}”…',
+  'downloads.addonDisallows': '{name} does not allow downloads',
+  'downloads.couldntDownloadSong': 'Couldn’t download this song',
+  'downloads.albumAlreadyDownloading': '“{title}” is already downloading',
+  'downloads.albumAlreadyDownloaded': '“{title}” is already downloaded',
+  'downloads.downloadingAlbumOne': 'Downloading “{title}” (1 song)…',
+  'downloads.downloadingAlbum': 'Downloading “{title}” ({count} songs)…',
+  'downloads.cancelledAlbumToast': 'Cancelled download for “{title}”',
+  'downloads.downloadedPartialToast': 'Downloaded {completed} of {total} songs from “{title}”',
 } as const;
 
 export type I18nKey = keyof typeof en;

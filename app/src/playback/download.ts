@@ -31,6 +31,8 @@ import {
 } from '@/playback/downloadedStore';
 import { usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
+// GRIFFIN: i18n for download toasts
+import { t } from '@/i18n';
 
 export {
   hasLocalDownload,
@@ -189,14 +191,15 @@ export async function removeDownloadsByIds(videoIds: string[], toastMessage?: st
 }
 
 export async function removeDownloadedTrack(videoId: string): Promise<void> {
-  await removeDownloadsByIds([videoId], 'Removed download');
+  // GRIFFIN: localized download toasts
+  await removeDownloadsByIds([videoId], t('downloads.removedToast'));
 }
 
 /** Removes all downloaded files belonging to an album without per-track toast spam. */
 export async function removeAlbumDownloads(albumTitle: string, tracks: Track[]): Promise<void> {
   await removeDownloadsByIds(
     tracks.map((t) => t.videoId),
-    `Removed downloads for “${albumTitle}”`,
+    t('downloads.removedAlbumToast', { title: albumTitle }),
   );
 }
 
@@ -620,7 +623,11 @@ async function save(
         animatedArtExt,
       });
       if (!silent) {
-        toast(`Downloaded “${name}”`, { label: 'Show', run: () => void desktop!.downloads!.reveal(path) }, 5000);
+        toast(
+          t('downloads.downloadedToast', { title: name }),
+          { label: t('downloads.showAction'), run: () => void desktop!.downloads!.reveal(path) },
+          5000,
+        );
       }
       return true;
     }
@@ -637,7 +644,7 @@ async function save(
       sizeBytes: bytes.byteLength,
       downloadedAt: now,
     });
-    if (!silent) toast(`Downloaded “${name}”`);
+    if (!silent) toast(t('downloads.downloadedToast', { title: name }));
     return true;
   };
 
@@ -667,7 +674,7 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
   const silent = Boolean(options?.silent);
   if (options?.signal?.aborted) return false;
   if (id in useDownloads.getState().active) {
-    if (!silent) toast('Already downloading');
+    if (!silent) toast(t('downloads.alreadyDownloading'));
     return false;
   }
   const abort = new AbortController();
@@ -682,7 +689,7 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
   const fallbackName = initialArtists ? `${initialArtists} - ${track.title}` : track.title;
   setFailure(id, null);
   setProgress(id, 0, track);
-  if (!silent) toast(`Downloading “${track.title}”…`);
+  if (!silent) toast(t('downloads.downloadingToast', { title: track.title }));
 
   // Fetch metadata, cover art, optional lyrics, and optional animated art alongside audio transfer.
   const enrichedPromise = enrichTrackMetadata(track).catch(() => track);
@@ -801,8 +808,13 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
     const reason = error instanceof Error ? error.message : String(error);
     trackLog.e(`download failed: ${reason}`, id);
     if (controllers.get(id) === abort) {
-      setFailure(id, reason.includes('does not allow downloads') ? reason : 'Download failed');
-      if (!silent) toast(reason.includes('does not allow downloads') ? reason : 'Couldn’t download this song');
+      // GRIFFIN: localized download failure toast & status
+      const disallowMatch = /^(.+?)\s+does not allow downloads$/i.exec(reason);
+      const disallowed = disallowMatch ? t('downloads.addonDisallows', { name: disallowMatch[1]! }) : null;
+      setFailure(id, disallowed ?? (reason.includes('does not allow downloads') ? reason : t('trackMenu.downloadFailed')));
+      if (!silent) {
+        toast(disallowed ?? (reason.includes('does not allow downloads') ? reason : t('downloads.couldntDownloadSong')));
+      }
     }
     return false;
   } finally {
@@ -838,7 +850,11 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
     if (!pending.length) {
       collectionControllers.delete(albumId);
       const { active } = useDownloads.getState();
-      toast(`“${albumTitle}” is already ${unique.some((t) => t.videoId in active) ? 'downloading' : 'downloaded'}`);
+      toast(
+        unique.some((tr) => tr.videoId in active)
+          ? t('downloads.albumAlreadyDownloading', { title: albumTitle })
+          : t('downloads.albumAlreadyDownloaded', { title: albumTitle }),
+      );
       return;
     }
   } catch (error) {
@@ -853,7 +869,11 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
   const report = () =>
     setCollectionBatch(albumId, { albumId, title: albumTitle, total: trackIds.length, completed, failed, trackIds });
   report();
-  toast(`Downloading “${albumTitle}” (${pending.length} song${pending.length === 1 ? '' : 's'})…`);
+  toast(
+    pending.length === 1
+      ? t('downloads.downloadingAlbumOne', { title: albumTitle })
+      : t('downloads.downloadingAlbum', { title: albumTitle, count: pending.length }),
+  );
 
   const isBatchCurrent = () => !batchAbort.signal.aborted && collectionControllers.get(albumId) === batchAbort;
 
@@ -887,8 +907,10 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
     }
   }
 
-  if (batchAbort.signal.aborted) toast(`Cancelled download for “${albumTitle}”`);
-  else if (failed === 0 && trackIds.length === pending.length) toast(`Downloaded “${albumTitle}”`);
-  else if (trackIds.length) toast(`Downloaded ${completed} of ${trackIds.length} songs from “${albumTitle}”`);
+  if (batchAbort.signal.aborted) toast(t('downloads.cancelledAlbumToast', { title: albumTitle }));
+  else if (failed === 0 && trackIds.length === pending.length) toast(t('downloads.downloadedToast', { title: albumTitle }));
+  else if (trackIds.length) {
+    toast(t('downloads.downloadedPartialToast', { completed, total: trackIds.length, title: albumTitle }));
+  }
   flushDownloads(); // last, so a failed save is what stays on screen
 }

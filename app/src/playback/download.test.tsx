@@ -125,10 +125,12 @@ import {
   downloadTrack,
   probeAudioExtension,
   removeAlbumDownloads,
+  removeDownloadedTrack,
   setDownloadSettings,
   useDownloadSettings,
   useDownloads,
 } from './download';
+import { setLocale } from '@/i18n';
 import { TrackMenu } from '@/components/music/TrackMenu';
 import DownloadsSettingsPage from '@/pages/DownloadsSettingsPage';
 
@@ -396,7 +398,7 @@ describe('downloadTrack', () => {
     await downloadTrack({ ...track, videoId: 'src:addon-2::track-9' });
     expect(mockFetchTrackAudio).not.toHaveBeenCalled();
     expect(mockDesktopSave).not.toHaveBeenCalled();
-    expect(mockToast).toHaveBeenCalledWith('NoDl Addon does not allow downloads');
+    expect(mockToast).toHaveBeenCalledWith('NoDl Addon에서는 다운로드를 허용하지 않아요');
   });
 
   it('embeds album, artist, title, and fetched thumbnail cover into downloaded M4A bytes', async () => {
@@ -491,7 +493,7 @@ describe('downloadTrack', () => {
     expect(useDownloads.getState().downloaded['alb1']).toBe('C:\\Music\\BitChord\\songs\\Track One.m4a');
     expect(useDownloads.getState().downloaded['alb2']).toBeUndefined();
     expect(useDownloads.getState().downloaded['alb3']).toBeUndefined();
-    expect(mockToast).toHaveBeenCalledWith('Cancelled download for “Whenever You Need Somebody”');
+    expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 다운로드를 취소했어요');
 
     await removeAlbumDownloads('Whenever You Need Somebody', albumTracks);
     expect(mockDesktopRemove).toHaveBeenCalledWith('C:\\Music\\BitChord\\songs\\Track One.m4a');
@@ -595,7 +597,7 @@ describe('downloadTrack', () => {
     const retryOk = await downloadTrack(playlistTrack);
     expect(retryOk).toBe(true);
     expect(useDownloads.getState().downloaded['vid-cancel-retry']).toBeDefined();
-    expect(mockToast).not.toHaveBeenCalledWith('Already downloading');
+    expect(mockToast).not.toHaveBeenCalledWith('이미 다운로드하고 있어요');
 
     resolveFirstFetch?.();
     await firstBatch;
@@ -695,6 +697,73 @@ describe('downloadTrack', () => {
     expect(await cancelOnly).toBe(false);
     expect(mockDesktopRemove).toHaveBeenCalledWith('C:\\Music\\Griffin\\songs\\Artist - Race Track.orphan.m4a');
     expect(useDownloads.getState().downloaded['vid-save-race']).toBeUndefined();
+  });
+
+  it('shows localized Korean 해요체 toasts for download lifecycle, failure, and removal', async () => {
+    const mp4Bytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41]);
+    mockAddonStreamFor.mockResolvedValue(null);
+    mockLookupLyrics.mockResolvedValue(null);
+    mockFetchTrackAudio.mockResolvedValue({
+      bytes: mp4Bytes.buffer.slice(0),
+      musicVideo: false,
+      mime: 'audio/mp4',
+    });
+
+    try {
+      setLocale('ko');
+      await downloadTrack(track);
+      expect(mockToast).toHaveBeenCalledWith('“Never Gonna Give You Up” 다운로드하고 있어요…');
+      expect(mockToast).toHaveBeenCalledWith(
+        '“Rick Astley - Never Gonna Give You Up” 다운로드를 완료했어요',
+        expect.objectContaining({ label: '보기' }),
+        5000,
+      );
+
+      mockToast.mockClear();
+      await removeDownloadedTrack(track.videoId);
+      expect(mockToast).toHaveBeenCalledWith('다운로드를 제거했어요');
+
+      // Failure toast + failure status label
+      mockToast.mockClear();
+      mockFetchTrackAudio.mockRejectedValueOnce(new Error('network boom'));
+      await downloadTrack(track);
+      expect(mockToast).toHaveBeenCalledWith('이 곡을 다운로드하지 못했어요');
+      expect(useDownloads.getState().failed[track.videoId]).toBe('다운로드 실패');
+
+      // Album batch start, completion, already downloaded, partial completion, and removal
+      mockToast.mockClear();
+      const albumTracks: Track[] = [
+        { ...track, videoId: 'ko-alb-1', title: 'Song 1', index: 1 },
+        { ...track, videoId: 'ko-alb-2', title: 'Song 2', index: 2 },
+      ];
+      await downloadAlbum('MPREb_KO', 'Whenever You Need Somebody', albumTracks);
+      expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 2곡을 다운로드하고 있어요…');
+      expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 다운로드를 완료했어요');
+
+      mockToast.mockClear();
+      await downloadAlbum('MPREb_KO', 'Whenever You Need Somebody', albumTracks);
+      expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 다운로드는 이미 완료됐어요');
+
+      mockToast.mockClear();
+      await removeAlbumDownloads('Whenever You Need Somebody', albumTracks);
+      expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 다운로드를 제거했어요');
+
+      // Partial album completion
+      mockToast.mockClear();
+      mockFetchTrackAudio
+        .mockResolvedValueOnce({ bytes: mp4Bytes.buffer.slice(0), musicVideo: false, mime: 'audio/mp4' })
+        .mockRejectedValueOnce(new Error('second failed'));
+      await downloadAlbum('MPREb_PARTIAL', 'Partial Album', albumTracks);
+      expect(mockToast).toHaveBeenCalledWith('“Partial Album” 2곡 중 1곡을 다운로드했어요');
+
+      // English locale stays supported via i18n
+      mockToast.mockClear();
+      setLocale('en');
+      await removeDownloadedTrack('ko-alb-1');
+      expect(mockToast).toHaveBeenCalledWith('Removed download');
+    } finally {
+      setLocale('ko');
+    }
   });
 });
 
