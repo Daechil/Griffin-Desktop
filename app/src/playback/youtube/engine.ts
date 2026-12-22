@@ -443,6 +443,7 @@ export class YouTubeEngine {
             return await this.playLocal(videoId, local, meta, startSec, autoplay, generation, started);
           } catch (error) {
             if (error instanceof SupersededError) throw error;
+            this.checkCurrent(generation); // GRIFFIN
             this.clearLocalAudio();
             if (videoId.startsWith('disk:')) {
               throw new UnplayableError(`Couldn’t play downloaded file (${describe(error)})`);
@@ -523,6 +524,7 @@ export class YouTubeEngine {
         try {
           resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
         } catch (error) {
+          this.checkCurrent(generation); // GRIFFIN
           if (premiumRoute) {
             leavePremiumRoute(describe(error));
             attempt = -1;
@@ -571,6 +573,7 @@ export class YouTubeEngine {
           return track;
         } catch (error) {
           if (error instanceof SupersededError) throw error;
+          this.checkCurrent(generation); // GRIFFIN
           lastError = error;
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
@@ -591,6 +594,10 @@ export class YouTubeEngine {
     }
   }
 
+  /**
+   * GRIFFIN: also asked of every failed load, before it is held against its source: a stop or another
+   * load ends one with the player's own error (LOAD_INTERRUPTED), or none until its timeout.
+   */
   private checkCurrent(generation: number) {
     if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
   }
@@ -669,6 +676,7 @@ export class YouTubeEngine {
           return track;
         } catch (error) {
           if (error instanceof SupersededError) throw error;
+          this.checkCurrent(generation); // GRIFFIN
           lastErr = error;
         }
       }
@@ -910,22 +918,26 @@ export class YouTubeEngine {
 
   /** Merges or cuts over to [stream] where the track is. Back to YouTube, for good this launch, if it won't play. */
   private async swapIn(videoId: string, meta: TrackMeta, stream: ResolvedAddonStream): Promise<'swapped' | 'merged' | 'stopped'> {
+    // GRIFFIN: a stop or another load meanwhile ends the upgrade, with nothing noted or started.
+    const before = this.generation;
     const preferExclusiveCutover = isEligibleAddonStreamForExclusive(stream) && (await isExclusiveAudioRequested());
     if (preferExclusiveCutover) {
       const transitioned = await this.smoothSwapToExclusive(videoId, meta, stream, this.generation);
       if (transitioned) return this.exclusiveSession ? 'merged' : 'stopped';
     }
+    if (before !== this.generation) return 'stopped';
     if (this.onMergeSource) {
       const merged = await this.onMergeSource(videoId, meta, stream);
       if (merged === 'merged') {
         this.onYouTube = null;
         return 'merged';
       }
-      if (merged === 'cancelled') return 'stopped';
+      if (merged === 'cancelled' || before !== this.generation) return 'stopped';
       if (merged === 'failed') {
         noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
         noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
         const fallback = await addonStreamFor(targetOf(meta, videoId), this.trackAbort?.signal).catch(() => null);
+        if (before !== this.generation) return 'stopped';
         if (fallback) {
           return this.swapIn(videoId, meta, fallback);
         }
@@ -976,7 +988,7 @@ export class YouTubeEngine {
           this.onRecovered(track);
           return 'swapped';
         } catch (fallbackErr) {
-          if (fallbackErr instanceof SupersededError) return 'stopped';
+          if (fallbackErr instanceof SupersededError || generation !== this.generation) return 'stopped';
           noteSessionSourceFailed(targetOf(meta, videoId), next.configId);
           noteLosslessMiss(videoId, { kind: 'source_error', sourceName: next.sourceName });
         }
@@ -1154,6 +1166,7 @@ export class YouTubeEngine {
         }
       } catch (err) {
         if (err instanceof SupersededError) throw err;
+        this.checkCurrent(generation); // GRIFFIN
         trackLog.w(`WASAPI Exclusive preload failed (${describe(err)}); falling back to Shaka`, key);
       }
     }
