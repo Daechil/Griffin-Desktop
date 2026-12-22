@@ -713,6 +713,163 @@ it('startRadio reverts the queue and rejects when the request fails', async () =
   expect(loads).toEqual([]);
 });
 
+describe('user rows queued while a radio loads or runs', () => {
+  it.each(['empty', 'failed'] as const)(
+    'are kept directly behind the current song on %s radio, Play next first, comparing entryId',
+    async (outcome) => {
+      await playList('a', 'b', 'c');
+      const pending = usePlayer.getState().startRadio(track('x'));
+      (await loading('x')).answer();
+      await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+
+      // Add a song already in the old queue ('b') plus 'q1', then Play next 'n1'.
+      usePlayer.getState().addToQueue([track('q1'), track('b')]);
+      usePlayer.getState().playNext([track('n1')]);
+      // Simulate an AutoPlay row arriving before revert; it must still be dropped.
+      usePlayer.setState((s) => ({
+        queue: [...s.queue, { entryId: 'ap-1', track: track('ap1'), tier: 'autoplay', source: { title: 'x Radio', type: 'radio', id: 'RDAMVMx' } }],
+      }));
+
+      if (outcome === 'empty') radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+      else radio.answer!.reject(new Error('offline'));
+      await expect(pending).rejects.toThrow();
+
+      expect(usePlayer.getState().radioActive).toBe(false);
+      expect(queued()).toEqual(['x', 'n1', 'q1', 'b', 'b', 'c']);
+      expect(usePlayer.getState().queue.map((e) => e.tier)).toEqual(['context', 'user', 'user', 'user', 'context', 'context']);
+      const ids = usePlayer.getState().queue.map((e) => e.entryId);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(loads).toEqual([]);
+    },
+  );
+
+  it('are kept on stopRadio while loading and after the station loads, dropping station and AutoPlay rows', async () => {
+    // 1) stopRadio while loading (already playing 'a' -> matchIdx = 0)
+    await playList('a', 'b', 'c');
+    const pending = usePlayer.getState().startRadio(track('a'));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    usePlayer.getState().addToQueue([track('q1'), track('b')]);
+    usePlayer.getState().playNext([track('n1')]);
+
+    usePlayer.getState().stopRadio();
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(usePlayer.getState().index).toBe(0);
+    expect(queued()).toEqual(['a', 'n1', 'q1', 'b', 'b', 'c']);
+    const loadIds = usePlayer.getState().queue.map((e) => e.entryId);
+    expect(new Set(loadIds).size).toBe(loadIds.length);
+    // Late answer after stopRadio must stay a silent no-op.
+    answerRadio('late');
+    await expect(pending).resolves.toBeUndefined();
+    expect(queued()).toEqual(['a', 'n1', 'q1', 'b', 'b', 'c']);
+
+    // 2) stopRadio after station loaded (with station rows and AutoPlay rows)
+    await playList('a', 'b', 'c');
+    radio.answer = null;
+    const loaded = usePlayer.getState().startRadio(track('x'));
+    (await loading('x')).answer();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    radio.answer!.resolve({
+      candidates: [
+        { track: track('r1'), isVideo: false },
+        { track: track('r2'), isVideo: false },
+      ],
+      seedIsVideo: false,
+    });
+    await loaded;
+    usePlayer.getState().addToQueue([track('q1')]);
+    usePlayer.getState().playNext([track('n1')]);
+    usePlayer.setState((s) => ({
+      queue: [...s.queue, { entryId: 'ap-2', track: track('ap2'), tier: 'autoplay', source: { title: 'x Radio', type: 'radio', id: 'RDAMVMx' } }],
+    }));
+
+    usePlayer.getState().stopRadio();
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(usePlayer.getState().index).toBe(0);
+    expect(queued()).toEqual(['x', 'n1', 'q1', 'b', 'c']);
+    expect(usePlayer.getState().queue.map((e) => e.tier)).toEqual(['context', 'user', 'user', 'context', 'context']);
+  });
+
+  it('fit shuffle canonical so turning shuffle off loses nothing and doubles nothing (empty and stopRadio)', async () => {
+    // 1) Empty answer while shuffle is ON (with a pre-radio user row too)
+    await playList('a', 'b', 'c', 'd');
+    usePlayer.getState().addToQueue([track('uOld')]);
+    usePlayer.getState().toggleShuffle();
+    const shuffledContext = queued().slice(2);
+
+    const pending = usePlayer.getState().startRadio(track('x'));
+    (await loading('x')).answer();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    usePlayer.getState().addToQueue([track('q1'), track('b')]);
+    usePlayer.getState().playNext([track('n1')]);
+    radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+    await expect(pending).rejects.toThrow();
+
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['x', 'n1', 'q1', 'b', 'uOld', ...shuffledContext]);
+
+    usePlayer.getState().toggleShuffle();
+    expect(queued()).toEqual(['x', 'n1', 'q1', 'b', 'uOld', 'b', 'c', 'd']);
+    const afterEmptyIds = usePlayer.getState().queue.map((e) => e.entryId);
+    expect(new Set(afterEmptyIds).size).toBe(afterEmptyIds.length);
+
+    // 2) stopRadio while shuffle is ON
+    await playList('a', 'b', 'c', 'd');
+    usePlayer.getState().toggleShuffle();
+    const shuffled2 = queued().slice(1);
+    radio.answer = null;
+    const p2 = usePlayer.getState().startRadio(track('x'));
+    (await loading('x')).answer();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    usePlayer.getState().addToQueue([track('q2')]);
+    usePlayer.getState().playNext([track('n2')]);
+
+    usePlayer.getState().stopRadio();
+    answerRadio('late2');
+    await expect(p2).resolves.toBeUndefined();
+    expect(queued()).toEqual(['x', 'n2', 'q2', ...shuffled2]);
+
+    usePlayer.getState().toggleShuffle();
+    expect(queued()).toEqual(['x', 'n2', 'q2', 'b', 'c', 'd']);
+    const afterStopIds = usePlayer.getState().queue.map((e) => e.entryId);
+    expect(new Set(afterStopIds).size).toBe(afterStopIds.length);
+  });
+
+  it('are kept across a nested empty radio and a subsequent stopRadio', async () => {
+    await playList('origA', 'origB');
+    const first = usePlayer.getState().startRadio(track('origA'));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    radio.answer!.resolve({
+      candidates: [
+        { track: track('r1'), isVideo: false },
+        { track: track('r2'), isVideo: false },
+      ],
+      seedIsVideo: false,
+    });
+    await first;
+    usePlayer.getState().addToQueue([track('u1')]);
+    expect(queued()).toEqual(['origA', 'u1', 'r1', 'r2']);
+
+    radio.answer = null;
+    const second = usePlayer.getState().startRadio(track('x'));
+    (await loading('x')).answer();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    usePlayer.getState().addToQueue([track('q2')]);
+    usePlayer.getState().playNext([track('n2')]);
+    radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+    await expect(second).rejects.toThrow();
+
+    expect(usePlayer.getState().radioActive).toBe(true);
+    expect(queued()).toEqual(['x', 'n2', 'q2', 'u1', 'r1', 'r2']);
+    expect(loads).toEqual([]);
+
+    usePlayer.getState().stopRadio();
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['x', 'n2', 'q2', 'u1', 'origB']);
+    const finalIds = usePlayer.getState().queue.map((e) => e.entryId);
+    expect(new Set(finalIds).size).toBe(finalIds.length);
+  });
+});
+
 it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and retries after network failures with growing pauses', async () => {
   let now = Date.now() + 60_000;
   const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);

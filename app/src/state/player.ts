@@ -934,8 +934,9 @@ const canExtendQueue = () => !isRemote() && !inParty();
 let loadToken = 0;
 /** Canonical positions of the queue before shuffle, for turning it off again. */
 let canonical: Map<string, number> | null = null;
+type RadioSnapshot = { queue: QueueEntry[]; index: number; canonical: Map<string, number> | null };
 /** Snapshot of the queue before Start Radio replaced it, so cancelling radio restores the normal queue. */
-let radioRestore: { queue: QueueEntry[]; index: number; canonical: Map<string, number> | null } | null = null;
+let radioRestore: RadioSnapshot | null = null;
 let radioToken = 0;
 
 export const usePlayer = create<PlayerState>()((set, get) => ({
@@ -1002,13 +1003,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       return;
     }
     // GRIFFIN: snapshot pre-press state so an empty or failed station puts the queue, radioActive, radioRestore and canonical back without restarting the playing track.
-    const prevQueue = before.queue;
-    const prevIndex = before.index;
-    const prevCanonical = canonical;
+    const prevSnapshot: RadioSnapshot | null =
+      before.queue.length > 0 ? { queue: before.queue, index: before.index, canonical } : null;
     const prevRadioActive = before.radioActive;
     const prevRadioRestore = radioRestore;
-    if (!before.radioActive && before.queue.length > 0 && before.index >= 0) {
-      radioRestore = { queue: before.queue, index: before.index, canonical };
+    if (!before.radioActive && prevSnapshot && before.index >= 0) {
+      radioRestore = prevSnapshot;
     }
     const alreadyPlaying = before.queue[before.index]?.track.videoId === track.videoId;
     if (alreadyPlaying) {
@@ -1025,28 +1025,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       return myRadioToken === radioToken && now.radioActive && now.queue[now.index]?.track.videoId === track.videoId;
     };
     const revert = () => {
-      const now = get();
-      const current = now.queue[now.index] ?? null;
-      canonical = prevCanonical;
       radioRestore = prevRadioRestore;
-      if (prevQueue.length > 0) {
-        const matchIdx = current
-          ? prevQueue.findIndex((e) => e.entryId === current.entryId || e.track.videoId === current.track.videoId)
-          : -1;
-        if (matchIdx >= 0) {
-          set({ queue: prevQueue, index: matchIdx, radioActive: prevRadioActive });
-          intent();
-          return;
-        }
-        if (current) {
-          const tail = prevQueue.slice(prevIndex + 1).filter((e) => e.entryId !== current.entryId);
-          set({ queue: [current, ...tail], index: 0, radioActive: prevRadioActive });
-          intent();
-          return;
-        }
-      }
-      set({ radioActive: prevRadioActive });
-      intent();
+      restoreQueueFromRadio(prevSnapshot, prevRadioActive);
     };
     try {
       const { fetchRadio } = await import('@/data/music/api');
@@ -1078,32 +1058,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     radioToken++;
     const saved = radioRestore;
     radioRestore = null;
-    const { queue, index, nowPlaying } = get();
-    const current = queue[index] ?? null;
-
-    if (saved && saved.queue.length > 0) {
-      canonical = saved.canonical;
-      const matchIdx = current
-        ? saved.queue.findIndex((e) => e.entryId === current.entryId || e.track.videoId === current.track.videoId)
-        : nowPlaying
-          ? saved.queue.findIndex((e) => e.track.videoId === nowPlaying.videoId)
-          : -1;
-      if (matchIdx >= 0) {
-        set({ queue: saved.queue, index: matchIdx, radioActive: false });
-        intent();
-        return;
-      }
-      if (current) {
-        const tail = saved.queue.slice(saved.index + 1).filter((e) => e.entryId !== current.entryId);
-        set({ queue: [current, ...tail], index: 0, radioActive: false });
-        intent();
-        return;
-      }
-    }
-
-    const filtered = queue.filter((e, i) => i <= index || e.source?.type !== 'radio');
-    set({ queue: filtered, radioActive: false });
-    intent();
+    restoreQueueFromRadio(saved, false);
   },
 
   async playVideo(videoId, hint = {}) {
@@ -1421,6 +1376,92 @@ if (import.meta.env.DEV) {
 
 function positions(queue: readonly QueueEntry[]): Map<string, number> {
   return new Map(queue.map((e, i) => [e.entryId, i]));
+}
+
+/**
+ * GRIFFIN: builds a fresh shuffle canonical map fitting [resultQueue] 1-to-1 so newly
+ * added user rows stay ahead of older user rows in their order, saved rows keep their
+ * pre-shuffle order, and turning shuffle off loses nothing and doubles nothing.
+ */
+function fitCanonical(
+  resultQueue: readonly QueueEntry[],
+  addedUser: readonly QueueEntry[],
+  savedCanonical: ReadonlyMap<string, number> | null,
+): Map<string, number> | null {
+  if (!savedCanonical) return null;
+  const addedRank = new Map(addedUser.map((e, i) => [e.entryId, i]));
+  let maxSaved = -1;
+  for (const pos of savedCanonical.values()) if (pos > maxSaved) maxSaved = pos;
+  const base = addedUser.length;
+  let extra = base + maxSaved + 1;
+  const next = new Map<string, number>();
+  for (const entry of resultQueue) {
+    const addedAt = addedRank.get(entry.entryId);
+    if (addedAt !== undefined) {
+      next.set(entry.entryId, addedAt);
+    } else {
+      const savedAt = savedCanonical.get(entry.entryId);
+      next.set(entry.entryId, savedAt !== undefined ? base + savedAt : extra++);
+    }
+  }
+  return next;
+}
+
+/**
+ * GRIFFIN: shared restore path for `startRadio` revert and `stopRadio`.
+ * Puts [saved] back while keeping upcoming `tier === 'user'` rows the listener
+ * queued directly behind the current track (in order, "Play next" first,
+ * deduplicated by `entryId`), dropping station and AutoPlay rows.
+ */
+function restoreQueueFromRadio(saved: RadioSnapshot | null, radioActive: boolean): void {
+  const { queue, index, nowPlaying, shuffle } = usePlayer.getState();
+  const current = index >= 0 ? (queue[index] ?? null) : null;
+  const addedUser = index >= 0 ? queue.slice(index + 1).filter((e) => e.tier === 'user') : [];
+
+  if (saved && saved.queue.length > 0) {
+    const byEntry = current ? saved.queue.findIndex((e) => e.entryId === current.entryId) : -1;
+    const matchIdx =
+      byEntry >= 0
+        ? byEntry
+        : current
+          ? saved.queue.findIndex((e) => e.track.videoId === current.track.videoId)
+          : nowPlaying
+            ? saved.queue.findIndex((e) => e.track.videoId === nowPlaying.videoId)
+            : -1;
+
+    if (matchIdx >= 0 || current) {
+      const head = matchIdx >= 0 ? saved.queue.slice(0, matchIdx + 1) : [current!];
+      const nextIndex = matchIdx >= 0 ? matchIdx : 0;
+      const rawTail = matchIdx >= 0 ? saved.queue.slice(matchIdx + 1) : saved.queue.slice(saved.index + 1);
+      const seen = new Set(head.map((e) => e.entryId));
+      const keptAdded: QueueEntry[] = [];
+      for (const entry of addedUser) {
+        if (!seen.has(entry.entryId)) {
+          seen.add(entry.entryId);
+          keptAdded.push(entry);
+        }
+      }
+      const keptTail: QueueEntry[] = [];
+      for (const entry of rawTail) {
+        if (!seen.has(entry.entryId)) {
+          seen.add(entry.entryId);
+          keptTail.push(entry);
+        }
+      }
+      const nextQueue = [...head, ...keptAdded, ...keptTail];
+      canonical = shuffle ? fitCanonical(nextQueue, keptAdded, saved.canonical) : null;
+      usePlayer.setState({ queue: nextQueue, index: nextIndex, radioActive });
+      intent();
+      return;
+    }
+  }
+
+  const filtered = queue.filter(
+    (e, i) => i <= index || e.tier === 'user' || (e.tier !== 'autoplay' && e.source?.type !== 'radio'),
+  );
+  canonical = shuffle ? fitCanonical(filtered, addedUser, saved?.canonical ?? null) : null;
+  usePlayer.setState({ queue: filtered, radioActive });
+  intent();
 }
 
 /**
