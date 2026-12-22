@@ -95,7 +95,8 @@ function qualitySubtitle(input: AudioPipelineInput): string {
               : (stream.codec ?? t('pipeline.audio'));
 
   const details: string[] = [];
-  if (stream.bitDepth) details.push(`${stream.bitDepth}-bit`);
+  // GRIFFIN: as the Bit Depth row: a lossy stream has none, whatever its source reports.
+  if (stream.bitDepth && isLosslessCodec(stream.codec, stream.bitDepth) !== false) details.push(`${stream.bitDepth}-bit`);
   else if (stream.codec && tierName !== stream.codec) details.push(stream.codec);
   if (stream.sampleRateHz) details.push(formatSampleRate(stream.sampleRateHz));
 

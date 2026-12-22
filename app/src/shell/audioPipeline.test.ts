@@ -78,6 +78,15 @@ describe('buildAudioPipeline', () => {
     expect(dsp.find((r) => r.label === '지연 시간')?.value).toBe('32 ms');
   });
 
+  it.each([
+    ['AAC', '고음질 · AAC · 44.1 kHz'],
+    ['FLAC', 'Lossless · 16-bit · 44.1 kHz'],
+  ])('names a bit depth under the title only for lossless audio (%s)', (codec, subtitle) => {
+    const { nowPlaying } = makeInput();
+    const stream = { ...nowPlaying!.stream!, codec, bitDepth: 16, bitrateKbps: 320, sampleRateHz: 44100 };
+    expect(buildAudioPipeline(makeInput({ nowPlaying: { ...nowPlaying!, stream } })).subtitle).toBe(subtitle);
+  });
+
   it('computes Hi-Res Lossless PCM rate and flags sample-rate mismatch', () => {
     const model = buildAudioPipeline(
       makeInput({
