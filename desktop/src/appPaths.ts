@@ -14,18 +14,62 @@ export function isDevPaths(): boolean {
 export const DEV = isDevPaths();
 
 const MUSIC_DIR_SWITCH = '--music-dir';
+const WIN_DRIVE_ROOT_RE = /^[a-zA-Z]:[\\/]/;
+const WIN_UNC_ROOT_RE = /^\\\\[^\\/]+\\[^\\/]+/;
+
+function isValidMusicDir(dir: string, platform: NodeJS.Platform): boolean {
+  if (!dir) return false;
+  if (platform === 'win32') return WIN_DRIVE_ROOT_RE.test(dir) || WIN_UNC_ROOT_RE.test(dir);
+  return isAbsolute(dir);
+}
 
 /**
- * GRIFFIN: the Music directory, or `--music-dir=<absolute path>` so tests can
- * redirect every write. A switch that can't be honoured throws: falling back
- * would write to the user's real folder.
+ * GRIFFIN: parses `--music-dir=<absolute path>` from argv (stopping at `--`).
+ * On Windows requires a drive root (`C:\...`) or UNC path (`\\server\share...`).
+ * Throws on any malformed switch so we never silently fall back to the real Music folder.
  */
+export function parseMusicDirArg(argv: readonly string[], platform: NodeJS.Platform = process.platform): string | null {
+  let matched: string | null = null;
+  for (const arg of argv) {
+    if (arg === '--') break;
+    if (arg !== MUSIC_DIR_SWITCH && !arg.startsWith(`${MUSIC_DIR_SWITCH}=`)) continue;
+    const dir = arg.slice(MUSIC_DIR_SWITCH.length + 1);
+    if (!isValidMusicDir(dir, platform)) {
+      const detail = platform === 'win32' ? ' (drive root or UNC on Windows)' : '';
+      throw new Error(`${MUSIC_DIR_SWITCH}=<path> needs an absolute path${detail}`);
+    }
+    matched = dir;
+  }
+  return matched;
+}
+
+/**
+ * GRIFFIN: validates `--music-dir` once at startup before any config read/write.
+ * Logs one clear error line and exits non-zero if invalid.
+ */
+export function assertValidMusicDirAtStartup(
+  argv: readonly string[] = process.argv,
+  io: { logError: (msg: string) => void; exit: (code: number) => void } = {
+    logError: (msg) => console.error(msg),
+    exit: (code) => {
+      app.exit(code);
+      process.exit(code);
+    },
+  },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  try {
+    parseMusicDirArg(argv, platform);
+    return true;
+  } catch (error) {
+    io.logError(`${GRIFFIN_BRAND.appName}: ${error instanceof Error ? error.message : String(error)}`);
+    io.exit(1);
+    return false;
+  }
+}
+
 function musicDir(): string {
-  const arg = process.argv.find((a) => a === MUSIC_DIR_SWITCH || a.startsWith(`${MUSIC_DIR_SWITCH}=`));
-  if (arg === undefined) return app.getPath('music');
-  const dir = arg.slice(MUSIC_DIR_SWITCH.length + 1);
-  if (!isAbsolute(dir)) throw new Error(`${MUSIC_DIR_SWITCH}=<path> needs an absolute path`);
-  return dir;
+  return parseMusicDirArg(process.argv) ?? app.getPath('music');
 }
 
 /** The app's own folder in the user's Music directory. */

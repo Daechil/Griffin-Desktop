@@ -16,7 +16,7 @@ import { installEngine, type RequestContext } from './dnr';
 import { releaseMemoryWhileHidden } from './memory';
 import { attachTrayWindow, closeToTray, flushDesktopSettings, onDesktopLanguageChange, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
 import { setUpThumbar, type ThumbarController } from './thumbar';
-import { ensureAppFolders } from './appPaths';
+import { assertValidMusicDirAtStartup, ensureAppFolders } from './appPaths';
 import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
 import { configFlush, configGet, configSet } from './configStore';
 import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './playbackStore';
@@ -111,6 +111,9 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 // decodes that an otherwise quiet music player can leave uncollected for
 // minutes. Measured: 273 MB → 123 MB in the page's process.
 app.commandLine.appendSwitch('js-flags', '--expose-gc');
+
+// GRIFFIN: validate --music-dir once at startup before any config read/write so an invalid switch fails fast.
+assertValidMusicDirAtStartup();
 
 // GRIFFIN: keep app identity, AppUserModelId and userData (%APPDATA%\Griffin) separate from BitChord-PC,
 // while honoring an explicit --user-data-dir command-line override.
