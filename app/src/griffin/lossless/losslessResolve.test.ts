@@ -951,25 +951,32 @@ describe('losslessResolve', () => {
     });
 
     it('keeps the old recording and at least its quality across 2500 seeded catalogues', async () => {
-      let seed = 73821;
-      const next = (n: number) => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) >>> 8) % n;
-      const generate = (provider: LosslessProviderId) => Array.from({ length: 1 + next(3) }, (_, i) => {
-        const quality = provider === 'tidal' ? 0 : next(3);
-        return row(provider + i, next(2) ? 'Alpha' : 'Beta', quality ? 24 : 16, quality === 2 ? 96000 : 44100, next(2) ? title : 'Song');
-      });
-      for (let i = 0; i < 2500; i++) {
-        const rows = { tidal: generate('tidal'), qobuz: generate('qobuz') };
-        const { picked, order } = await run(rows.qobuz, rows.tidal, next(2) ? 'tidal' : 'qobuz');
-        // All rows open and have identical duration. The old resolver opened the first ranked row per provider.
-        const old = selectBestAvailable(order.map((id) => {
-          const match = preferredRows(rankedForSource(rows[id], target), () => 1)[0]!;
-          return { match, stream: { format: format(match.candidate) } };
-        }))!;
-        if (!picked?.match || !canCompareQualityWith(picked.match, old.match) || isBetter(old.stream.format, picked.format)) {
-          throw new Error(JSON.stringify({ i, order, rows, expected: old.match.candidate.id, actual: picked?.trackId }));
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+      try {
+        let seed = 73821;
+        const next = (n: number) => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) >>> 8) % n;
+        const generate = (provider: LosslessProviderId) => Array.from({ length: 1 + next(3) }, (_, i) => {
+          const quality = provider === 'tidal' ? 0 : next(3);
+          return row(provider + i, next(2) ? 'Alpha' : 'Beta', quality ? 24 : 16, quality === 2 ? 96000 : 44100, next(2) ? title : 'Song');
+        });
+        for (let i = 0; i < 2500; i++) {
+          const rows = { tidal: generate('tidal'), qobuz: generate('qobuz') };
+          const { picked, order } = await run(rows.qobuz, rows.tidal, next(2) ? 'tidal' : 'qobuz');
+          // All rows open and have identical duration. The old resolver opened the first ranked row per provider.
+          const old = selectBestAvailable(order.map((id) => {
+            const match = preferredRows(rankedForSource(rows[id], target), () => 1)[0]!;
+            return { match, stream: { format: format(match.candidate) } };
+          }))!;
+          if (!picked?.match || !canCompareQualityWith(picked.match, old.match) || isBetter(old.stream.format, picked.format)) {
+            throw new Error(JSON.stringify({ i, order, rows, expected: old.match.candidate.id, actual: picked?.trackId }));
+          }
         }
+      } finally {
+        debugSpy.mockRestore();
+        logSpy.mockRestore();
       }
-    });
+    }, 30_000);
   });
 
   it('preserves identical final choice across Tidal/Qobuz quality table while cutting unnecessary broker calls (D3)', async () => {
