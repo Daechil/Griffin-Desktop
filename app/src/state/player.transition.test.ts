@@ -10,6 +10,8 @@ import { PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
 import { deferred, type Deferred } from '@/testing/deferred';
 import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
 
+/** Lets the test have a playing song's better source found, as its engine does. */
+const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string> }[]);
 /** Every load waits here for the test to answer it. */
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
@@ -19,7 +21,10 @@ const fetchAudioVersion = vi.hoisted(() => vi.fn());
 
 vi.mock('@/playback/youtube/engine', () => ({
   YouTubeEngine: class {
-    constructor(private readonly audio: HTMLAudioElement) {}
+    constructor(readonly audio: HTMLAudioElement) {
+      engines.push(this);
+    }
+    loadAddonStream = async (videoId: string) => ({ videoId, durationSec: 100 });
     load(videoId: string) {
       const done = deferred<LoadedTrack>();
       loads.push({ videoId, audio: this.audio, done });
@@ -29,6 +34,7 @@ vi.mock('@/playback/youtube/engine', () => ({
     isExclusiveActive = () => false;
     isPaused = () => false;
     promotePrefetched = () => {};
+    seekControl = () => {};
     durationSec = () => 100;
     currentTimeSec = () => 0;
   },
@@ -213,6 +219,88 @@ describe('a crossfade whose next song is still loading', () => {
     next.answer();
     await vi.waitFor(() => expect(playing()).toBe('b'));
     expect(queued()).toEqual(['a', 'b']);
+  });
+});
+
+describe('a next song already prefetched', () => {
+  /** Plays a with b ready on the second deck, then lets AutoMix load b there for itself. */
+  const automixTakesOver = async () => {
+    const audio = await playList('a', 'b', 'c');
+    await untilPrefetch();
+    (await loading('b')).answer();
+    await settle();
+    usePlayer.setState({ automix: true });
+    await karaokeRoute();
+    const loaded = automix.host!.loadBack('b');
+    (await loading('b')).answer();
+    expect(await loaded).toBe(true);
+    return audio;
+  };
+
+  const waysOut: [string, () => void][] = [
+    ['AutoMix is turned off', () => usePlayer.getState().setAutomix(false)],
+    ['Crossfade is chosen instead', () => usePlayer.getState().setCrossfade(5)],
+    ['a party is opened', enterParty],
+    ['the listener seeks', () => usePlayer.getState().seek(10)],
+  ];
+
+  it.each(waysOut)('is loaded again for “next” once AutoMix had its deck and %s', async (_, end) => {
+    await automixTakesOver();
+    end();
+    usePlayer.getState().next();
+    (await loading('b')).answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+    expect(playing()).toBe('b');
+  });
+
+  it('is prefetched again when AutoMix is turned off, and that one plays', async () => {
+    await automixTakesOver();
+    usePlayer.getState().setAutomix(false);
+    await untilPrefetch();
+    (await loading('b')).answer();
+    await settle();
+    usePlayer.getState().next();
+    await vi.waitFor(() => expect(playing()).toBe('b'));
+    expect(loads).toEqual([]);
+  });
+
+  it('is loaded, paused, when AutoMix had its deck and playback stops after this song', async () => {
+    const audio = await automixTakesOver();
+    const done = vi.fn();
+    setStopAfterTrack(done);
+    audio.dispatchEvent(new Event('ended'));
+    (await loading('b')).answer();
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(usePlayer.getState().status).toBe('paused');
+  });
+
+  it('is loaded again once the playing one was buffered anew', async () => {
+    await playList('a', 'b');
+    await untilPrefetch();
+    (await loading('b')).answer();
+    await settle();
+    usePlayer.setState({ status: 'paused' });
+    void prefetchRestoredTrack();
+    (await loading('a')).answer();
+    await settle();
+    usePlayer.getState().next();
+    await loading('b');
+  });
+
+  it('is left alone by a source merge the listener ended', async () => {
+    const audio = await playList('a', 'b');
+    engines.find((e) => e.audio !== audio)!.audio.currentTime = 0;
+    const merge = engines.find((e) => e.audio === audio)!.onMergeSource!('a', {}, { format: {}, sourceName: 'test' });
+    await settle();
+    usePlayer.getState().seek(10);
+    await untilPrefetch();
+    const next = await loading('b');
+    next.answer();
+    await settle();
+    stopped.length = 0;
+    next.audio.dispatchEvent(new Event('seeked'));
+    expect(await merge).toBe('cancelled');
+    expect(stopped).toEqual([]);
   });
 });
 

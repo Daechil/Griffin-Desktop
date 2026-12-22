@@ -516,6 +516,8 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
           return queued(entry);
         },
         loadBack: async (videoId) => {
+          // GRIFFIN: a prefetch made before AutoMix came on is gone from this deck now, ready or not.
+          cancelNextPrefetch(false);
           const back = all[1 - active]!;
           back.gain = 1;
           applyVolumes();
@@ -2146,12 +2148,8 @@ async function swapSourceUpgrade(
     await waitForAudioSeek(back.audio, front.audio.currentTime);
   }
 
-  if (!fade || fade.token !== token || !decks || decks[active] !== front) {
-    back.gain = 1;
-    void back.engine.stop().catch(() => {});
-    applyVolumes();
-    return 'cancelled';
-  }
+  // GRIFFIN: whoever ended the merge emptied this deck then; the next song may be on it by now.
+  if (!fade || fade.token !== token || !decks || decks[active] !== front) return 'cancelled';
 
   const stillPlaying = !front.audio.paused;
   if (stillPlaying) {
@@ -2701,6 +2699,7 @@ export async function prefetchRestoredTrack(): Promise<void> {
     const all = await getDecks();
     if (token !== loadToken) return;
     const deck = all[active]!;
+    cancelNextPrefetch(false);
     all[1 - active]!.engine.stop().catch(() => {});
     deck.gain = 1;
     deck.audio.muted = false;
