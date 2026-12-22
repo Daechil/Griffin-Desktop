@@ -690,16 +690,20 @@ describe('what is said about a phone', () => {
   afterEach(() => setLocale('ko'));
 
   it.each([
-    ['ko', 'Phone에서 재생 중', '이 컴퓨터에서 재생할 수 없는 곡이에요', 'Phone에서 재생할 수 없는 곡이에요', 'Phone에 연결하지 못했어요', 'Phone에서 듣던 음악을 여기에서 재생해요', 'Local은(는) 휴대폰에서만 쓸 수 있어요'],
-    ['en', 'Playing from Phone', 'That track can’t play on this computer', 'That track can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
-  ] as const)('is in the app’s language (%s)', async (locale, from, notHere, notThere, unreachable, here, phoneOnly) => {
+    ['ko', 'Phone에서 재생 중', '이 컴퓨터에서 재생할 수 없는 곡이에요', 'Phone에서 재생하지 못했고, 보이던 곡은 이 컴퓨터에서도 재생할 수 없어요', 'Phone에서 재생할 수 없는 곡이에요', 'Phone에 연결하지 못했어요', 'Phone에서 듣던 음악을 여기에서 재생해요', 'Local은(는) 휴대폰에서만 쓸 수 있어요'],
+    ['en', 'Playing from Phone', 'That track can’t play on this computer', 'That track can’t play on Phone, and the one shown can’t play here', 'That track can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
+  ] as const)('is in the app’s language (%s)', async (locale, from, notHere, neither, notThere, unreachable, here, phoneOnly) => {
     setLocale(locale);
     await transferTo('phone');
     expect(playingFrom()).toBe(from);
     useConnect.setState({ snapshot: { devices: [{ ...phone, state: { ...phone.state!, track: { id: 'local:file', title: 'file' } } }] } as never });
     takeBack();
     expect(said()).toBe(notHere);
-    network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never);
+    refuses();
+    expect(said()).toBe(neither);
+    useConnect.setState({ snapshot: { devices: [phone] } as never });
+    await transferTo('phone');
+    refuses();
     expect(said()).toBe(notThere);
     usePlayer.setState({ queue: [{ entryId: 'e', track: track('a'), tier: 'context', source }] as never, index: 0 });
     network.reachable = false;

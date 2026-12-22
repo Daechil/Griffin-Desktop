@@ -231,8 +231,9 @@ function playableOf(device: ConnectDevice): ReturnType<typeof portable> | null {
  * Stops being a phone's remote. The phone's queue is put on this computer at
  * the phone's place either way, so the player is never left showing a track
  * its audio isn't holding; [play] starts it (the listener chose this computer).
+ * GRIFFIN: [refusedBy]: the phone's name, when it can't play a song.
  */
-function leaveRemote(play: boolean) {
+function leaveRemote(play: boolean, refusedBy?: string) {
   const id = useConnect.getState().remote;
   if (!id) return;
   const device = deviceOf(id);
@@ -251,7 +252,7 @@ function leaveRemote(play: boolean) {
     // GRIFFIN: its song can't play here: none is shown, or Play would start another. The rows that can are left to pick from.
     const rest = device ? phoneRows(portable(device.queue?.tracks ?? [], -1).tracks, device) : [];
     usePlayer.setState({ queue: rest, index: -1, nowPlaying: null, status: 'idle' });
-    if (device?.state?.track) toast(i18nT('devices.cantPlayHere'));
+    if (device?.state?.track) toast(refusedBy ? i18nT('devices.cantPlayEither', { name: refusedBy }) : i18nT('devices.cantPlayHere'));
     return;
   }
   void connectPlayer.load(here.tracks.map(toTrack), here.index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name));
@@ -547,8 +548,10 @@ function onEvent(event: ConnectEvent) {
       return;
     case 'error':
       if (message.code === 'unplayable' && useConnect.getState().remote === from) {
-        leaveRemote(false); // GRIFFIN: as when it leaves: the song shown is the one Play starts.
-        toast(i18nT('devices.cantPlayOn', { name: deviceOf(from)?.name ?? i18nT('devices.thePhone') }));
+        // GRIFFIN: as when it leaves: the song shown is the one Play starts. Said first: that it can't play here either says both.
+        const name = deviceOf(from)?.name ?? i18nT('devices.thePhone');
+        toast(i18nT('devices.cantPlayOn', { name }));
+        leaveRemote(false, name);
       }
       return;
     default:

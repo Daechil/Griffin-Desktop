@@ -92,8 +92,8 @@ function Row({
           <MenuItem
             onSelect={() => {
               close();
-              removeAt(at);
-              playNext([track], entry.source);
+              // GRIFFIN: added first, so that a queue that can't be changed is said once and left whole.
+              if (playNext([track], entry.source)) removeAt(at + 1);
             }}
           >
             {t('upNext.playNext')}

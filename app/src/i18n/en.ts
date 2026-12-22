@@ -402,6 +402,7 @@ export const en = {
   'devices.couldntReach': 'Couldn’t reach {name}',
   'devices.cantPlayHere': 'That track can’t play on this computer',
   'devices.cantPlayOn': 'That track can’t play on {name}',
+  'devices.cantPlayEither': 'That track can’t play on {name}, and the one shown can’t play here',
   'devices.playingHereFrom': 'Playing here, from {name}',
   'devices.addonPhoneOnly': '{name} only runs on the phone',
   'devices.addonAlreadyHere': '{name} is already here',

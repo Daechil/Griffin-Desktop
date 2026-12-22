@@ -4,7 +4,8 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueueEntry } from '@/playback/queue/timeline';
-import { usePlayer } from '@/state/player';
+import { setRemoteHooks, usePlayer } from '@/state/player';
+import { useToast } from '@/state/toast';
 import { UpNext } from './UpNext';
 
 /** UpNext reads desktop settings through react-query (the Bit-Perfect bypass). */
@@ -136,6 +137,29 @@ describe('UpNext fullscreen pill scrollbar', () => {
     });
     expect(track!.getAttribute('data-dragging')).toBeNull();
     expect(track!.getAttribute('data-visible')).toBeNull();
+  });
+
+  it('moves a row up to play next, unless the queue can’t be changed', async () => {
+    const playNextOf = async (at: number) => {
+      const row = [...host.querySelectorAll('li')].find((li) => li.textContent?.includes(`Track ${at}`))!;
+      await act(async () => row.querySelector<HTMLElement>('[aria-haspopup="menu"]')!.click());
+      await act(async () => document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')[1]!.click());
+    };
+    const order = () => usePlayer.getState().queue.map((e) => e.track.videoId);
+    usePlayer.setState({ queue: makeEntries(5), autoplay: false });
+    await act(async () => root.render(withQuery(<UpNext />)));
+    await playNextOf(3);
+    expect(order()).toEqual(['vid-0', 'vid-3', 'vid-1', 'vid-2', 'vid-4']);
+
+    const shown: string[] = [];
+    const off = useToast.subscribe((s) => void (s.current && shown.push(s.current.message)));
+    setRemoteHooks({ active: () => true } as never);
+    const before = usePlayer.getState().queue;
+    await playNextOf(4);
+    setRemoteHooks({ active: () => false } as never);
+    off();
+    expect(usePlayer.getState().queue).toBe(before);
+    expect(shown).toEqual(['휴대폰에서 재생하는 동안에는 대기열을 바꿀 수 없어요']);
   });
 
   it('keeps the side panel scrollbar behavior untouched', () => {
