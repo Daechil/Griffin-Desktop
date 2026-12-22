@@ -59,7 +59,7 @@ export const useConnect = create<ConnectState>()(() => ({ snapshot: null, remote
 
 export const connectAvailable = () => !!desktop?.connect;
 
-const PHONE_SOURCE = (name: string): QueueSource => ({ title: i18nT('devices.fromPhone', { name }), type: 'other' });
+const PHONE_SOURCE = (name: string): QueueSource => ({ title: name, type: 'other' });
 
 /** The phone this computer plays for, when one sent its music here. */
 let servingFor: string | null = null;

@@ -397,8 +397,6 @@ export const ko: Record<I18nKey, string> = {
   'devices.paused': '일시정지됨',
   'devices.playingTrack': '{title} 재생 중',
   'devices.sameNetwork': 'Griffin · 같은 네트워크',
-  // The Up Next line adds "에서 재생 중" to it.
-  'devices.fromPhone': '{name}',
   'devices.yourPhone': '휴대폰',
   'devices.thePhone': '휴대폰',
   'devices.couldntReach': '{name}에 연결하지 못했어요',

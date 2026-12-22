@@ -545,7 +545,7 @@ describe('what is said about a phone', () => {
 
   it.each([
     ['ko', 'Phone에서 재생 중', '이 컴퓨터에서 재생할 수 없는 곡이에요', 'Phone에서 재생할 수 없는 곡이에요', 'Phone에 연결하지 못했어요', 'Phone에서 듣던 음악을 여기에서 재생해요', 'Local은(는) 휴대폰에서만 쓸 수 있어요'],
-    ['en', 'Playing from From Phone', 'That track can’t play on this computer', 'That track can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
+    ['en', 'Playing from Phone', 'That track can’t play on this computer', 'That track can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
   ] as const)('is in the app’s language (%s)', async (locale, from, notHere, notThere, unreachable, here, phoneOnly) => {
     setLocale(locale);
     await transferTo('phone');

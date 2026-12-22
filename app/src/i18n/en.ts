@@ -395,7 +395,6 @@ export const en = {
   'devices.paused': 'Paused',
   'devices.playingTrack': 'Playing {title}',
   'devices.sameNetwork': 'Griffin · Same network',
-  'devices.fromPhone': 'From {name}',
   'devices.yourPhone': 'your phone',
   'devices.thePhone': 'the phone',
   'devices.couldntReach': 'Couldn’t reach {name}',
