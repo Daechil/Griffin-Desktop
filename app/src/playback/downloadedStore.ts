@@ -85,6 +85,22 @@ export function persistDownloadedMeta(meta: Record<string, DownloadedTrackMeta>)
   }
 }
 
+/**
+ * GRIFFIN: the songs of a list a batch would really save: each playable one once, without
+ * those already saved or being saved. The menus count with it and the batch starts from it.
+ */
+export function songsToDownload(
+  tracks: readonly Track[],
+  { downloaded, active }: Pick<DownloadsState, 'downloaded' | 'active'> = useDownloads.getState(),
+): Track[] {
+  const seen = new Set<string>();
+  return tracks.filter(({ videoId, unavailable }) => {
+    if (unavailable || !videoId || seen.has(videoId)) return false;
+    seen.add(videoId);
+    return !(videoId in downloaded) && !(videoId in active);
+  });
+}
+
 export const useDownloads = create<DownloadsState>()(() => ({
   active: {},
   activeMeta: {},

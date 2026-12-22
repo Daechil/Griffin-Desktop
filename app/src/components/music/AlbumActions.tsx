@@ -24,6 +24,7 @@ import {
   useDownloads,
   verifyDownloadedTrack,
 } from '@/playback/download';
+import { songsToDownload } from '@/playback/downloadedStore';
 import { usePlayer } from '@/state/player';
 // GRIFFIN: exclude built-in `lossless:` keys from YouTube playlist addition too (P2-8)
 import { isAddonKey } from '@/addons/resolve';
@@ -84,7 +85,8 @@ function AlbumDownloadMenuRow({
 
   const downloadedCount = uniqueTracks.filter((t) => t.videoId in downloaded).length;
   const allDownloaded = uniqueTracks.length > 0 && downloadedCount === uniqueTracks.length;
-  const remainingCount = uniqueTracks.length - downloadedCount;
+  // GRIFFIN: songs being saved by another action aren't this button's to start.
+  const remainingCount = songsToDownload(uniqueTracks, { downloaded, active }).length;
 
   useEffect(() => {
     const existingIds = uniqueTracks.filter((t) => t.videoId in downloaded).map((t) => t.videoId);
@@ -154,11 +156,11 @@ function AlbumDownloadMenuRow({
   return (
     <MenuItem
       icon={<DownloadIcon size={17} />}
-      description={downloadedCount > 0 ? t('albumActions.remaining', { remaining: remainingCount, total: uniqueTracks.length }) : null}
-      disabled={uniqueTracks.length === 0}
+      description={remainingCount > 0 && remainingCount < uniqueTracks.length ? t('albumActions.remaining', { remaining: remainingCount, total: uniqueTracks.length }) : null}
+      disabled={remainingCount === 0}
       onSelect={() => void downloadAlbum(albumId, albumTitle, uniqueTracks)}
     >
-      {t('albumActions.downloadAll')}
+      {uniqueTracks.length > 0 && remainingCount === 0 ? t('albumActions.downloading') : t('albumActions.downloadAll')}
     </MenuItem>
   );
 }

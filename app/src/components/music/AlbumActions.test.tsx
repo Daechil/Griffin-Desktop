@@ -37,6 +37,12 @@ vi.mock('@/state/player', () => ({
   convertVersion: vi.fn(),
 }));
 
+vi.mock('@/playback/downloadedStore', async () => {
+  // The real count: only the store it reads is this file's own.
+  const actual = await vi.importActual<typeof import('@/playback/downloadedStore')>('@/playback/downloadedStore');
+  return { songsToDownload: actual.songsToDownload };
+});
+
 const mockDownloadAlbum = vi.fn().mockResolvedValue(undefined);
 const mockCancelAlbumDownload = vi.fn();
 const mockRemoveAlbumDownloads = vi.fn().mockResolvedValue(undefined);
@@ -473,6 +479,41 @@ describe('AlbumActions', () => {
     ) as HTMLButtonElement;
     act(() => removeRow.click());
     expect(mockRemoveAlbumDownloads).toHaveBeenCalledWith('Test Album', expect.any(Array));
+  });
+
+  it('leaves songs already downloading on their own out of Download all', () => {
+    const noop = () => {};
+    const row = (active: Record<string, number>) => {
+      mockDownloadsStore.collections = {};
+      mockDownloadsStore.downloaded = {};
+      mockDownloadsStore.active = active;
+      act(() => root.render(null));
+      act(() => {
+        root.render(
+          <AlbumActions
+            albumId="MPREb_123"
+            albumTitle="Test Album"
+            tracks={tracks}
+            context={context}
+            sort="default"
+            onChangeSort={noop}
+            searchOpen={false}
+            searchQuery=""
+            matchCount={2}
+            totalCount={2}
+            onOpenSearch={noop}
+            onSearchChange={noop}
+            onCloseSearch={noop}
+          />,
+        );
+      });
+      act(() => (host.querySelector('button[aria-label="Test Album 추가 옵션"]') as HTMLButtonElement).click());
+      return [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('다운로드'))!;
+    };
+    expect(row({ v1: 0.5 }).textContent).toContain('2곡 중 1곡 남음');
+    const all = row({ v1: 0.5, v2: 0 });
+    expect(all.textContent).toBe('다운로드 중');
+    expect(all.disabled).toBe(true);
   });
 
   it('hides Add to playlist when signed out', () => {

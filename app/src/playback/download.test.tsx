@@ -8,6 +8,7 @@ import type { ResolvedAddonStream } from '@/addons/resolve';
 import type { Track } from '@/data/music/types';
 import type { LyricsResult } from '@/lyrics/repository';
 import { writeLrc } from '@/lyrics/lrc';
+import { deferred, type Deferred } from '@/testing/deferred';
 import { assembleFlacFromCmaf, parseDashSegments, parseHlsSegments } from './manifestFile';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -495,6 +496,51 @@ describe('downloadTrack', () => {
     await removeAlbumDownloads('Whenever You Need Somebody', albumTracks);
     expect(mockDesktopRemove).toHaveBeenCalledWith('C:\\Music\\BitChord\\songs\\Track One.m4a');
     expect(useDownloads.getState().downloaded['alb1']).toBeUndefined();
+  });
+
+  describe('an album with a song that is also downloading on its own', () => {
+    const songs = ['a', 'b', 'c'].map((videoId): Track => ({ ...track, videoId, title: videoId }));
+    const batch = () => useDownloads.getState().collections['MPREb_1'];
+    let audio: Record<string, Deferred<{ bytes: ArrayBuffer; mime: string }>>;
+    const finish = (id: string) => audio[id]!.resolve({ bytes: new ArrayBuffer(16), mime: 'audio/mp4' });
+
+    beforeEach(() => {
+      audio = {};
+      mockAddonStreamFor.mockResolvedValue(null);
+      mockLookupLyrics.mockResolvedValue(null);
+      mockFetchTrackAudio.mockImplementation((id: string, signal: AbortSignal) => {
+        audio[id] = deferred();
+        signal.addEventListener('abort', () => audio[id]!.reject(new DOMException('Aborted', 'AbortError')));
+        return audio[id]!.promise;
+      });
+    });
+
+    it('leaves it out, and cancelling the album leaves it running', async () => {
+      const own = downloadTrack(songs[0]!);
+      const album = downloadAlbum('MPREb_1', 'Album', songs);
+      await vi.waitFor(() => expect(Object.keys(audio)).toEqual(['a', 'b', 'c']));
+      expect(batch()).toMatchObject({ total: 2, failed: 0, trackIds: ['b', 'c'] });
+
+      cancelAlbumDownload('MPREb_1');
+      await album;
+      expect(Object.keys(useDownloads.getState().active)).toEqual(['a']);
+      finish('a');
+      expect(await own).toBe(true);
+      expect(Object.keys(useDownloads.getState().downloaded)).toEqual(['a']);
+    });
+
+    it('doesn’t count it as failed when it starts before the album gets to it', async () => {
+      const album = downloadAlbum('MPREb_1', 'Album', songs);
+      await vi.waitFor(() => expect(Object.keys(audio)).toEqual(['a', 'b']));
+      const own = downloadTrack(songs[2]!);
+      await vi.waitFor(() => expect(audio['c']).toBeDefined());
+      finish('a');
+      await vi.waitFor(() => expect(batch()).toMatchObject({ total: 2, completed: 1, failed: 0, trackIds: ['a', 'b'] }));
+      cancelAlbumDownload('MPREb_1');
+      await album;
+      finish('c');
+      expect(await own).toBe(true);
+    });
   });
 
   it('allows immediate re-download of a song or collection right after cancelling', async () => {

@@ -23,6 +23,7 @@ import {
   persistDownloadedMeta,
   resolveLocalDownload,
   setDownloadedEntry,
+  songsToDownload,
   useDownloads,
   type CollectionDownload,
   type DownloadedTrackMeta,
@@ -88,7 +89,7 @@ export function setDownloadSettings(change: Partial<DownloadSettings>): void {
 }
 
 const controllers = new Map<string, AbortController>();
-const collectionControllers = new Map<string, { abort: AbortController; trackIds: string[] }>();
+const collectionControllers = new Map<string, AbortController>();
 
 /** Overall fraction `[0, 1]` across all tracks queued in an album batch. */
 export function collectionDownloadProgress(
@@ -147,8 +148,8 @@ export function cancelAlbumDownload(albumId: string): void {
   if (!entry) return;
   collectionControllers.delete(albumId);
   setCollectionBatch(albumId, null);
-  entry.abort.abort();
-  for (const id of entry.trackIds) cancelDownload(id);
+  // GRIFFIN: reaches only the downloads this batch started (their parent signal), not one of the same song started elsewhere.
+  entry.abort();
 }
 
 export function clearDownloadFailure(videoId: string): void {
@@ -672,7 +673,10 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
     return false;
   }
   const abort = new AbortController();
-  const onParentAbort = () => abort.abort();
+  const onParentAbort = () => {
+    if (controllers.get(id) === abort) cancelDownload(id);
+    else abort.abort();
+  };
   options?.signal?.addEventListener('abort', onParentAbort, { once: true });
   controllers.set(id, abort);
   const { quality, downloadLyrics, downloadAnimatedArt } = useDownloadSettings.getState();
@@ -821,72 +825,57 @@ const ALBUM_DOWNLOAD_CONCURRENCY = 2;
 export async function downloadAlbum(albumId: string, albumTitle: string, tracks: Track[]): Promise<void> {
   if (collectionControllers.has(albumId) || albumId in useDownloads.getState().collections) return;
 
-  const seen = new Set<string>();
-  const unique: Track[] = [];
-  for (const track of tracks) {
-    if (track.unavailable || !track.videoId || seen.has(track.videoId)) continue;
-    seen.add(track.videoId);
-    unique.push(track);
-  }
+  const unique = songsToDownload(tracks, { downloaded: {}, active: {} });
   if (!unique.length) return;
 
   const batchAbort = new AbortController();
-  const batchEntry = { abort: batchAbort, trackIds: [] as string[] };
-  collectionControllers.set(albumId, batchEntry);
+  collectionControllers.set(albumId, batchAbort);
 
   let pending: Track[] = [];
   try {
     await Promise.all(unique.map((t) => verifyDownloadedTrack(t.videoId)));
-    if (batchAbort.signal.aborted || collectionControllers.get(albumId) !== batchEntry) return;
+    if (batchAbort.signal.aborted || collectionControllers.get(albumId) !== batchAbort) return;
 
-    const downloadedNow = useDownloads.getState().downloaded;
-    pending = unique.filter((t) => !(t.videoId in downloadedNow));
+    pending = songsToDownload(unique);
     if (!pending.length) {
       collectionControllers.delete(albumId);
-      toast(`“${albumTitle}” is already downloaded`);
+      const { active } = useDownloads.getState();
+      toast(`“${albumTitle}” is already ${unique.some((t) => t.videoId in active) ? 'downloading' : 'downloaded'}`);
       return;
     }
   } catch (error) {
-    if (collectionControllers.get(albumId) === batchEntry) collectionControllers.delete(albumId);
+    if (collectionControllers.get(albumId) === batchAbort) collectionControllers.delete(albumId);
     throw error;
   }
 
-  const trackIds = pending.map((t) => t.videoId);
-  batchEntry.trackIds = trackIds;
-  setCollectionBatch(albumId, {
-    albumId,
-    title: albumTitle,
-    total: pending.length,
-    completed: 0,
-    failed: 0,
-    trackIds,
-  });
-  toast(`Downloading “${albumTitle}” (${pending.length} song${pending.length === 1 ? '' : 's'})…`);
-
+  let trackIds = pending.map((t) => t.videoId);
   let nextIndex = 0;
   let completed = 0;
   let failed = 0;
+  const report = () =>
+    setCollectionBatch(albumId, { albumId, title: albumTitle, total: trackIds.length, completed, failed, trackIds });
+  report();
+  toast(`Downloading “${albumTitle}” (${pending.length} song${pending.length === 1 ? '' : 's'})…`);
 
-  const isBatchCurrent = () => !batchAbort.signal.aborted && collectionControllers.get(albumId)?.abort === batchAbort;
+  const isBatchCurrent = () => !batchAbort.signal.aborted && collectionControllers.get(albumId) === batchAbort;
 
   const worker = async () => {
     while (isBatchCurrent()) {
       const idx = nextIndex++;
       if (idx >= pending.length) return;
       const track = pending[idx]!;
+      if (track.videoId in useDownloads.getState().active) {
+        // GRIFFIN: started elsewhere since: that download's to finish, so no longer one of this batch's.
+        trackIds = trackIds.filter((id) => id !== track.videoId);
+        report();
+        continue;
+      }
       const alreadyDone = track.videoId in useDownloads.getState().downloaded;
       const ok = alreadyDone ? true : await downloadTrack(track, { signal: batchAbort.signal, silent: true });
       if (!isBatchCurrent()) return;
       if (ok) completed++;
       else failed++;
-      setCollectionBatch(albumId, {
-        albumId,
-        title: albumTitle,
-        total: pending.length,
-        completed,
-        failed,
-        trackIds,
-      });
+      report();
     }
   };
 
@@ -894,7 +883,7 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
     const workerCount = Math.min(ALBUM_DOWNLOAD_CONCURRENCY, pending.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
   } finally {
-    if (collectionControllers.get(albumId)?.abort === batchAbort) {
+    if (collectionControllers.get(albumId) === batchAbort) {
       collectionControllers.delete(albumId);
       setCollectionBatch(albumId, null);
     }
@@ -904,9 +893,10 @@ export async function downloadAlbum(albumId: string, albumTitle: string, tracks:
     toast(`Cancelled download for “${albumTitle}”`);
     return;
   }
-  if (failed === 0) {
+  if (!trackIds.length) return;
+  if (failed === 0 && trackIds.length === pending.length) {
     toast(`Downloaded “${albumTitle}”`);
     return;
   }
-  toast(`Downloaded ${completed} of ${pending.length} songs from “${albumTitle}”`);
+  toast(`Downloaded ${completed} of ${trackIds.length} songs from “${albumTitle}”`);
 }
