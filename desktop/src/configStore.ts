@@ -38,8 +38,9 @@ export function configFlush(): void {
     writing = undefined;
   }
   if (!dirty) return;
-  dirty = false;
-  writeConfigJson(SETTINGS_FILE, cache);
+  if (writeConfigJson(SETTINGS_FILE, cache)) {
+    dirty = false;
+  }
 }
 
 function scheduleFlush(): void {

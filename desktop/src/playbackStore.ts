@@ -134,8 +134,9 @@ export function playbackFlush(): void {
     writing = undefined;
   }
   if (!dirty || !cache) return;
-  dirty = false;
-  writeConfigJson(PLAYBACK_FILE, cache);
+  if (writeConfigJson(PLAYBACK_FILE, cache)) {
+    dirty = false;
+  }
 }
 
 function scheduleFlush(): void {

@@ -72,11 +72,16 @@ describe('configStore', () => {
     writeFileSync(join(userDataDir, 'config'), 'blocked');
     failMusicWrite = true;
 
-    const { configSet } = await import('./configStore');
+    const { configFlush, configSet } = await import('./configStore');
     configSet({ offline: true });
 
     expect(() => vi.advanceTimersByTime(300)).not.toThrow();
     expect(errSpy).toHaveBeenCalled();
+
+    // P3-2: dirty must stay true after a failed flush so a subsequent quit flush retries and persists once unblocked.
+    rmSync(join(userDataDir, 'config'), { force: true });
+    configFlush();
+    expect(JSON.parse(readFileSync(join(userDataDir, 'config', 'settings.json'), 'utf8'))).toEqual({ offline: true });
     errSpy.mockRestore();
   });
 

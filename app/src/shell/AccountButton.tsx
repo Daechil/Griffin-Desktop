@@ -1,7 +1,7 @@
 import { ArrowUpRight, ChevronsUpDown } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
-import { useRefreshYtAuth, useSelectChannel, useSetConnected, useYtAuth } from '@/extension/useYtAuth';
+import { useRefreshYtAuth, useSelectChannel, useSetConnected, useYtAuth, useYtSignInAgain } from '@/extension/useYtAuth';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
 
@@ -62,6 +62,7 @@ export function AccountButton() {
   const select = useSelectChannel();
   const connect = useSetConnected();
   const refresh = useRefreshYtAuth();
+  const signInAgain = useYtSignInAgain();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   // GRIFFIN: upstream BitChord-PC a555124f (fall back to Google sign-in after a failed retry)
   const [retryFailed, setRetryFailed] = useState(false);
@@ -89,17 +90,20 @@ export function AccountButton() {
     // Signed in to the browser, but the account couldn't be read (the reason is on the Extension page).
     if (retryFailed) {
       return (
-        <a
+        <button
           className={googlePill}
-          href={SIGN_IN_URL}
-          target="_blank"
-          rel="noreferrer"
           title={auth.problem ?? undefined}
-          onClick={() => setRetryFailed(false)}
+          disabled={signInAgain.isPending}
+          onClick={() => {
+            void signInAgain.mutateAsync().finally(() => {
+              setRetryFailed(false);
+              window.open(SIGN_IN_URL, '_blank', 'noopener,noreferrer');
+            });
+          }}
         >
           <GoogleIcon size={18} />
           <span>{t('account.signInAgain')}</span>
-        </a>
+        </button>
       );
     }
     return (

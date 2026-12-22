@@ -73,17 +73,19 @@ export function readConfigJson(fileName: string): unknown {
  * Writes [data] as JSON to `Music/Griffin/config/[fileName]`, falling back to
  * `userData/config/[fileName]` when the Music folder is blocked (e.g. Windows
  * Controlled Folder Access). Logs instead of throwing into timer callbacks.
+ * Returns `true` when either location persisted successfully, `false` otherwise (P3-2).
  */
-export function writeConfigJson(fileName: string, data: unknown): void {
+export function writeConfigJson(fileName: string, data: unknown): boolean {
   const payload = JSON.stringify(data, null, 2);
   let lastError: unknown;
   for (const file of configPaths(fileName)) {
     try {
       writeFileAtomic(file, payload);
-      return;
+      return true;
     } catch (error) {
       lastError = error;
     }
   }
   console.error(`${GRIFFIN_BRAND.appName}: failed saving ${fileName}`, lastError);
+  return false;
 }

@@ -1,28 +1,50 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { BridgeRequest } from '@bitchord/shared/bridge';
-import { forgetSession, signOutOf, type CookieEntryLike, type SessionLike } from './signOut';
+import type { BridgeRequest, BridgeResponse } from '@bitchord/shared/bridge';
+import { createSignOutBridgeHandler, forgetSession, signOutOf, type CookieEntryLike, type SessionLike } from './signOut';
 
-function makeFakeSession(initialCookies: CookieEntryLike[]) {
+function makeFakeSession(
+  initialCookies: CookieEntryLike[],
+  opts?: { keepCookieNames?: Set<string>; failSecondGet?: boolean },
+) {
+  let store = [...initialCookies];
   const removed: Array<{ url: string; name: string }> = [];
   const clearedOrigins: Array<{ origin?: string; storages?: string[] }> = [];
   let flushed = 0;
+  let getCalls = 0;
 
   const fake: SessionLike = {
     cookies: {
-      get: vi.fn(async () => initialCookies),
+      get: vi.fn(async () => {
+        getCalls++;
+        if (opts?.failSecondGet && getCalls >= 2) {
+          throw new Error('cookie store locked');
+        }
+        return [...store];
+      }),
       remove: vi.fn(async (url: string, name: string) => {
         removed.push({ url, name });
+        if (opts?.keepCookieNames?.has(name)) {
+          throw new Error(`failed removing ${name}`);
+        }
+        store = store.filter((c) => c.name !== name);
       }),
       flushStore: vi.fn(async () => {
         flushed++;
       }),
     },
-    clearStorageData: vi.fn(async (opts) => {
-      clearedOrigins.push(opts);
+    clearStorageData: vi.fn(async (o) => {
+      clearedOrigins.push(o);
     }),
   };
 
-  return { fake, removed, clearedOrigins, get flushed() { return flushed; } };
+  return {
+    fake,
+    removed,
+    clearedOrigins,
+    get flushed() {
+      return flushed;
+    },
+  };
 }
 
 describe('signOut', () => {
@@ -51,9 +73,8 @@ describe('signOut', () => {
       { domain: 'notgoogle.com', name: 'spoof', path: '/', secure: true },
     ];
 
-    // 1) YouTube sign-out
     const ytSess = makeFakeSession(allCookies);
-    await forgetSession('youtube', ytSess.fake);
+    expect(await forgetSession('youtube', ytSess.fake)).toBe(true);
     expect(ytSess.removed.map((r) => `${r.url}:${r.name}`)).toEqual([
       'https://google.com/:SID',
       'https://google.co.kr/:NID',
@@ -68,9 +89,8 @@ describe('signOut', () => {
     ]);
     expect(ytSess.flushed).toBe(1);
 
-    // 2) Spotify sign-out
     const spSess = makeFakeSession(allCookies);
-    await forgetSession('spotify', spSess.fake);
+    expect(await forgetSession('spotify', spSess.fake)).toBe(true);
     expect(spSess.removed.map((r) => `${r.url}:${r.name}`)).toEqual(['https://spotify.com/:sp_dc']);
     expect(spSess.clearedOrigins.map((o) => o.origin)).toEqual([
       'https://accounts.spotify.com',
@@ -79,14 +99,83 @@ describe('signOut', () => {
     ]);
     expect(spSess.flushed).toBe(1);
 
-    // 3) Discord sign-out
     const dcSess = makeFakeSession(allCookies);
-    await forgetSession('discord', dcSess.fake);
+    expect(await forgetSession('discord', dcSess.fake)).toBe(true);
     expect(dcSess.removed.map((r) => `${r.url}:${r.name}`)).toEqual(['https://discord.com/:__dcfduid']);
     expect(dcSess.clearedOrigins.map((o) => o.origin)).toEqual([
       'https://discord.com',
       'https://www.discord.com',
     ]);
     expect(dcSess.flushed).toBe(1);
+  });
+
+  it('re-checks cookies after clearing and returns false when a cookie remains or verification throws (P2-5)', async () => {
+    const cookies: CookieEntryLike[] = [
+      { domain: '.google.com', name: 'SID', path: '/', secure: true },
+      { domain: 'music.youtube.com', name: 'SAPISID', path: '/', secure: true },
+    ];
+
+    const stubborn = makeFakeSession(cookies, { keepCookieNames: new Set(['SAPISID']) });
+    expect(await forgetSession('youtube', stubborn.fake)).toBe(false);
+
+    const locked = makeFakeSession(cookies, { failSecondGet: true });
+    expect(await forgetSession('youtube', locked.fake)).toBe(false);
+  });
+
+  it('handleBridge resets connected:true only when cookies are confirmed cleared, and forwards connected:false otherwise (P2-5, P3-9)', async () => {
+    const req = (method: string, params: unknown) => ({ id: 'req-1', method, params }) as unknown as BridgeRequest;
+    const okRes = { id: 'req-1', ok: true, data: {} } as unknown as BridgeResponse;
+
+    // 1) Confirmed cleared -> rewrites yt.setConnected(false) to connected: true
+    const dispatchOk = vi.fn(async () => okRes);
+    const ytGood = makeFakeSession([{ domain: 'music.youtube.com', name: 'SAPISID', path: '/', secure: true }]);
+    const handlerOk = createSignOutBridgeHandler(dispatchOk, (svc) => forgetSession(svc, ytGood.fake));
+
+    const res1 = await handlerOk(req('yt.setConnected', { connected: false }), { senderKey: '1:main' });
+    expect(res1).toBe(okRes);
+    expect(dispatchOk).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'yt.setConnected', params: { connected: true } }),
+      { senderKey: '1:main' },
+    );
+
+    // 2) Cookie remains -> forwards original connected: false
+    const dispatchFallback = vi.fn(async () => okRes);
+    const spStubborn = makeFakeSession([{ domain: '.spotify.com', name: 'sp_dc', path: '/', secure: true }], {
+      keepCookieNames: new Set(['sp_dc']),
+    });
+    const handlerStubborn = createSignOutBridgeHandler(dispatchFallback, (svc) => forgetSession(svc, spStubborn.fake));
+
+    await handlerStubborn(req('spotify.setConnected', { connected: false }), { senderKey: '1:main' });
+    expect(dispatchFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'spotify.setConnected', params: { connected: false } }),
+      { senderKey: '1:main' },
+    );
+
+    // 3) Re-check throws -> forwards original connected: false
+    const dispatchErr = vi.fn(async () => okRes);
+    const ytLocked = makeFakeSession([{ domain: '.google.com', name: 'SID', path: '/', secure: true }], {
+      failSecondGet: true,
+    });
+    const handlerLocked = createSignOutBridgeHandler(dispatchErr, (svc) => forgetSession(svc, ytLocked.fake));
+
+    await handlerLocked(req('yt.setConnected', { connected: false }), { senderKey: '1:main' });
+    expect(dispatchErr).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'yt.setConnected', params: { connected: false } }),
+      { senderKey: '1:main' },
+    );
+
+    // 4) Discord dispatches first, then forgets session
+    const order: string[] = [];
+    const dispatchDiscord = vi.fn(async () => {
+      order.push('dispatch');
+      return okRes;
+    });
+    const forgetDiscord = vi.fn(async () => {
+      order.push('forget');
+      return true;
+    });
+    const handlerDiscord = createSignOutBridgeHandler(dispatchDiscord, forgetDiscord);
+    await handlerDiscord(req('discord.disconnect', {}), { senderKey: '1:main' });
+    expect(order).toEqual(['dispatch', 'forget']);
   });
 });

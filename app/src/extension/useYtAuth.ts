@@ -140,3 +140,17 @@ export function useSetConnected() {
     onSuccess: adopt,
   });
 }
+
+// GRIFFIN (P3-4): clear stale Google/YouTube cookies on desktop before opening a fresh Google sign-in.
+export function useYtSignInAgain() {
+  return useMutation({
+    mutationFn: async () => {
+      const extension = detected();
+      if (!extension) throw new Error('The extension is not installed');
+      await extension.bridge.call('yt.setConnected', { connected: false });
+      const state = await extension.bridge.call('yt.setConnected', { connected: true });
+      adopt(state);
+      return state;
+    },
+  });
+}

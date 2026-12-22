@@ -112,11 +112,14 @@ describe('sign-out retry fallback to Sign In Again', () => {
     expect(calls[2]?.params).toEqual({ connected: true });
   });
 
-  it('switches YouTube AccountButton Retry to a fresh Google sign-in link when retry still has no active account', async () => {
+  it('switches YouTube AccountButton Retry to Sign In Again, clears stale session first, then opens Google sign-in (P3-4)', async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
     const ext = {
       info: { capabilities: ['yt.auth'] },
       bridge: {
-        call: vi.fn(async (method: string) => {
+        call: vi.fn(async (method: string, params: unknown) => {
+          calls.push({ method, params });
           if (method === 'yt.authState') {
             return {
               browserSignedIn: true,
@@ -125,6 +128,16 @@ describe('sign-out retry fallback to Sign In Again', () => {
               accounts: [],
               active: null,
               problem: 'Could not read account',
+            };
+          }
+          if (method === 'yt.setConnected') {
+            return {
+              browserSignedIn: false,
+              connected: Boolean((params as { connected?: boolean })?.connected),
+              signedIn: false,
+              accounts: [],
+              active: null,
+              problem: null,
             };
           }
           return {};
@@ -160,8 +173,22 @@ describe('sign-out retry fallback to Sign In Again', () => {
     });
 
     await vi.waitFor(() => {
-      const link = host.querySelector('a');
-      expect(link?.getAttribute('href')).toContain('accounts.google.com');
+      expect(host.querySelector('button')?.textContent).toMatch(/Sign In Again|다시 로그인/);
     });
+
+    await act(async () => {
+      host.querySelector('button')?.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.stringContaining('accounts.google.com'),
+        '_blank',
+        'noopener,noreferrer',
+      );
+    });
+    expect(calls.map((c) => c.method)).toEqual(['yt.authState', 'yt.setConnected', 'yt.setConnected']);
+    expect(calls[1]?.params).toEqual({ connected: false });
+    expect(calls[2]?.params).toEqual({ connected: true });
   });
 });
