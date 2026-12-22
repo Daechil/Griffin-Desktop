@@ -638,6 +638,8 @@ export function startConnect(): () => void {
     if (s.nowPlaying?.videoId !== before.nowPlaying?.videoId || s.status !== before.status || s.queue !== before.queue) publish(false);
     // AutoPlay is one setting across both devices; the phone ignores an echo of its own value.
     if (s.autoplay !== before.autoplay) {
+      // GRIFFIN: as setAutoplay does with the queue shown.
+      if (given && !s.autoplay) given = { ...given, queue: given.queue.filter((e, i) => i <= given!.index || e.tier !== 'autoplay') };
       for (const peer of connected()) void send(peer.id, { t: 'control', action: 'autoplay', autoplay: s.autoplay });
     }
   });

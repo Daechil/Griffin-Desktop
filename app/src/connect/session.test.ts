@@ -462,6 +462,16 @@ describe('music a phone was given but has not said it plays', () => {
     await vi.waitFor(() => expect(sounding()).toEqual([audio]));
   });
 
+  it('is back without the AutoPlay songs once that was turned off', async () => {
+    await playList('a');
+    const more = (id: string, tier: string) => ({ ...usePlayer.getState().queue[0]!, entryId: id, track: track(id), tier }) as never;
+    usePlayer.setState((s) => ({ autoplay: true, queue: [...s.queue, more('c', 'user'), more('d', 'autoplay')] }));
+    await transferTo('phone');
+    usePlayer.getState().setAutoplay(false);
+    leaves();
+    expect(rows()).toEqual(['a', 'c']);
+  });
+
   it('goes to a second phone as it was', async () => {
     useConnect.setState({ snapshot: { devices: [phone, tablet] } as never });
     await handOver();
