@@ -382,11 +382,13 @@ async function addonCopy(
 ): Promise<ResolvedAddonStream | null> {
   if (isAddonKey(track.videoId)) return streamForKey(track.videoId, { fresh: true, forDownload: true });
   if (quality === 'high' || quality === 'standard') return null;
+  // GRIFFIN: a Music Only row is looked up as its catalogue song (Track.matchAs).
+  const credits = track.matchAs ?? track;
   const stream = await addonStreamFor(
     {
-      title: track.title,
-      artist: track.artists.map((a) => a.name).join(', '),
-      album: track.album?.name ?? null,
+      title: credits.title,
+      artist: credits.artists.map((a) => a.name).join(', '),
+      album: credits.album?.name ?? null,
       durationSec: track.durationSec,
       // GRIFFIN: pass explicit flag and videoId for TrackMatcher / Tier 1 OriginalNames lookup (P1-8)
       isExplicit: typeof track.explicit === 'boolean' ? track.explicit : null,

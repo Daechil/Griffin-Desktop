@@ -65,6 +65,11 @@ export interface Track {
   // GRIFFIN: keep explicit nullable (true / false / null=unknown) so clean vs explicit matching stays accurate (A4).
   explicit: boolean | null;
   thumbnail: string | null;
+  /**
+   * GRIFFIN: a Music Only row shows the video's credits but is matched to sources as its
+   * catalogue song; these are that song's.
+   */
+  matchAs?: Pick<Track, 'title' | 'artists' | 'album'>;
   /** The album track number, when the list is an album. */
   index: number | null;
   /** "19M plays", where YouTube shows it. */

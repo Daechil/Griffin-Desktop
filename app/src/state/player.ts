@@ -703,14 +703,16 @@ function extensionReady(): boolean {
   return !!detected?.info.capabilities.includes('yt');
 }
 
-const artistNames = (track: Track) => track.artists.map((a) => a.name).join(', ');
+const artistNames = (track: Pick<Track, 'artists'>) => track.artists.map((a) => a.name).join(', ');
 
 /** What the engine needs to find a queued track on an addon. */
-function metaOf(track: Track): TrackMeta {
+/** What a source is looked up by: a Music Only row is matched as its catalogue song (GRIFFIN). */
+export function metaOf(track: Track): TrackMeta {
+  const credits = track.matchAs ?? track;
   return {
-    title: track.title,
-    artist: artistNames(track),
-    album: track.album?.name ?? null,
+    title: credits.title,
+    artist: artistNames(credits),
+    album: credits.album?.name ?? null,
     durationSec: track.durationSec,
     artworkUrl: track.thumbnail,
     // GRIFFIN: propagate explicit flag (null when unknown) to TrackMatcher (P1-8)
@@ -835,16 +837,25 @@ function convertMusicOnly(at: number): Promise<void> {
         return;
       }
       const compatibleCut = cut!;
+      // GRIFFIN: upstream BitChord-PC d84c11a3 + 5c1382e9 — the row the listener picked keeps
+      // its title, artists, album and artwork; the catalogue cut gives the id and the length
+      // (and whatever the row lacks). `matchAs` keeps the cut's credits for source lookups only.
       const track: Track = {
-        ...compatibleCut,
-        index: now.track.index,
-        plays: now.track.plays,
-        thumbnail: compatibleCut.thumbnail ?? now.track.thumbnail,
+        ...now.track,
+        videoId: compatibleCut.videoId,
+        title: now.track.title || compatibleCut.title,
+        artists: now.track.artists.length ? now.track.artists : compatibleCut.artists,
+        album: now.track.album ?? compatibleCut.album,
+        durationSec: compatibleCut.durationSec ?? now.track.durationSec,
+        explicit: now.track.explicit ?? compatibleCut.explicit,
+        thumbnail: now.track.thumbnail ?? compatibleCut.thumbnail,
+        matchAs: { title: compatibleCut.title, artists: compatibleCut.artists, album: compatibleCut.album },
       };
       const aliases = [...new Set([...(now.aliasVideoIds ?? []), videoId])];
       usePlayer.setState({ queue: current.queue.map((e, i) => (i === at ? { ...now, track, aliasVideoIds: aliases } : e)) });
       musicOnlyAnswered.add(entry.entryId);
       musicOnlyAnswered.add(musicOnlyKey(compatibleCut));
+      musicOnlyAnswered.add(musicOnlyKey(track));
       console.warn('[music-only] converted', videoId, '->', compatibleCut.videoId, compatibleCut.title);
       trackLog.i(`music only: '${now.track.title}' plays as its catalogue song`, compatibleCut.videoId);
     } finally {
