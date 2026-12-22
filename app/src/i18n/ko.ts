@@ -395,6 +395,17 @@ export const ko: Record<I18nKey, string> = {
   'devices.paused': '일시정지됨',
   'devices.playingTrack': '{title} 재생 중',
   'devices.sameNetwork': 'Griffin · 같은 네트워크',
+  // The Up Next line adds "에서 재생 중" to it.
+  'devices.fromPhone': '{name}',
+  'devices.yourPhone': '휴대폰',
+  'devices.thePhone': '휴대폰',
+  'devices.couldntReach': '{name}에 연결하지 못했어요',
+  'devices.cantPlayHere': '이 컴퓨터에서 재생할 수 없는 곡이에요',
+  'devices.cantPlayOn': '{name}에서 재생할 수 없는 곡이에요',
+  'devices.playingHereFrom': '{name}에서 듣던 음악을 여기에서 재생해요',
+  'devices.addonPhoneOnly': '{name}은(는) 휴대폰에서만 쓸 수 있어요',
+  'devices.addonAlreadyHere': '{name}은(는) 이미 추가되어 있어요',
+  'devices.couldntAddAddon': '{name}을(를) 추가하지 못했어요: {error}',
 
   // Shared UI & Music Components
   'confirm.dontShowAgain': '다시 보지 않기',

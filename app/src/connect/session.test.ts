@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectDevice, ConnectEvent, SessionMessage } from '@bitchord/shared/connect';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
@@ -66,7 +66,9 @@ vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo: () => {} }));
 
 const { connectPlayer, convertVersion, partyPlayer, prefetchRestoredTrack, rebindAudioOutputMode, restoreLastPlayback, usePlayer } = await import('@/state/player');
 const { useVersionSwitch } = await import('@/playback/versionSwitch');
-const { startConnect, takeBack, transferTo, useConnect } = await import('./session');
+const { installAddon, startConnect, takeBack, transferTo, useConnect } = await import('./session');
+const { setLocale, t } = await import('@/i18n');
+const { useToast } = await import('@/state/toast');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -425,7 +427,7 @@ describe('music moved from one phone to another', () => {
     await playList('a');
     await transferTo('phone');
     expect(released()).toEqual([]);
-    expect(sources()).toEqual(new Set(['From Phone']));
+    expect(sources()).toEqual(new Set(['Phone']));
     await transferTo('tablet');
     expect(sent.filter(({ message }) => message.t === 'load' || message.t === 'release').map(({ to, message }) => [to, message.t])).toEqual([
       ['phone', 'load'],
@@ -433,7 +435,7 @@ describe('music moved from one phone to another', () => {
       ['phone', 'release'],
     ]);
     expect(useConnect.getState().remote).toBe('tablet');
-    expect(sources()).toEqual(new Set(['From Tablet']));
+    expect(sources()).toEqual(new Set(['Tablet']));
   });
 
   it('stays on the first when the second can’t be reached', async () => {
@@ -443,7 +445,7 @@ describe('music moved from one phone to another', () => {
     await transferTo('tablet');
     expect(useConnect.getState().remote).toBe('phone');
     expect(released()).toEqual([]);
-    expect(sources()).toEqual(new Set(['From Phone']));
+    expect(sources()).toEqual(new Set(['Phone']));
   });
 
   it('keeps its rows while the same phone goes on', async () => {
@@ -451,5 +453,33 @@ describe('music moved from one phone to another', () => {
     const before = usePlayer.getState().queue;
     network.say({ kind: 'message', from: 'phone', message: phone.state } as never);
     expect(usePlayer.getState().queue).toBe(before);
+  });
+});
+
+describe('what is said about a phone', () => {
+  const said = () => useToast.getState().current?.message;
+  const playingFrom = () => t('upNext.playingFrom', { title: usePlayer.getState().queue[0]!.source!.title });
+  afterEach(() => setLocale('ko'));
+
+  it.each([
+    ['ko', 'Phone에서 재생 중', '이 컴퓨터에서 재생할 수 없는 곡이에요', 'Phone에서 재생할 수 없는 곡이에요', 'Phone에 연결하지 못했어요', 'Phone에서 듣던 음악을 여기에서 재생해요', 'Local은(는) 휴대폰에서만 쓸 수 있어요'],
+    ['en', 'Playing from From Phone', 'That track can’t play on this computer', 'That track can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
+  ] as const)('is in the app’s language (%s)', async (locale, from, notHere, notThere, unreachable, here, phoneOnly) => {
+    setLocale(locale);
+    await transferTo('phone');
+    expect(playingFrom()).toBe(from);
+    useConnect.setState({ snapshot: { devices: [{ ...phone, state: { ...phone.state!, track: { id: 'local:file', title: 'file' } } }] } as never });
+    takeBack();
+    expect(said()).toBe(notHere);
+    network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never);
+    expect(said()).toBe(notThere);
+    usePlayer.setState({ queue: [{ entryId: 'e', track: track('a'), tier: 'context', source }] as never, index: 0 });
+    network.reachable = false;
+    await transferTo('phone');
+    expect(said()).toBe(unreachable);
+    network.say({ kind: 'message', from: 'phone', message: { t: 'load', tracks: [{ id: 'phoneSong01', title: 'phone' }], index: 0, positionMs: 0, playing: false } } as never);
+    expect(said()).toBe(here);
+    await installAddon({ url: 'https://addon.test', name: 'Local', kind: 'module' });
+    expect(said()).toBe(phoneOnly);
   });
 });

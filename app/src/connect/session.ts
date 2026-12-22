@@ -23,6 +23,8 @@ import { setPeerLyrics, sharedResult, type LyricsResult, type LyricsTrack } from
 import type { LyricsSourceId } from '@/lyrics/sources';
 import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
+// GRIFFIN: i18n
+import { t as i18nT } from '@/i18n';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { trackLog } from '@/playback/trackLog';
 import { connectPlayer, getAudio, getPlayhead, setRemoteHooks, usePlayer } from '@/state/player';
@@ -57,7 +59,7 @@ export const useConnect = create<ConnectState>()(() => ({ snapshot: null, remote
 
 export const connectAvailable = () => !!desktop?.connect;
 
-const PHONE_SOURCE = (name: string): QueueSource => ({ title: `From ${name}`, type: 'other' });
+const PHONE_SOURCE = (name: string): QueueSource => ({ title: i18nT('devices.fromPhone', { name }), type: 'other' });
 
 /** The phone this computer plays for, when one sent its music here. */
 let servingFor: string | null = null;
@@ -151,7 +153,7 @@ export async function transferTo(id: string) {
     playing: status === 'playing' || status === 'loading' || status === 'buffering',
     repeat,
   };
-  if (!(await send(id, load))) return toast(`Couldn’t reach ${device.name}`);
+  if (!(await send(id, load))) return toast(i18nT('devices.couldntReach', { name: device.name }));
   connectPlayer.pause();
   servingFor = null;
   enterRemote(id);
@@ -244,7 +246,7 @@ export function takeBack() {
   if (!id) return;
   const device = deviceOf(id);
   // GRIFFIN: a song that can't play here goes on where it is.
-  if (device?.state?.track && !playableOf(device)) return toast('That track can’t play on this computer');
+  if (device?.state?.track && !playableOf(device)) return toast(i18nT('devices.cantPlayHere'));
   void send(id, { t: 'release', stop: true });
   leaveRemote(device?.state?.playing ?? true);
 }
@@ -278,9 +280,9 @@ function onLoad(from: string, load: Load) {
   servingFor = from;
   if (load.repeat) usePlayer.setState({ repeat: load.repeat });
   void connectPlayer
-    .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(device?.name ?? 'your phone'))
+    .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(device?.name ?? i18nT('devices.yourPhone')))
     .then(() => publish(true));
-  if (device) toast(`Playing here, from ${device.name}`);
+  if (device) toast(i18nT('devices.playingHereFrom', { name: device.name }));
 }
 
 function onControl(message: Control) {
@@ -335,7 +337,7 @@ function onQueue(from: string, tracks: ConnectTrack[], index: number) {
   if (!playing || tracks[index]?.id !== playing) return;
   const upcoming = tracks.slice(index + 1).filter((t) => isPortable(t.id));
   const device = deviceOf(from);
-  connectPlayer.setUpcoming(upcoming.map(toTrack), PHONE_SOURCE(device?.name ?? 'your phone'));
+  connectPlayer.setUpcoming(upcoming.map(toTrack), PHONE_SOURCE(device?.name ?? i18nT('devices.yourPhone')));
 }
 
 // ---- Publishing this computer's playback ---------------------------------------------------
@@ -423,16 +425,16 @@ function localAddons(): ConnectAddon[] {
 
 /** Installs a phone's addon here; the auth service gives this computer a token of its own. */
 export async function installAddon(addon: ConnectAddon) {
-  if (addon.kind === 'module') return toast(`${addon.name} only runs on the phone`);
+  if (addon.kind === 'module') return toast(i18nT('devices.addonPhoneOnly', { name: addon.name }));
   await ensureAddonsLoaded();
   const duplicate = duplicateOf(addon.url);
-  if (duplicate) return toast(`${addonName(duplicate)} is already here`);
+  if (duplicate) return toast(i18nT('devices.addonAlreadyHere', { name: addonName(duplicate) }));
   try {
     const source = await identifyAddon(addon.url);
     addonsEditor.add(source);
-    toast(`Added ${addonName(source)}`);
+    toast(i18nT('settingsAddons.addedToast', { name: addonName(source) }));
   } catch (error) {
-    toast(`Couldn’t add ${addon.name}: ${error instanceof Error ? error.message : String(error)}`);
+    toast(i18nT('devices.couldntAddAddon', { name: addon.name, error: error instanceof Error ? error.message : String(error) }));
   }
 }
 
@@ -492,7 +494,7 @@ function onEvent(event: ConnectEvent) {
         if (localSettings) connectPlayer.restoreSettings(localSettings);
         localSettings = null;
         usePlayer.setState({ status: 'paused' }); // GRIFFIN: nothing is loaded here.
-        toast(`That track can’t play on ${deviceOf(from)?.name ?? 'the phone'}`);
+        toast(i18nT('devices.cantPlayOn', { name: deviceOf(from)?.name ?? i18nT('devices.thePhone') }));
       }
       return;
     default:

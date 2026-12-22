@@ -393,6 +393,16 @@ export const en = {
   'devices.paused': 'Paused',
   'devices.playingTrack': 'Playing {title}',
   'devices.sameNetwork': 'Griffin · Same network',
+  'devices.fromPhone': 'From {name}',
+  'devices.yourPhone': 'your phone',
+  'devices.thePhone': 'the phone',
+  'devices.couldntReach': 'Couldn’t reach {name}',
+  'devices.cantPlayHere': 'That track can’t play on this computer',
+  'devices.cantPlayOn': 'That track can’t play on {name}',
+  'devices.playingHereFrom': 'Playing here, from {name}',
+  'devices.addonPhoneOnly': '{name} only runs on the phone',
+  'devices.addonAlreadyHere': '{name} is already here',
+  'devices.couldntAddAddon': 'Couldn’t add {name}: {error}',
 
   // Shared UI & Music Components
   'confirm.dontShowAgain': 'Don’t show this again',
