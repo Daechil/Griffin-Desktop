@@ -163,7 +163,7 @@ function PlaylistCover({ src }: { src: string | null }) {
       <ListMusic size={17} strokeWidth={1.8} />
       {src && !failed && (
         <img
-          src={sizedArtwork(src, 48)}
+          src={sizedArtwork(src, 24)}
           alt=""
           referrerPolicy="no-referrer"
           loading="lazy"
