@@ -1,5 +1,5 @@
 import { ArrowUpRight, CircleArrowDown, ListMusic, Settings } from 'lucide-react';
-import type { CSSProperties, MouseEvent } from 'react';
+import { useState, type CSSProperties, type MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
 import { useLocation, useNavigate } from 'react-router';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
@@ -21,6 +21,7 @@ import { hrefFor } from '@/components/music/links';
 import { isQueueSourceCurrent } from '@/components/music/nowPlayingMatch';
 import { PlayingIndicator } from '@/components/music/PlayingIndicator';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
+import { sizedArtwork } from '@/lib/artwork';
 import { config } from '@/config';
 import { desktop } from '@/desktop';
 import type { LibrarySection } from '@/data/music/library';
@@ -148,6 +149,35 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
   );
 }
 
+/**
+ * GRIFFIN: upstream BitChord-PC e640f5ab (playlist covers in the sidebar). The playlist icon
+ * stays underneath until the cover has loaded, and is all there is without one. The list
+ * already carries the address, so nothing is looked up per playlist; a failed image is dropped.
+ */
+function PlaylistCover({ src }: { src: string | null }) {
+  const [state, setState] = useState<{ src: string; ok: boolean } | null>(null);
+  const failed = state?.src === src && !state?.ok;
+  const loaded = state?.src === src && state?.ok;
+  return (
+    <span className={`${icon} relative`}>
+      <ListMusic size={17} strokeWidth={1.8} />
+      {src && !failed && (
+        <img
+          src={sizedArtwork(src, 48)}
+          alt=""
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className={`absolute inset-0 size-full rounded-[6px] object-cover ${loaded ? 'opacity-100' : 'opacity-0'}`}
+          onLoad={() => setState({ src, ok: true })}
+          onError={() => setState({ src, ok: false })}
+        />
+      )}
+    </span>
+  );
+}
+
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
 function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
   const t = useT();
@@ -171,9 +201,7 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
           return (
             <li key={playlist.id}>
               <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
-                <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
-                </span>
+                <PlaylistCover src={playlist.thumbnail} />
                 <span className={navLabel}>{playlist.title}</span>
                 {isCurrent && (
                   <PlayingIndicator
@@ -212,9 +240,7 @@ function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
           return (
             <li key={playlist.id}>
               <SectionNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onNavigate={onNavigate}>
-                <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
-                </span>
+                <PlaylistCover src={playlist.imageUrl} />
                 <span className={navLabel}>{playlist.name}</span>
                 {isCurrent && (
                   <PlayingIndicator
