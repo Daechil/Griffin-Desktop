@@ -40,6 +40,7 @@ const KNOWN_ERROR_CODES = new Set<string>([
   'CHALLENGE_REQUIRED',
   'CHALLENGE_EXPIRED',
   'GRANT_INVALID',
+  'V2_BUSY',
 ]);
 
 const KNOWN_ERROR_ORIGINS = new Set<string>(['gateway', 'provider', 'broker', 'client', 'upstream']);
@@ -134,6 +135,7 @@ export function formatZarzHttpError(
   statusCode: number,
   cleanPath: string,
   error: Record<string, unknown> | null,
+  retryAfterSeconds?: number,
 ): string {
   const rawCode = typeof error?.code === 'string' ? error.code : '';
   const rawOrigin = typeof error?.origin === 'string' ? error.origin : '';
@@ -145,6 +147,10 @@ export function formatZarzHttpError(
   if (code) parts.push(`code=${code}`);
   if (origin) parts.push(`origin=${origin}`);
   if (action) parts.push(`action=${action}`);
+  if (statusCode === 429) {
+    const retrySec = retryAfterSeconds ?? Math.ceil((parseRetryAfterMs(null, error) ?? 0) / 1_000);
+    if (Number.isFinite(retrySec) && retrySec > 0) parts.push(`retryAfter=${Math.ceil(retrySec)}s`);
+  }
   return `HTTP ${statusCode} for ${cleanPath}${parts.length ? ` [${parts.join(', ')}]` : ''}`;
 }
 

@@ -542,6 +542,7 @@ export const ko: Record<I18nKey, string> = {
   'lossless.sectionTitle': '내장 무손실 음원',
   'lossless.verified': '인증됨',
   'lossless.verifiedUntil': '인증됨 · {time}까지',
+  'lossless.providerRefusedUntil': '요청이 거절돼 {time}까지 건너뛰고 있어요',
   'lossless.needsVerifying': '인증 필요 · 다음에 앱을 열 때 다시 안내해요',
   'lossless.expired': '인증이 만료됐어요 · 다시 켜 주세요',
   'lossless.verifiesOnToggle': '켜면 인증을 진행해요',

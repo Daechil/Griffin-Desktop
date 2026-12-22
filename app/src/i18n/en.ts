@@ -540,6 +540,7 @@ export const en = {
   'lossless.sectionTitle': 'Built-in Lossless',
   'lossless.verified': 'Verified',
   'lossless.verifiedUntil': 'Verified · until {time}',
+  'lossless.providerRefusedUntil': 'Refusing requests · skipped until {time}',
   'lossless.needsVerifying': 'Needs verifying · asked next time the app opens',
   'lossless.expired': 'Verification expired · turn on again',
   'lossless.verifiesOnToggle': 'Verifies when turned on',

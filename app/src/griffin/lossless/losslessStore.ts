@@ -102,12 +102,21 @@ export function ensureLosslessLoaded(): Promise<void> {
   return loadingPromise;
 }
 
-/** Built-in lossless providers that are currently enabled and verified, ordered by priority. */
+/** True while a provider snapshot is inside its temporary opaque-403 refusal window. */
+export function isProviderRefused(
+  provider: Pick<LosslessProviderSnapshot, 'refusedUntilMs'> | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  return typeof provider?.refusedUntilMs === 'number' && provider.refusedUntilMs > nowMs;
+}
+
+/** Built-in lossless providers that are currently enabled, verified, and not refused, ordered by priority. */
 export function activeLosslessProviders(): LosslessProviderSnapshot[] {
   const snapshot = useGriffinLossless.getState().snapshot;
   if (!snapshot) return [];
+  const nowMs = Date.now();
   return [snapshot.providers.tidal, snapshot.providers.qobuz]
-    .filter((p) => p.enabled && p.verified)
+    .filter((p) => p.enabled && p.verified && !isProviderRefused(p, nowMs))
     .sort((a, b) => a.priority - b.priority);
 }
 

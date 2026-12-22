@@ -19,6 +19,7 @@ export interface LosslessProviderSnapshot {
   expired: boolean;
   expiresAtMs: number | null;
   suppressed: boolean;
+  refusedUntilMs: number | null;
 }
 
 export interface LosslessPendingSnapshot {
@@ -208,6 +209,7 @@ export class LosslessManager {
         expired: p.session.expired,
         expiresAtMs: p.session.expiresAtMs,
         suppressed: this.suppressedInSession.has(id),
+        refusedUntilMs: p.session.refusedUntilMs,
       };
     };
 
@@ -471,24 +473,26 @@ export class LosslessManager {
 
   async search(id: LosslessProviderId, query: string, limit = 10, opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
     const provider = this.providers[id];
-    if (!this.store.providerConfig(id).enabled || !provider.session.verified || !query.trim()) {
+    if (!this.store.providerConfig(id).enabled || !provider.session.verified || provider.session.isRefused() || !query.trim()) {
       return [];
     }
     try {
       return await provider.search(query, limit, opts);
     } catch (error) {
+      if (provider.session.isRefused()) return [];
       throw new Error(sanitizeIpcErrorCode(error));
     }
   }
 
   async stream(id: LosslessProviderId, trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
     const provider = this.providers[id];
-    if (!this.store.providerConfig(id).enabled || !provider.session.verified || !trackId.trim()) {
+    if (!this.store.providerConfig(id).enabled || !provider.session.verified || provider.session.isRefused() || !trackId.trim()) {
       return null;
     }
     try {
       return await provider.stream(trackId, opts);
     } catch (error) {
+      if (provider.session.isRefused()) throw new Error('PROVIDER_REFUSED');
       throw new Error(sanitizeIpcErrorCode(error));
     }
   }
@@ -641,9 +645,9 @@ export class LosslessManager {
   private async onReminderFire(id: LosslessProviderId, minutesLeft: number): Promise<void> {
     if (!this.store.providerConfig(id).enabled) return;
     const provider = this.providers[id];
-    if (!provider.session.verified) return;
-    const renewed = await provider.session.renewNow().catch(() => null);
-    if (renewed !== null) return;
+    if (!provider.session.verified || provider.session.isRefused()) return;
+    const renewed = await provider.session.renewNow(undefined, false).catch(() => null);
+    if (renewed !== null || provider.session.isRefused()) return;
     this.emitNotice(
       'expiring',
       desktopT(this.getLocale(), 'lossless.noticeExpiring', { label: provider.label, minutes: minutesLeft }),

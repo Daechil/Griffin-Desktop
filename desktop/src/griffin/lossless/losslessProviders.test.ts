@@ -1117,4 +1117,45 @@ describe('Per-attempt fresh download tickets (Tidal & Qobuz)', () => {
       }
     }
   });
+
+  it('makes zero broker, Tidal catalogue, or Qobuz web-search fallback calls while a provider is refused (Rule 3)', async () => {
+    const nowMs = Date.parse('2026-12-23T02:30:00.000Z');
+    const seenUrls: string[] = [];
+    const qobuzFetch = vi.fn<ZarzFetch>(async (url) => {
+      seenUrls.push(url);
+      if (url.endsWith('/tickets') || url.endsWith('/session/refresh')) {
+        return jsonResponse({ error: 'Forbidden' }, 403);
+      }
+      return jsonResponse({ tracks: { items: [] } }, 200);
+    });
+    const qSession = verifiedSession('qobuz-web@1.2.21', qobuzFetch, () => nowMs);
+    const qobuz = new QobuzProvider({ session: qSession, fetchImpl: qobuzFetch, now: () => nowMs });
+
+    // Trigger 2 consecutive opaque 403s on /tickets -> refused
+    await expect(qobuz.stream('101')).rejects.toThrow();
+    await expect(qobuz.stream('102')).rejects.toThrow();
+    expect(qSession.isRefused()).toBe(true);
+
+    const countAtRefusal = seenUrls.length;
+    expect(await qobuz.search('Dramaturgy')).toEqual([]);
+    expect(await qobuz.stream('103')).toBeNull();
+    expect(seenUrls.length).toBe(countAtRefusal);
+    expect(seenUrls.some((u) => u.includes('www.qobuz.com'))).toBe(false);
+
+    // Tidal refused -> zero OAuth/catalogue/broker calls
+    const tidalUrls: string[] = [];
+    const tidalFetch = vi.fn<ZarzFetch>(async (url) => {
+      tidalUrls.push(url);
+      return jsonResponse({ error: 'Forbidden' }, 403);
+    });
+    const tSession = verifiedSession('tidal-web@1.2.5', tidalFetch, () => nowMs);
+    const tidal = new TidalProvider({ session: tSession, fetchImpl: tidalFetch, now: () => nowMs });
+    await expect(tidal.stream('201')).rejects.toThrow();
+    await expect(tidal.stream('202')).rejects.toThrow();
+    expect(tSession.isRefused()).toBe(true);
+    const tCount = tidalUrls.length;
+    expect(await tidal.search('Dramaturgy')).toEqual([]);
+    expect(await tidal.stream('203')).toBeNull();
+    expect(tidalUrls.length).toBe(tCount);
+  });
 });

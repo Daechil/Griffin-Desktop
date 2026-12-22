@@ -15,6 +15,7 @@ import {
 import {
   BOOTSTRAP_COOLDOWN_MS,
   EARLY_RENEW_INTERVAL_MS,
+  REFUSAL_COOLDOWN_MS,
   ZarzSession,
   type ZarzFetch,
   type ZarzSessionStorage,
@@ -988,6 +989,231 @@ describe('ZarzSession', () => {
       await new Promise((r) => setTimeout(r, 25));
       expect(tidalRefreshes).toBe(2);
       expect(qobuzRefreshes).toBe(2);
+
+      mgr.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks opaque 403 refusals on /session/refresh and /tickets only, ignores /dl/* 403 and search 2xx, and keeps 429 V2_BUSY retry seconds', async () => {
+    let nowMs = Date.parse('2026-12-23T02:00:00.000Z');
+    const storage = memoryStorage({
+      'zarz_session_qobuz-web': makeRecord('2026-12-23T08:00:00.000Z'),
+    });
+    const throttle = new BrokerThrottle({ nowMs: () => nowMs, sleepMs: async () => {} });
+    let nextReply: () => Response | Promise<Response> = () => jsonResponse({ ok: true });
+    const fetchMock = vi.fn<ZarzFetch>(async () => nextReply());
+
+    const session = new ZarzSession({
+      appVersion: 'qobuz-web@1.2.21',
+      storage,
+      fetchImpl: fetchMock,
+      now: () => nowMs,
+      sleep: async () => {},
+      throttle,
+    });
+    const lost = vi.fn();
+    session.onLost(lost);
+
+    // /dl/* opaque 403 twice in a row MUST NOT trigger refusal (Rule 1)
+    nextReply = () => jsonResponse({ error: 'Forbidden' }, 403);
+    await expect(session.post('/dl/qbz', { id: '1' })).rejects.toThrow(/HTTP 403 for \/dl\/qbz/);
+    await expect(session.post('/dl/qbz', { id: '2' })).rejects.toThrow(/HTTP 403 for \/dl\/qbz/);
+    expect(session.isRefused()).toBe(false);
+
+    // 1st opaque 403 on /session/refresh -> count = 1, not refused yet
+    nextReply = () => jsonResponse({ error: 'Forbidden' }, 403);
+    expect(await session.renewEarly()).toBe(false);
+    expect(session.isRefused()).toBe(false);
+
+    // 2xx from search MUST NOT reset the refusal count (Rule 2)
+    nextReply = () => jsonResponse({ tracks: { items: [] } }, 200);
+    await session.get('/qbz/track/search?query=test');
+
+    // Transient failures (network, 500, 429 V2_BUSY) neither count nor reset (Rule 2 & Rule 7)
+    nextReply = () => Promise.reject(new TypeError('network down'));
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow();
+    nextReply = () => jsonResponse({ code: 'INTERNAL_ERROR' }, 500);
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow(/HTTP 500/);
+    nextReply = () =>
+      jsonResponse({ error: 'Server busy, retry shortly', code: 'V2_BUSY', retry_after_seconds: 15 }, 429, {
+        'Retry-After': '15',
+      });
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow(
+      'HTTP 429 for /tickets [code=V2_BUSY, retryAfter=15s]',
+    );
+    throttle.reset();
+    expect(session.isRefused()).toBe(false);
+
+    // 2nd opaque 403 on /tickets -> enters 30m in-memory refusal without losing session or persisting refusal
+    const callsBefore2nd = fetchMock.mock.calls.length;
+    nextReply = () => jsonResponse({ error: 'Forbidden' }, 403);
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow(/HTTP 403 for \/tickets/);
+    expect(session.isRefused()).toBe(true);
+    expect(session.refusedUntilMs).toBe(nowMs + REFUSAL_COOLDOWN_MS);
+    expect(session.verified).toBe(true);
+    expect(session.expired).toBe(false);
+    expect(lost).not.toHaveBeenCalled();
+    expect(storage.data['zarz_session_qobuz-web']).not.toContain('refused');
+
+    // While refused, broker calls make ZERO fetch requests (Rule 3)
+    const callsAtRefusal = fetchMock.mock.calls.length;
+    expect(callsAtRefusal).toBe(callsBefore2nd + 1);
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow();
+    await expect(session.get('/qbz/track/search?query=skip')).rejects.toThrow();
+    expect(fetchMock.mock.calls.length).toBe(callsAtRefusal);
+
+    // After 30 minutes pass, refusal clears and a 2xx /tickets resets the counter (Rule 2 & 5)
+    nowMs += REFUSAL_COOLDOWN_MS;
+    expect(session.isRefused()).toBe(false);
+    expect(session.refusedUntilMs).toBeNull();
+    nextReply = () => jsonResponse({ error: 'Forbidden' }, 403);
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow();
+    expect(session.isRefused()).toBe(false);
+    nextReply = () => jsonResponse({ ticket_id: 'tk_ok' }, 200);
+    await expect(session.post('/tickets', { provider: 'qbz' })).resolves.toEqual({ ticket_id: 'tk_ok' });
+    // Count reset -> one more opaque 403 still does NOT refuse
+    nextReply = () => jsonResponse({ error: 'Forbidden' }, 403);
+    await expect(session.post('/tickets', { provider: 'qbz' })).rejects.toThrow();
+    expect(session.isRefused()).toBe(false);
+  });
+
+  it('keeps switch/session/expiry intact on refusal, skips scheduled renewals quietly, honors real expiry, and resets on renewNow/verify/toggle (Rules 4 & 5)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-refusal-mgr-'));
+    try {
+      let nowMs = Date.parse('2026-12-23T02:00:00.000Z');
+      const expiryMs = nowMs + 2 * 3_600_000;
+      const throttle = new BrokerThrottle({ nowMs: () => nowMs, sleepMs: async () => {} });
+      const store = new LosslessConfigStore({
+        filePath: join(dir, 'griffin-lossless.json'),
+        crypto: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s) => Buffer.from(s, 'utf8'),
+          decryptString: (b) => b.toString('utf8'),
+        },
+      });
+      store.setProviderEnabled('qobuz', true);
+      store.setAutoVerify(false);
+      store.write('zarz_session_qobuz-web', makeRecord(new Date(expiryMs).toISOString()));
+
+      let refreshMode: '403' | '200' = '403';
+      let fetchCalls = 0;
+      const qobuzFetch = vi.fn<ZarzFetch>(async (url) => {
+        fetchCalls++;
+        if (url.endsWith('/session/refresh')) {
+          return refreshMode === '403'
+            ? jsonResponse({ error: 'Forbidden' }, 403)
+            : jsonResponse({
+                session_id: 'sess_new',
+                session_secret: 'sec_new',
+                expires_at: new Date(nowMs + 6 * 3_600_000).toISOString(),
+              });
+        }
+        if (url.endsWith('/tickets')) return jsonResponse({ error: 'Forbidden' }, 403);
+        if (url.endsWith('/session/exchange')) {
+          return jsonResponse({
+            session_id: 'sess_verified',
+            session_secret: 'sec_verified',
+            expires_at: new Date(nowMs + 6 * 3_600_000).toISOString(),
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const tidalSession = new ZarzSession({ appVersion: 'tidal-web@1.2.5', storage: store, now: () => nowMs, throttle });
+      const qobuzSession = new ZarzSession({
+        appVersion: 'qobuz-web@1.2.21',
+        storage: store,
+        fetchImpl: qobuzFetch,
+        now: () => nowMs,
+        throttle,
+        canPersist: () => store.providerConfig('qobuz').enabled,
+      });
+      const notices: Array<{ kind: string; providerId?: string }> = [];
+      const verifyRunner = vi.fn(async () => ({ silent: true }));
+      const mgr = new LosslessManager({
+        store,
+        tidal: new TidalProvider({ session: tidalSession }),
+        qobuz: new QobuzProvider({ session: qobuzSession, fetchImpl: qobuzFetch }),
+        verifyRunner,
+        openExternal: async () => {},
+        copyText: () => true,
+        now: () => nowMs,
+        checkIntervalMs: 60 * 60_000,
+      });
+      mgr.onNotice((n) => notices.push({ kind: n.kind, providerId: n.providerId }));
+
+      // start() wires onLost/onChange and runs startup renewEarly (1st opaque 403); stream /tickets gives 2nd -> refused
+      mgr.start();
+      await vi.waitFor(() => expect(fetchCalls).toBe(1));
+      await expect(mgr.stream('qobuz', '999')).rejects.toThrow('PROVIDER_REFUSED');
+
+      const snap = mgr.snapshot();
+      expect(snap.providers.qobuz.enabled).toBe(true);
+      expect(snap.providers.qobuz.verified).toBe(true);
+      expect(snap.providers.qobuz.expired).toBe(false);
+      expect(snap.providers.qobuz.expiresAtMs).toBe(expiryMs);
+      expect(snap.providers.qobuz.refusedUntilMs).toBe(nowMs + REFUSAL_COOLDOWN_MS);
+      expect(notices).toEqual([]);
+      expect(verifyRunner).not.toHaveBeenCalled();
+
+      // Main refuses search/stream/scheduled renewals/reminders quietly with 0 broker calls
+      const callsBeforeSkip = fetchCalls;
+      expect(await mgr.search('qobuz', 'hello')).toEqual([]);
+      expect(await mgr.stream('qobuz', '999')).toBeNull();
+      await qobuzSession.renewOrCheck();
+      expect(await qobuzSession.renewEarly()).toBe(false);
+      await (mgr as unknown as { onReminderFire: (id: 'qobuz', min: number) => Promise<void> }).onReminderFire('qobuz', 30);
+      expect(fetchCalls).toBe(callsBeforeSkip);
+      expect(notices).toEqual([]);
+
+      // Explicit renewNow while refused makes 1 real call: opaque 403 starts a NEW 30 minutes (Rule 5)
+      nowMs += 10 * 60_000;
+      await mgr.renewNow('qobuz');
+      expect(fetchCalls).toBe(callsBeforeSkip + 1);
+      expect(mgr.snapshot().providers.qobuz.refusedUntilMs).toBe(nowMs + REFUSAL_COOLDOWN_MS);
+
+      // Explicit renewNow with 2xx ends refusal (Rule 5)
+      refreshMode = '200';
+      await mgr.renewNow('qobuz');
+      expect(mgr.snapshot().providers.qobuz.refusedUntilMs).toBeNull();
+      expect(qobuzSession.isRefused()).toBe(false);
+
+      // Re-enter refusal, then verify completeGrant clears it (Rule 5)
+      refreshMode = '403';
+      nowMs += EARLY_RENEW_INTERVAL_MS;
+      await qobuzSession.renewEarly();
+      await expect(mgr.stream('qobuz', '999')).rejects.toThrow('PROVIDER_REFUSED');
+      expect(qobuzSession.isRefused()).toBe(true);
+      await qobuzSession.completeGrant('gr_fresh');
+      expect(qobuzSession.isRefused()).toBe(false);
+
+      // Re-enter refusal, then turning the switch off clears it (Rule 5)
+      nowMs += EARLY_RENEW_INTERVAL_MS;
+      await qobuzSession.renewEarly();
+      await expect(mgr.stream('qobuz', '999')).rejects.toThrow('PROVIDER_REFUSED');
+      expect(qobuzSession.isRefused()).toBe(true);
+      mgr.setEnabled('qobuz', false);
+      expect(qobuzSession.isRefused()).toBe(false);
+      expect(mgr.snapshot().providers.qobuz.refusedUntilMs).toBeNull();
+
+      // Re-enable + seed short expiry + enter refusal -> real expiry still triggers today's expired flow (Rule 4)
+      store.setProviderEnabled('qobuz', true);
+      const shortExpiry = nowMs + 10 * 60_000;
+      store.write('zarz_session_qobuz-web', makeRecord(new Date(shortExpiry).toISOString()));
+      qobuzSession.reload();
+      await qobuzSession.renewEarly();
+      await expect(mgr.stream('qobuz', '999')).rejects.toThrow('PROVIDER_REFUSED');
+      expect(qobuzSession.isRefused()).toBe(true);
+
+      notices.length = 0;
+      nowMs = shortExpiry + 1_000;
+      await qobuzSession.renewOrCheck();
+      expect(qobuzSession.verified).toBe(false);
+      expect(qobuzSession.expired).toBe(true);
+      expect(store.providerConfig('qobuz').enabled).toBe(false);
+      expect(notices.some((n) => n.kind === 'expired' && n.providerId === 'qobuz')).toBe(true);
 
       mgr.dispose();
     } finally {

@@ -234,4 +234,21 @@ describe('zarzProtocol (ZARZ-HMAC-V1)', () => {
       }),
     ).toBe('HTTP 502 for /dl/tid [code=<unrecognized>, origin=<unrecognized>, action=<unrecognized>]');
   });
+
+  it('recognizes V2_BUSY and appends retry seconds to 429 formatted errors only', () => {
+    expect(sanitizeErrorCode('V2_BUSY')).toBe('V2_BUSY');
+    expect(
+      formatZarzHttpError(429, '/dl/tid', {
+        error: 'Server busy, retry shortly',
+        code: 'V2_BUSY',
+        retry_after_seconds: 7,
+      }),
+    ).toBe('HTTP 429 for /dl/tid [code=V2_BUSY, retryAfter=7s]');
+    expect(formatZarzHttpError(429, '/dl/tid', { code: 'V2_BUSY' }, 12)).toBe(
+      'HTTP 429 for /dl/tid [code=V2_BUSY, retryAfter=12s]',
+    );
+    expect(formatZarzHttpError(503, '/dl/tid', { code: 'PROVIDER_UNAVAILABLE', retry_after_seconds: 7 }, 7)).toBe(
+      'HTTP 503 for /dl/tid [code=PROVIDER_UNAVAILABLE]',
+    );
+  });
 });

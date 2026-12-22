@@ -680,6 +680,7 @@ export class TidalProvider extends BaseLosslessProvider {
   }
 
   async search(query: string, limit = 10, _opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
+    if (this.session.isRefused()) return [];
     const used = await this.accessToken();
     const url =
       `${TidalProvider.API}/search/tracks?query=${urlEncoded(query)}&limit=${limit}&offset=0` +
@@ -730,6 +731,7 @@ export class TidalProvider extends BaseLosslessProvider {
   }
 
   async stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
+    if (this.session.isRefused()) return null;
     const payload = await this.session.post(
       '/dl/tid',
       { id: trackId, quality: 'LOSSLESS' },
@@ -803,6 +805,7 @@ export class QobuzProvider extends BaseLosslessProvider {
   private static readonly APP_ID = '798273057';
 
   async search(query: string, limit = 10, opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
+    if (this.session.isRefused()) return [];
     const params = `query=${urlEncoded(query)}&limit=${limit}&offset=0`;
     let body: JsonObj | null = null;
 
@@ -811,12 +814,14 @@ export class QobuzProvider extends BaseLosslessProvider {
     } catch (error) {
       // Never swallow VerificationRequiredError — propagate so session expiry is surfaced.
       if (error instanceof VerificationRequiredError) throw error;
-      // Skip Qobuz public API fallback during an active broker rate-limit cooldown.
+      // Skip Qobuz public API fallback when refused or during an active broker rate-limit cooldown.
+      if (this.session.isRefused()) return [];
       if ((error instanceof ZarzError && error.rateLimited) || this.isRateLimited()) throw error;
       body = null;
     }
 
     if (!body) {
+      if (this.session.isRefused()) return [];
       if (this.isRateLimited()) {
         const secs = Math.ceil(this.rateLimitRemainingMs() / 1_000);
         throw new ZarzError(`Broker rate-limited (retry after ${secs}s)`, {
@@ -879,6 +884,7 @@ export class QobuzProvider extends BaseLosslessProvider {
   }
 
   async stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
+    if (this.session.isRefused()) return null;
     const trackUrl = `https://open.qobuz.com/track/${trackId}`;
     // Qobuz tickets hash the full open.qobuz.com track URL, not the bare numeric id.
     const payload = await this.session.post(

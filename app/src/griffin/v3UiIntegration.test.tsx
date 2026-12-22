@@ -1247,4 +1247,73 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     expect(dialog.textContent).not.toContain('Not A Hostname');
     expect(dialog.textContent).not.toContain('vertexaisearch.cloud.google.com');
   });
+
+  it('shows neutral refused text in BuiltInLosslessSection (KO/EN) and returns to verified automatically when 30m passes (Rule 6)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = new Date(2026, 11, 23, 3, 0, 0).getTime();
+      vi.setSystemTime(t0);
+      const refusedUntilMs = t0 + 30 * 60_000;
+      const expiresAtMs = t0 + 4 * 60 * 60_000;
+
+      const snap = makeLosslessSnapshot({
+        lastPersistError: null,
+        providers: {
+          tidal: {
+            id: 'tidal',
+            label: 'Tidal',
+            enabled: true,
+            priority: 0,
+            verified: true,
+            expired: false,
+            expiresAtMs,
+            suppressed: false,
+            refusedUntilMs: null,
+          },
+          qobuz: {
+            id: 'qobuz',
+            label: 'Qobuz',
+            enabled: true,
+            priority: 1,
+            verified: true,
+            expired: false,
+            expiresAtMs,
+            suppressed: false,
+            refusedUntilMs,
+          },
+        },
+      });
+      mocks.griffinLossless.snapshot.mockResolvedValue(snap);
+      useGriffinLossless.setState({ loaded: true, snapshot: snap });
+
+      // KO neutral text
+      setLocale('ko');
+      await act(async () => {
+        root.render(<BuiltInLosslessSection />);
+      });
+      expect(host.textContent).toContain('요청이 거절돼');
+      expect(host.textContent).toContain('까지 건너뛰고 있어요');
+      const qobuzRowKo = Array.from(host.querySelectorAll('span')).find((el) => el.textContent === 'Qobuz')!.closest('.flex-wrap')!;
+      expect(qobuzRowKo.querySelector('.bg-tertiary')).not.toBeNull();
+      expect(qobuzRowKo.querySelector('.bg-green')).toBeNull();
+      expect(qobuzRowKo.querySelector('.text-red')).toBeNull();
+
+      // EN neutral text
+      await act(async () => {
+        setLocale('en');
+      });
+      expect(host.textContent).toContain('Refusing requests · skipped until ');
+
+      // Time passes with screen open -> automatically returns to normal verified line
+      await act(async () => {
+        vi.advanceTimersByTime(30 * 60_000);
+      });
+      expect(host.textContent).not.toContain('Refusing requests · skipped until ');
+      const qobuzRowAfter = Array.from(host.querySelectorAll('span')).find((el) => el.textContent === 'Qobuz')!.closest('.flex-wrap')!;
+      expect(qobuzRowAfter.textContent).toContain('Verified · until ');
+      expect(qobuzRowAfter.querySelector('.bg-green')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

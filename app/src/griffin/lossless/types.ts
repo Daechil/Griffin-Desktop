@@ -22,6 +22,7 @@ export interface LosslessProviderSnapshot {
   expired: boolean;
   expiresAtMs: number | null;
   suppressed: boolean;
+  refusedUntilMs?: number | null;
 }
 
 export interface LosslessPendingSnapshot {

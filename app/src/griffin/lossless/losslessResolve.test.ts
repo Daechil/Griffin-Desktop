@@ -1562,4 +1562,121 @@ describe('losslessResolve', () => {
     expect(later).toEqual({ title: 'Through the Night', artist: 'IU' });
     expect(retryFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('skips refused providers across playback, download, prefetch, and search without name lookups or cached misses, and drops remaining candidates at once (Rule 3)', async () => {
+    vi.useFakeTimers();
+    const prevSnapshot = useGriffinLossless.getState().snapshot;
+    try {
+      const t0 = Date.parse('2026-12-23T02:00:00.000Z');
+      vi.setSystemTime(t0);
+      const fetchYouTubeEnglish = vi.fn().mockResolvedValue({ title: 'Through the Night', artist: 'IU' });
+      configureOriginalNames({
+        transport: {
+          fetchYouTubeEnglish,
+          searchAppleMusic: vi.fn().mockResolvedValue([]),
+          searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+          currentLanguage: () => 'ko-KR',
+        },
+      });
+
+      const makeSnap = (qobuzRefusedUntilMs: number | null) => ({
+        autoVerify: true,
+        authMode: 'external' as const,
+        lastPersistError: null,
+        pending: null,
+        providers: {
+          tidal: {
+            id: 'tidal' as const,
+            label: 'Tidal',
+            enabled: true,
+            priority: 1,
+            verified: true,
+            expired: false,
+            expiresAtMs: t0 + 4 * 3_600_000,
+            suppressed: false,
+            refusedUntilMs: null,
+          },
+          qobuz: {
+            id: 'qobuz' as const,
+            label: 'Qobuz',
+            enabled: true,
+            priority: 0,
+            verified: true,
+            expired: false,
+            expiresAtMs: t0 + 4 * 3_600_000,
+            suppressed: false,
+            refusedUntilMs: qobuzRefusedUntilMs,
+          },
+        },
+      });
+
+      const search = vi.fn(async (id: LosslessProviderId, query: string) =>
+        query.includes('좋은 날')
+          ? [makeTrack({ id: `${id}-gd`, title: '좋은 날', artist: '아이유', durationSec: 235 })]
+          : [
+              makeTrack({ id: `${id}-1`, title: '밤편지', artist: '아이유', durationSec: 253 }),
+              makeTrack({ id: `${id}-2`, title: '밤편지', artist: '아이유', durationSec: 253 }),
+              makeTrack({ id: `${id}-3`, title: '밤편지', artist: '아이유', durationSec: 253 }),
+            ],
+      );
+      const stream = vi.fn(async (id: LosslessProviderId, trackId: string): Promise<LosslessStreamPayload | null> => {
+        if (id === 'qobuz' && trackId === 'qobuz-1') {
+          useGriffinLossless.setState({ snapshot: makeSnap(t0 + 30 * 60_000) });
+          throw new Error('PROVIDER_REFUSED');
+        }
+        return {
+          url: `https://cdn.example/${id}/${trackId}.flac`,
+          format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+          transport: null,
+        };
+      });
+      const transport: LosslessResolveTransport = {
+        isVerified: (id) => {
+          const p = useGriffinLossless.getState().snapshot?.providers[id];
+          return Boolean(p?.enabled && p?.verified && !(typeof p.refusedUntilMs === 'number' && p.refusedUntilMs > Date.now()));
+        },
+        search,
+        stream,
+      };
+
+      // 1) Mid-song refusal on candidate #1 drops candidates #2 and #3 at once and advances to Tidal immediately
+      useGriffinLossless.setState({ loaded: true, snapshot: makeSnap(null) });
+      const target = { videoId: 'vid-refusal-1', title: '밤편지', artist: '아이유', durationSec: 253, album: null };
+      const picked = await resolveBuiltInLosslessSequential(['qobuz', 'tidal'], target, undefined, {
+        transport,
+        lengthSlackSec: 5,
+      });
+      expect(picked?.configId).toBe('lossless:tidal');
+      expect(stream.mock.calls.filter(([id]) => id === 'qobuz')).toEqual([['qobuz', 'qobuz-1', undefined]]);
+
+      // 2) While Qobuz is refused: playback/download/prefetch/source-search skip Qobuz with 0 search/stream/name calls
+      search.mockClear();
+      stream.mockClear();
+      fetchYouTubeEnglish.mockClear();
+      const target2 = { videoId: 'vid-refusal-2', title: '좋은 날', artist: '아이유', durationSec: 235, album: null };
+      expect(await matchAndStreamLossless('qobuz', target2, undefined, { transport, forDownload: true })).toBeNull();
+      expect(await streamLosslessForKey('lossless:qobuz:qobuz-1', { transport })).toBeNull();
+      await warmLosslessSearch(target2, transport);
+      const searchHits = await searchBuiltInLossless('아이유', 10, transport);
+      expect(search.mock.calls.some(([id]) => id === 'qobuz')).toBe(false);
+      expect(stream.mock.calls.some(([id]) => id === 'qobuz')).toBe(false);
+      expect(fetchYouTubeEnglish).not.toHaveBeenCalled();
+      expect(searchHits.every((h) => h.source.id === 'lossless:tidal')).toBe(true);
+
+      // 3) After 30 minutes pass, no miss was cached and the same song is looked up on Qobuz again
+      vi.advanceTimersByTime(30 * 60_000);
+      stream.mockImplementation(async (id, trackId) => ({
+        url: `https://cdn.example/${id}/${trackId}.flac`,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 96000, bitDepth: 24 },
+        transport: null,
+      }));
+      search.mockClear();
+      const retryAfter30m = await matchAndStreamLossless('qobuz', target2, undefined, { transport, lengthSlackSec: 5 });
+      expect(search.mock.calls.some(([id]) => id === 'qobuz')).toBe(true);
+      expect(retryAfter30m?.configId).toBe('lossless:qobuz');
+    } finally {
+      useGriffinLossless.setState({ snapshot: prevSnapshot });
+      vi.useRealTimers();
+    }
+  });
 });

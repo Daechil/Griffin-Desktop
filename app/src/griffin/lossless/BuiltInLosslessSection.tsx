@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Toggle } from '@/pages/IntegrationSettings';
 import { settingsUi } from '@/pages/settingsStyles';
 import { useLocale, useT } from '@/i18n';
-import { ensureLosslessLoaded, useGriffinLossless } from './losslessStore';
+import { ensureLosslessLoaded, isProviderRefused, useGriffinLossless } from './losslessStore';
 import type { LosslessProviderId, LosslessProviderSnapshot } from './types';
 
 /** Formats session expiry time: short time when today, short date + time otherwise. */
@@ -33,15 +33,31 @@ export function BuiltInLosslessSection() {
   const renewNow = useGriffinLossless((s) => s.renewNow);
 
   const [renewingId, setRenewingId] = useState<LosslessProviderId | null>(null);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     void ensureLosslessLoaded();
   }, []);
 
+  const nowMs = Date.now();
+  const nextRefusalEndMs = snapshot
+    ? [snapshot.providers.tidal.refusedUntilMs, snapshot.providers.qobuz.refusedUntilMs]
+        .filter((ms): ms is number => typeof ms === 'number' && ms > nowMs)
+        .sort((a, b) => a - b)[0] ?? null
+    : null;
+  useEffect(() => {
+    if (nextRefusalEndMs === null) return;
+    const timer = window.setTimeout(() => setTick((n) => n + 1), Math.max(1, nextRefusalEndMs - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextRefusalEndMs, tick]);
+
   if (!loaded || !snapshot) return null;
 
   const statusLine = (provider: LosslessProviderSnapshot, autoVerify: boolean): { text: string; tone: string; dot: string } => {
     if (provider.verified) {
+      if (isProviderRefused(provider, nowMs)) {
+        return { text: t('lossless.providerRefusedUntil', { time: formatSessionEnd(provider.refusedUntilMs!, locale) }), tone: 'text-secondary', dot: 'bg-tertiary' };
+      }
       const until = provider.expiresAtMs
         ? t('lossless.verifiedUntil', { time: formatSessionEnd(provider.expiresAtMs, locale) })
         : t('lossless.verified');

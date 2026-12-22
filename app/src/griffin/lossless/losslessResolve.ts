@@ -28,7 +28,7 @@ import {
 } from '@/griffin/originalNames';
 import { trackLog } from '@/playback/trackLog';
 import { isAllowedHttpsUrl, MUZO_LABEL } from '@bitchord/shared/griffin/muzo';
-import { activeLosslessProviders, useGriffinLossless } from './losslessStore';
+import { activeLosslessProviders, isProviderRefused, useGriffinLossless } from './losslessStore';
 import {
   clearAllLosslessMisses,
   clearAllSessionFailures,
@@ -95,7 +95,7 @@ const PROVIDER_LABELS: Record<LosslessProviderId, string> = {
   qobuz: 'Qobuz',
 };
 
-const SAFE_ERROR_CODE_RE = /^(?:VERIFICATION_REQUIRED|HTTP_\d{3}|TIMEOUT|NETWORK_ERROR|UPSTREAM_ERROR|ABORTED)$/;
+const SAFE_ERROR_CODE_RE = /^(?:VERIFICATION_REQUIRED|PROVIDER_REFUSED|HTTP_\d{3}|TIMEOUT|NETWORK_ERROR|UPSTREAM_ERROR|ABORTED)$/;
 
 /** Extracts only a safe categorized error code for playback logs — never raw upstream bodies or exception text. */
 function safeLosslessErrorCode(error: unknown): string {
@@ -103,7 +103,7 @@ function safeLosslessErrorCode(error: unknown): string {
     if (error.name === 'AbortError') return 'ABORTED';
     if (error.name === 'TimeoutError') return 'TIMEOUT';
     // Electron ipcRenderer.invoke wraps thrown Error messages as "Error invoking remote method '...': Error: CODE".
-    const match = /\b(VERIFICATION_REQUIRED|HTTP_\d{3}|TIMEOUT|NETWORK_ERROR|UPSTREAM_ERROR|ABORTED)\b/.exec(
+    const match = /\b(VERIFICATION_REQUIRED|PROVIDER_REFUSED|HTTP_\d{3}|TIMEOUT|NETWORK_ERROR|UPSTREAM_ERROR|ABORTED)\b/.exec(
       error.message,
     );
     if (match) return match[1]!;
@@ -179,8 +179,8 @@ function toIpcCallOptions(opts?: LosslessTransportCallOptions): LosslessCallOpti
 
 const defaultTransport: LosslessResolveTransport = {
   isVerified: (id) => {
-    const snap = useGriffinLossless.getState().snapshot;
-    return Boolean(snap?.providers[id]?.enabled && snap?.providers[id]?.verified);
+    const provider = useGriffinLossless.getState().snapshot?.providers[id];
+    return Boolean(provider?.enabled && provider?.verified && !isProviderRefused(provider));
   },
   search: async (id, query, limit, opts) => {
     if (opts?.signal?.aborted) throw createAbortError(opts.signal.reason);
@@ -320,10 +320,11 @@ useGriffinLossless.subscribe((state, prevState) => {
   const prev = prevState.snapshot;
   const next = state.snapshot;
   if (!prev) return;
+  const nowMs = Date.now();
   for (const id of ['tidal', 'qobuz'] as const) {
     const prevP = prev.providers[id];
     const nextP = next?.providers[id];
-    if (!nextP || (prevP.enabled && !nextP.enabled) || (prevP.verified && !nextP.verified)) {
+    if (!nextP || (prevP.enabled && !nextP.enabled) || (prevP.verified && !nextP.verified) || isProviderRefused(prevP, nowMs) !== isProviderRefused(nextP, nowMs)) {
       clearProviderSearchCache(id);
     }
   }
@@ -338,6 +339,7 @@ async function cachedSearch(
   signal?: AbortSignal,
 ): Promise<LosslessTrack[]> {
   if (signal?.aborted) throw createAbortError(signal.reason);
+  if (!transport.isVerified(providerId)) return [];
 
   const cacheKey = `${providerId}:${limit}:${query.trim().toLowerCase()}`;
   const hit = completedSearches.get(cacheKey);
@@ -369,7 +371,7 @@ async function cachedSearch(
         const rows = await transport.search(providerId, query, limit, callOpts);
         if (inFlightSearches.get(cacheKey) === created) inFlightSearches.delete(cacheKey);
         if (controller.signal.aborted || providerCacheGen[providerId] !== gen) throw createAbortError();
-        storeCompletedSearch(cacheKey, providerId, rows);
+        if (transport.isVerified(providerId)) storeCompletedSearch(cacheKey, providerId, rows);
         return rows;
       } catch (error) {
         if (inFlightSearches.get(cacheKey) === created) inFlightSearches.delete(cacheKey);
@@ -802,6 +804,7 @@ export async function matchAndStreamLossless(
     callOpts || signal ? { ...(callOpts ?? {}), ...(signal ? { signal } : {}) } : undefined;
   for (const entry of ordered.slice(0, STREAM_ATTEMPTS)) {
     if (signal?.aborted) return null;
+    if (!transport.isVerified(providerId)) break;
     if (floor && !canCompareQualityWith(entry, top)) break;
     const current = opts.beatStream;
     if (current && ((skipped && current.match && !canCompareQualityWith(entry, current.match)) ||
@@ -819,12 +822,16 @@ export async function matchAndStreamLossless(
       trackLog.w(`${label}: stream failed for ${row.id} (${code})`);
       if (code === 'HTTP_429') {
         noteLosslessMiss(target.videoId, { kind: 'rate_limited', sourceName: label });
-      } else {
+      } else if (code !== 'PROVIDER_REFUSED') {
         noteLosslessMiss(target.videoId, { kind: 'source_error', sourceName: label, detail: code });
       }
+      if (code === 'PROVIDER_REFUSED' || !transport.isVerified(providerId)) break;
       continue;
     }
-    if (!payload) continue;
+    if (!payload) {
+      if (!transport.isVerified(providerId)) break;
+      continue;
+    }
     const stream = toOpenableStream(providerId, row.id, payload, row.durationSec);
     if (!stream) continue;
     if (opts.forDownload && stream.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(stream.format.codec ?? '')) {
