@@ -17,10 +17,10 @@ const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement;
 /** What was sent to the phones. */
 const sent = vi.hoisted(() => [] as { to: string; message: SessionMessage }[]);
 /** Lets the test speak for the phones. */
-const network = vi.hoisted(() => ({ say: null as unknown as (event: ConnectEvent) => void }));
+const network = vi.hoisted(() => ({ reachable: true, say: null as unknown as (event: ConnectEvent) => void }));
 
 vi.hoisted(() => {
-  const send = async (to: string, message: SessionMessage) => !!sent.push({ to, message });
+  const send = async (to: string, message: SessionMessage) => network.reachable && !!sent.push({ to, message });
   const onEvent = (callback: (event: ConnectEvent) => void) => {
     network.say = callback;
     return () => {};
@@ -121,6 +121,7 @@ afterAll(startConnect());
 beforeEach(() => {
   loads.length = 0;
   sent.length = 0;
+  network.reachable = true;
   api.fetchAudioVersion.mockReset();
   api.fetchRadio.mockReset();
   for (const { audio } of engines) audio.pause();
@@ -410,5 +411,45 @@ describe('music taken back from a phone', () => {
     (await loading('phoneSong01')).finish.resolve();
     await vi.waitFor(() => expect(shown().status).toBe('paused'));
     expect(sounding()).toEqual([]);
+  });
+});
+
+describe('music moved from one phone to another', () => {
+  const tablet = { ...phone, id: 'tablet', name: 'Tablet' };
+  const released = () => sent.filter(({ message }) => message.t === 'release').map(({ to }) => to);
+  const sources = () => new Set(usePlayer.getState().queue.map((e) => e.source?.title));
+
+  beforeEach(() => useConnect.setState({ snapshot: { devices: [phone, tablet] } as never }));
+
+  it('stops on the first once the second has it', async () => {
+    await playList('a');
+    await transferTo('phone');
+    expect(released()).toEqual([]);
+    expect(sources()).toEqual(new Set(['From Phone']));
+    await transferTo('tablet');
+    expect(sent.filter(({ message }) => message.t === 'load' || message.t === 'release').map(({ to, message }) => [to, message.t])).toEqual([
+      ['phone', 'load'],
+      ['tablet', 'load'],
+      ['phone', 'release'],
+    ]);
+    expect(useConnect.getState().remote).toBe('tablet');
+    expect(sources()).toEqual(new Set(['From Tablet']));
+  });
+
+  it('stays on the first when the second can’t be reached', async () => {
+    await playList('a');
+    await transferTo('phone');
+    network.reachable = false;
+    await transferTo('tablet');
+    expect(useConnect.getState().remote).toBe('phone');
+    expect(released()).toEqual([]);
+    expect(sources()).toEqual(new Set(['From Phone']));
+  });
+
+  it('keeps its rows while the same phone goes on', async () => {
+    await transferTo('phone');
+    const before = usePlayer.getState().queue;
+    network.say({ kind: 'message', from: 'phone', message: phone.state } as never);
+    expect(usePlayer.getState().queue).toBe(before);
   });
 });

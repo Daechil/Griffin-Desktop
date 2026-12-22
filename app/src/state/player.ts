@@ -2618,7 +2618,9 @@ export const connectPlayer = {
     // GRIFFIN: a station this computer was playing ends here: turning it off would put its old queue back.
     radioRestore = null;
     const sameQueue =
-      before.queue.length === view.queue.length && before.queue.every((e, i) => e.track.videoId === view.queue[i]?.videoId);
+      before.queue.length === view.queue.length &&
+      // GRIFFIN: rows from somewhere else, another phone too, say so: they are made anew.
+      before.queue.every((e, i) => e.track.videoId === view.queue[i]?.videoId && e.source?.title === view.source.title);
     usePlayer.setState({
       queue: sameQueue ? before.queue : view.queue.map((t) => asEntry(t, 'context', view.source)),
       index: view.index,

@@ -161,9 +161,13 @@ export async function transferTo(id: string) {
 let localSettings: { volume: number; muted: boolean; repeat: Repeat; shuffle: boolean } | null = null;
 
 function enterRemote(id: string) {
-  if (!useConnect.getState().remote) {
+  const before = useConnect.getState().remote;
+  if (!before) {
     const { volume, muted, repeat, shuffle } = usePlayer.getState();
     localSettings = { volume, muted, repeat, shuffle };
+  } else if (before !== id) {
+    // GRIFFIN: the music moved from one phone to another.
+    void send(before, { t: 'release', stop: true });
   }
   useConnect.setState({ remote: id });
   connectPlayer.handOver(); // GRIFFIN
