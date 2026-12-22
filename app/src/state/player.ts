@@ -958,6 +958,10 @@ let radioToken = 0;
 export const queueGeneration = () => radioToken;
 /** GRIFFIN: entry ids the listener dragged somewhere since the last shuffle: later pages don't push them down. */
 const movedRows = new Set<string>();
+function nextGeneration(): number {
+  movedRows.clear();
+  return ++radioToken;
+}
 
 export const usePlayer = create<PlayerState>()((set, get) => ({
   ...loadSettings(),
@@ -976,7 +980,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   playTracks(tracks, startIndex, source, rows) {
     if (!tracks.length) return;
-    radioToken++;
+    nextGeneration();
     if (remoteHooks?.playTracks(tracks, startIndex)) return;
     radioRestore = null;
     const { queue, index, shuffle } = get();
@@ -1021,7 +1025,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   playTrack(track, source) {
-    radioToken++;
+    nextGeneration();
     if (remoteHooks?.playTracks([track], 0)) return;
     radioRestore = null;
     const { queue, index } = get();
@@ -1034,7 +1038,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   async startRadio(track) {
     const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: track.title }), type: 'radio', id: `RDAMVM${track.videoId}` };
     const before = get();
-    const myRadioToken = ++radioToken;
+    const myRadioToken = nextGeneration();
     const r = remote();
     if (r) {
       // GRIFFIN: the phone plays it: sent once the whole station is known, as a queue there is only ever replaced.
@@ -1106,7 +1110,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   stopRadio() {
-    radioToken++;
+    nextGeneration();
     const saved = radioRestore;
     radioRestore = null;
     restoreQueueFromRadio(saved, false);
@@ -1694,12 +1698,9 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
     }
     return;
   }
-  if (autoplay && (await tryPromoteNextPrefetch(plan))) return;
-  // GRIFFIN: a prefetch that fell through already moved the queue on, and pages may have joined it since.
-  const now = usePlayer.getState();
-  const moved = now.queue[now.index]?.entryId === plan.queue[plan.index]!.entryId;
-  if (!moved) usePlayer.setState({ queue: plan.queue });
-  await startAt(moved ? now.index : plan.index, { auto, autoplay });
+  if (autoplay && promoteNextPrefetch(plan)) return;
+  usePlayer.setState({ queue: plan.queue });
+  await startAt(plan.index, { auto, autoplay });
 }
 
 /** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
@@ -1847,32 +1848,18 @@ usePlayer.subscribe((state, prev) => {
   }
 });
 
-async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]; index: number }): Promise<boolean> {
+/**
+ * Plays the prefetched next track at once, if it is ready; one still loading is left to startAt.
+ * GRIFFIN: without waiting, so nothing can change the queue between the plan and the move.
+ */
+function promoteNextPrefetch({ queue, index }: { queue: QueueEntry[]; index: number }): boolean {
   restoredTrackActive = false;
   if (!decks || fade || graph?.dj.mixing || mixLoaded) return false;
-  const entry = plan.queue[plan.index];
-  if (!entry || !nextPrefetch || nextPrefetch.videoId !== entry.track.videoId) return false;
+  const entry = queue[index];
+  const track = nextPrefetch?.ready ? nextPrefetch.track : null;
+  if (!entry || !track || nextPrefetch?.videoId !== entry.track.videoId) return false;
 
-  const job = nextPrefetch;
-  const token = ++loadToken;
-  let { queue, index } = plan;
-  if (!job.ready) {
-    usePlayer.setState({
-      queue: plan.queue,
-      index: plan.index,
-      nowPlaying: hintOf(entry.track, entry.aliasVideoIds),
-      status: 'loading',
-      error: null,
-    });
-    updateMediaSession(usePlayer.getState().nowPlaying);
-    const loaded = await job.promise;
-    if (token !== loadToken) return true;
-    if (!loaded || !decks || nextPrefetch !== job || !job.ready || !job.track) return false;
-    // GRIFFIN: the queue as it is now: pages and edits that came while this loaded stay.
-    ({ queue, index } = usePlayer.getState());
-  }
-
-  if (!job.track || !decks) return false;
+  loadToken++;
   nextPrefetch = null;
   clearPrefetchTimer();
   const front = decks[active]!;
@@ -1887,7 +1874,7 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
   }
   back.engine.promotePrefetched();
   usePlayer.setState((s) => ({ queue, index, deck: s.deck + 1, status: 'playing', error: null }));
-  applyTrack(job.track, entry.track, entry.aliasVideoIds);
+  applyTrack(track, entry.track, entry.aliasVideoIds);
   afterTrackStarted();
   convertNextMusicOnly();
   syncAutomix();
@@ -2731,7 +2718,7 @@ export const partyPlayer = {
     if (isRemote()) return Promise.resolve();
     canonical = null;
     radioRestore = null;
-    radioToken++;
+    nextGeneration();
     usePlayer.setState({ queue: tracks.map((t, i) => asEntry(t, tiers[i] ?? 'user', PARTY_SOURCE)), radioActive: false });
     return startAt(index, { startSec, autoplay: play });
   },
@@ -2791,13 +2778,13 @@ export const connectPlayer = {
     canonical = null;
     // GRIFFIN: as a party's load: a station this computer was playing ends here.
     radioRestore = null;
-    radioToken++;
+    nextGeneration();
     usePlayer.setState({ queue: tracks.map((t) => asEntry(t, 'context', source)), radioActive: false });
     return startAt(index, { startSec, autoplay: play });
   },
   /** GRIFFIN: the queue handed to a phone, back in its place as it was. */
   putBack(queue: QueueEntry[], index: number, startSec: number, play: boolean): Promise<void> {
-    radioToken++;
+    nextGeneration();
     usePlayer.setState({ queue, radioActive: false });
     return startAt(index, { startSec, autoplay: play });
   },
@@ -2848,7 +2835,7 @@ export const connectPlayer = {
   handOver(): void {
     loadToken++;
     // A station still looked up was for whoever played before.
-    radioToken++;
+    nextGeneration();
     cancelCrossfade();
     cancelNextPrefetch(false);
     prefetching = null;
@@ -2900,7 +2887,7 @@ export function restoreLastPlayback({
   const clamped = duration > 0 ? Math.max(0, Math.min(positionSec, duration)) : Math.max(0, positionSec);
   restoredPositionSec = clamped;
   radioRestore = null;
-  radioToken++;
+  nextGeneration();
   restoredTrackActive = true;
   const nowPlaying = hintOf(track, aliasVideoIds);
   usePlayer.setState((s) => ({

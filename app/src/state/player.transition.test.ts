@@ -324,6 +324,16 @@ describe('a page that arrives while the next song is loading', () => {
     expect(queued()).toEqual(['a', 'b', 'c']);
   });
 
+  it('is still queued when it comes right after Next', async () => {
+    await playList('a', 'b');
+    usePlayer.getState().next();
+    usePlayer.getState().appendContextTracks([track('c')], source, 2);
+    (await loading('b')).answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+    expect(playing()).toBe('b');
+    expect(queued()).toEqual(['a', 'b', 'c']);
+  });
+
   it('is still queued when Next comes before the prefetch is ready', async () => {
     await playList('a', 'b');
     await untilPrefetch();
@@ -350,6 +360,18 @@ describe('a page that arrives while the next song is loading', () => {
     await vi.waitFor(() => expect(playing()).toBe('mine'));
     expect(queued()).toEqual(['a', 'mine', 'b']);
   });
+});
+
+it('Next plays a prefetch that is ready at once', async () => {
+  await playList('a', 'b');
+  await untilPrefetch();
+  const prefetch = await loading('b');
+  prefetch.answer();
+  await settle();
+  usePlayer.getState().next();
+  expect(playing()).toBe('b');
+  expect(usePlayer.getState().status).toBe('playing');
+  expect(loads).toEqual([]);
 });
 
 describe('AutoMix’s hand-over', () => {
