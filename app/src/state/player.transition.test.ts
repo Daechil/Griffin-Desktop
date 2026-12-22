@@ -58,7 +58,7 @@ vi.mock('@/playback/automix', () => ({
   },
 }));
 
-const { connectPlayer, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
+const { connectPlayer, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -141,6 +141,7 @@ beforeEach(() => {
   Object.assign(automix.dj, { mixing: false, loopMixing: false, cancel, stop: cancel });
   front = null;
   setPartyHooks(null);
+  setRemoteHooks(null);
   setStopAfterTrack(null);
   queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt'] } });
   usePlayer.setState({
@@ -410,6 +411,44 @@ it('AutoPlay still carries on when the last song is loaded anew while it is aske
   await loading('last');
   answerRadio('more');
   await vi.waitFor(() => expect(playing()).toBe('more'));
+});
+
+describe('a phone that takes over', () => {
+  const takeOver = (repeat: 'off' | 'all') => {
+    setRemoteHooks({ active: () => true } as never);
+    connectPlayer.mirror({
+      queue: [track('last')],
+      index: 0,
+      nowPlaying: null,
+      status: 'playing',
+      volume: 1,
+      repeat,
+      shuffle: false,
+      source: { title: 'Phone', type: 'other' },
+    });
+  };
+
+  // On repeat, the phone's one song would be the next to play here too.
+  it.each(['off', 'all'] as const)('while AutoPlay is asked for keeps this computer silent (repeat %s)', async (repeat) => {
+    usePlayer.setState({ autoplay: true });
+    await playList('last');
+    usePlayer.getState().next();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    takeOver(repeat);
+    answerRadio('more');
+    await settle();
+    expect(loads).toEqual([]);
+    expect(queued()).toEqual(['last']);
+  });
+
+  it('is not given this computer’s AutoPlay', async () => {
+    await playList('last', 'other');
+    takeOver('off');
+    usePlayer.setState({ queue: [...usePlayer.getState().queue, { entryId: 'x', track: track('x'), tier: 'user', source: null }], autoplay: true });
+    usePlayer.getState().removeAt(1);
+    await settle();
+    expect(radio.answer).toBeNull();
+  });
 });
 
 it('a list started while AutoPlay is being asked for plays from the song picked', async () => {

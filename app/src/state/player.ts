@@ -921,6 +921,8 @@ export function setRemoteHooks(hooks: RemoteHooks | null): void {
 export const isRemote = () => !!remoteHooks?.active();
 const remote = () => (remoteHooks?.active() ? remoteHooks : null);
 const inParty = () => !!partyHooks?.inParty();
+/** GRIFFIN: a phone's queue and a party's are not this computer's to extend. */
+const canExtendQueue = () => !isRemote() && !inParty();
 
 // ---- Store ------------------------------------------------------------------------
 
@@ -1479,8 +1481,8 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
     const row = currentRow();
     await refillAutoplay(true);
     // GRIFFIN: another song was started meanwhile: nothing left to move on from. (Not loadToken: this
-    // song being swapped for a better source moves that too.)
-    if (row !== currentRow()) return;
+    // song being swapped for a better source moves that too.) Or a phone took over, maybe on this very row.
+    if (row !== currentRow() || isRemote()) return;
     plan = planNext(auto);
   }
   if (!plan) {
@@ -1727,7 +1729,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const { autoplay, repeat, queue, index } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
   // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
-  if (partyHooks?.inParty()) return Promise.resolve();
+  if (!canExtendQueue()) return Promise.resolve();
   const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
@@ -1749,6 +1751,10 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
     try {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
+      if (!canExtendQueue()) {
+        autoplaySeed = null;
+        return;
+      }
       const current = usePlayer.getState();
       const extra = extendStation(
         current.queue.map((e) => e.track),
