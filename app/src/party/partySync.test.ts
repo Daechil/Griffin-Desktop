@@ -7,6 +7,7 @@ let mockPlayheadSec = 0;
 let mockAudioCurrentTime = 0;
 let mockAudioSeeking = false;
 const seekToMock = vi.fn();
+let remote = false;
 
 const mockPlayerStore = create(() => ({
   queue: [
@@ -39,6 +40,7 @@ vi.mock('@/state/player', () => ({
     paused: false,
     duration: 200,
   }),
+  isRemote: () => remote,
   getPlayhead: () => ({ sec: mockPlayheadSec, paused: false }),
   partyPlayer: {
     load: vi.fn(async () => {}),
@@ -171,5 +173,20 @@ describe('partySync loop prevention', () => {
     mockAudioSeeking = true;
     await vi.advanceTimersByTimeAsync(8_000);
     expect(seekToMock).not.toHaveBeenCalled();
+  });
+
+  it('waits while a phone plays, and catches up with the party after', async () => {
+    const { partyPlayer } = await import('@/state/player');
+    remote = true;
+    vi.mocked(partyPlayer.load).mockReturnValue(new Promise(() => {}));
+    usePartyStore.setState((s) => ({ playback: { ...s.playback, track: { ...s.playback.track!, videoId: 'vid-2' } } }));
+    stop = startPartySync();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(partyPlayer.load).not.toHaveBeenCalled();
+    remote = false;
+    vi.mocked(partyPlayer.load).mockImplementation(async () => void (remote = true));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(partyPlayer.load).toHaveBeenCalledTimes(1);
+    remote = false;
   });
 });

@@ -92,7 +92,7 @@ import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
 // GRIFFIN: treat built-in lossless: keys identically to addon src: keys
 import { isAddonKey } from '@/addons/resolve';
-import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
+import { convertVersion, isRemote, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 // GRIFFIN: i18n
@@ -481,7 +481,7 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
   const isVideo = versions.data?.isVideo ?? !track.album;
   const onAddon = stream?.mode === 'addon';
   const copyRow = config.desktop && (addonsOn || onAddon);
-  const versionRow = !inParty;
+  const versionRow = !inParty && !isRemote(); // GRIFFIN: a phone plays the cut it has.
   if (!copyRow && !versionRow) return null;
 
   const upgrade = async () => {

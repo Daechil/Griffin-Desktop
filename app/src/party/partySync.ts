@@ -1,6 +1,6 @@
 import type { Track } from '@/data/music/types';
 import type { QueueTier } from '@/playback/queue/timeline';
-import { getAudio, getPlayhead, partyPlayer, setPartyHooks, syncPartyMixing, usePlayer } from '@/state/player';
+import { getAudio, getPlayhead, isRemote, partyPlayer, setPartyHooks, syncPartyMixing, usePlayer } from '@/state/player';
 import { controlsLocked, msUntilStart, party, partyPositionMs, useParty, type PartyState } from './listenTogether';
 import type { PartyTrack } from './models';
 import { autoplaySupplierId, detectSingleMove, partyQueueIndexOf, partyUpcomingAfter } from './queueReading';
@@ -261,6 +261,8 @@ function reconcile(): void {
     return;
   }
   if (locallyPaused && !controlsLocked(state)) locallyPaused = false;
+  // GRIFFIN: this computer shows a phone's playback; it catches up with the party once the music is back.
+  if (isRemote()) return;
   if (performance.now() < reconcileQuietUntil) return;
   const target = state.playback;
   const track = target.track;

@@ -667,7 +667,7 @@ function playDeckAudio(audio: HTMLAudioElement): Promise<void> {
  * a moment of their own.
  */
 const mixingHeld = () =>
-  !usePlayer.getState().automix || inParty() || Boolean(decks?.[active]?.engine.isExclusiveActive());
+  !usePlayer.getState().automix || inParty() || isRemote() || Boolean(decks?.[active]?.engine.isExclusiveActive());
 
 /** GRIFFIN: stops the mix loop and what it had going. An ordinary fade isn't its own, and goes on. */
 function stopAutomix() {
@@ -749,9 +749,9 @@ const MUSIC_ONLY_TIMEOUT_MS = 15_000;
 const musicOnlyAnswered = new Set<string>();
 const musicOnlyPending = new Map<string, Promise<void>>();
 
-/** Off in a party, where everyone hears the one cut. */
+/** Off in a party, where everyone hears the one cut. GRIFFIN: and on a phone's queue. */
 function musicOnlyActive(): boolean {
-  return usePlayer.getState().preferMusicOnly && !partyHooks?.inParty();
+  return usePlayer.getState().preferMusicOnly && !partyHooks?.inParty() && !isRemote();
 }
 
 /** Key scoping music-only lookup/answered state by both videoId and known explicitness (A4). */
@@ -896,8 +896,8 @@ const intent = () => partyHooks?.onIntent();
 export interface RemoteHooks {
   /** A phone is the one playing: the store mirrors it, and its controls are sent there. */
   active(): boolean;
-  /** True when the phone took it. */
-  playTracks(tracks: Track[], startIndex: number): boolean;
+  /** True when the phone took it. GRIFFIN: from [startSec] of the first one. */
+  playTracks(tracks: Track[], startIndex: number, startSec?: number): boolean;
   togglePlay(): void;
   next(): void;
   previous(): void;
@@ -953,9 +953,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   playTracks(tracks, startIndex, source) {
     if (!tracks.length) return;
+    radioToken++;
     if (remoteHooks?.playTracks(tracks, startIndex)) return;
     radioRestore = null;
-    radioToken++;
     const { queue, index, shuffle } = get();
     const built = buildContextQueue(queue, index, tracks, startIndex, source);
     if (shuffle) {
@@ -971,9 +971,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   playTrack(track, source) {
+    radioToken++;
     if (remoteHooks?.playTracks([track], 0)) return;
     radioRestore = null;
-    radioToken++;
     const { queue, index } = get();
     canonical = null;
     set({ queue: buildOneOffQueue(queue, index, track, source), radioActive: false });
@@ -985,6 +985,16 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: track.title }), type: 'radio', id: `RDAMVM${track.videoId}` };
     const before = get();
     const myRadioToken = ++radioToken;
+    const r = remote();
+    if (r) {
+      // GRIFFIN: the phone plays it: sent once the whole station is known, as a queue there is only ever replaced.
+      const { fetchRadio } = await import('@/data/music/api');
+      const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
+      if (myRadioToken !== radioToken || !isRemote()) return;
+      const extra = extendStation([track], candidates, RADIO_LENGTH, seedIsVideo && !get().preferMusicOnly);
+      r.playTracks([track, ...extra], 0, get().nowPlaying?.videoId === track.videoId ? r.playhead()?.sec : 0);
+      return;
+    }
     if (!before.radioActive && before.queue.length > 0 && before.index >= 0) {
       radioRestore = { queue: before.queue, index: before.index, canonical };
     }
@@ -1331,10 +1341,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const swapping = !!audio && (status === 'playing' || status === 'paused' || status === 'buffering' || status === 'error');
     const startSec = audio?.currentTime ?? 0;
     const autoplay = status !== 'paused';
-    const before = get().queue[index]?.track.videoId;
+    const before = get().queue[index];
     void convertMusicOnly(index).then(() => {
       const state = get();
-      if (!swapping || state.index !== index || state.queue[index]?.track.videoId === before) return;
+      const now = state.queue[index];
+      // GRIFFIN: the same row, converted: another song may be at this place by now.
+      if (!swapping || state.index !== index || now?.entryId !== before?.entryId || now?.track.videoId === before?.track.videoId) return;
       void startAt(index, { startSec, autoplay });
     });
     void convertMusicOnly(index + 1);
@@ -1361,6 +1373,8 @@ function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean
   const { queue, index } = usePlayer.getState();
   const entries = tracks.map((t) => asEntry(t, 'user', source));
   if (index < 0) {
+    // GRIFFIN: a phone with nothing on plays them, as any other song picked here.
+    if (remoteHooks?.playTracks(tracks, 0)) return;
     usePlayer.setState({ queue: entries });
     void startAt(0);
     return;
@@ -1376,6 +1390,8 @@ async function startAt(
   at: number,
   { startSec = 0, auto = false, autoplay = true, preserveDisplay = false } = {},
 ): Promise<void> {
+  // GRIFFIN: nothing starts here while a phone plays; taking the music back ends that first.
+  if (isRemote()) return;
   const state = usePlayer.getState();
   let entry = state.queue[at];
   if (!entry) return;
@@ -2006,7 +2022,7 @@ export async function convertVersion(): Promise<void> {
 }
 
 async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: number): number } | null, targetIsVideo: boolean) {
-  if (!decks) return;
+  if (!decks || isRemote()) return;
   if (fade || graph?.dj.mixing || mixLoaded) {
     trackLog.d('version switch skipped: a blend is using the other deck', entry.track.videoId);
     return;
@@ -2509,6 +2525,8 @@ const PARTY_SOURCE: QueueSource = { title: 'Listen Together', type: 'queue' };
 export const partyPlayer = {
   /** Puts the party's running order on the player at [index], at [startSec]; starts it only when [play]. */
   load(tracks: Track[], tiers: ('user' | 'autoplay')[], index: number, startSec: number, play: boolean): Promise<void> {
+    // GRIFFIN: the queue shown is a phone's.
+    if (isRemote()) return Promise.resolve();
     canonical = null;
     radioRestore = null;
     radioToken++;
@@ -2656,6 +2674,7 @@ export function restoreLastPlayback({
   replace?: boolean;
 }): boolean {
   const state = usePlayer.getState();
+  if (isRemote()) return false; // GRIFFIN
   if (!replace && (state.nowPlaying !== null || state.queue.length > 0)) return false;
   ++loadToken;
   if ((prefetching || prefetchedVideoId) && decks) void decks[active]?.engine.stop().catch(() => {});
@@ -2688,6 +2707,7 @@ export function restoreLastPlayback({
  */
 export async function prefetchRestoredTrack(): Promise<void> {
   const { queue, index, nowPlaying, status } = usePlayer.getState();
+  if (isRemote()) return; // GRIFFIN: a phone's song, not this computer's to buffer.
   if (!nowPlaying || index < 0 || status !== 'paused' || (!extensionReady() && !hasLocalDownload(nowPlaying.videoId))) return;
   let entry = queue[index];
   if (!entry || entry.track.videoId !== nowPlaying.videoId) return;

@@ -559,11 +559,11 @@ export function startConnect(): () => void {
   const phone = () => deviceOf(useConnect.getState().remote);
   setRemoteHooks({
     active: () => useConnect.getState().remote !== null,
-    playTracks(tracks, startIndex) {
+    playTracks(tracks, startIndex, startSec = 0) {
       const remote = useConnect.getState().remote;
       if (!remote) return false;
       const { tracks: sent, index } = windowOf(tracks, startIndex);
-      void send(remote, { t: 'load', tracks: sent, index, positionMs: 0, playing: true, repeat: usePlayer.getState().repeat });
+      void send(remote, { t: 'load', tracks: sent, index, positionMs: Math.round(startSec * 1000), playing: true, repeat: usePlayer.getState().repeat });
       return true;
     },
     togglePlay() {

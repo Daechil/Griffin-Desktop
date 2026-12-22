@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectDevice } from '@bitchord/shared/connect';
+import type { ConnectDevice, SessionMessage } from '@bitchord/shared/connect';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
@@ -14,10 +14,19 @@ interface Deck {
 const engines = vi.hoisted(() => [] as Deck[]);
 /** Every load waits here for the test to let it finish. */
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; finish: Deferred<void> }[]);
+/** What was sent to the phones. */
+const sent = vi.hoisted(() => [] as { to: string; message: SessionMessage }[]);
 
 vi.hoisted(() => {
-  Object.assign(window, { bitchordDesktop: { connect: { send: async () => true, snapshot: async () => null, onEvent: () => () => {} } } });
+  const send = async (to: string, message: SessionMessage) => !!sent.push({ to, message });
+  Object.assign(window, { bitchordDesktop: { connect: { send, snapshot: async () => null, onEvent: () => () => {} } } });
 });
+const api = vi.hoisted(() => ({ fetchAudioVersion: vi.fn(), fetchRadio: vi.fn() }));
+vi.mock('@/data/music/api', async (original) => ({ ...(await original<typeof import('@/data/music/api')>()), ...api }));
+vi.mock('@/playback/versionSwitch', async (original) => ({
+  ...(await original<typeof import('@/playback/versionSwitch')>()),
+  otherVersionOf: async () => ({ track: track('otherCut001'), isVideo: true, map: null }),
+}));
 // As the real one: a load that was stopped or replaced ends in silence, any other plays if it was asked to.
 vi.mock('@/playback/youtube/engine', () => ({
   YouTubeEngine: class {
@@ -49,10 +58,11 @@ vi.mock('@/playback/youtube/engine', () => ({
 }));
 vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo: () => {} }));
 
-const { connectPlayer, prefetchRestoredTrack, restoreLastPlayback, usePlayer } = await import('@/state/player');
+const { connectPlayer, convertVersion, partyPlayer, prefetchRestoredTrack, rebindAudioOutputMode, restoreLastPlayback, usePlayer } = await import('@/state/player');
+const { useVersionSwitch } = await import('@/playback/versionSwitch');
 const { startConnect, takeBack, transferTo, useConnect } = await import('./session');
 
-const track = (videoId: string): Track => ({
+const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
   title: videoId,
   artists: [{ name: 'Artist', id: null }],
@@ -62,6 +72,7 @@ const track = (videoId: string): Track => ({
   thumbnail: null,
   index: null,
   plays: null,
+  ...over,
 });
 const source = { title: 'List', type: 'playlist' as const, id: 'PL' };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -73,7 +84,7 @@ async function loading(videoId: string) {
 }
 
 async function playList(...ids: string[]) {
-  usePlayer.getState().playTracks(ids.map(track), 0, source);
+  usePlayer.getState().playTracks(ids.map((id) => track(id)), 0, source);
   const first = await loading(ids[0]!);
   first.finish.resolve();
   await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
@@ -103,6 +114,9 @@ afterAll(startConnect());
 
 beforeEach(() => {
   loads.length = 0;
+  sent.length = 0;
+  api.fetchAudioVersion.mockReset();
+  api.fetchRadio.mockReset();
   for (const { audio } of engines) audio.pause();
   queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt'] } });
   useConnect.setState({ remote: null, snapshot: { devices: [phone] } as never });
@@ -228,4 +242,117 @@ it.each(['a', 'phoneSong01'])('Play loads the song shown when the phone turns ou
   usePlayer.setState({ status: 'paused' });
   usePlayer.getState().togglePlay();
   await loading('phoneSong01');
+});
+
+/** The songs the phone was told to play, and from where. */
+const told = () => sent.flatMap(({ message: m }) => (m.t === 'load' ? [{ songs: m.tracks.map((t) => t.id), index: m.index, positionMs: m.positionMs }] : []));
+const rows = () => usePlayer.getState().queue.map((e) => e.track.videoId);
+
+describe('used while the phone plays, this computer', () => {
+  /** The phone has just taken over; a song has played here before. */
+  const handedOver = async () => {
+    await playList('a');
+    await transferTo('phone');
+    sent.length = 0;
+  };
+  const silent = async () => {
+    await settle();
+    expect(loads).toEqual([]);
+    expect(sounding()).toEqual([]);
+    expect(shown()).toEqual(phonesSong);
+    expect(rows()).toEqual(['phoneSong01', 'phoneSong02']);
+  };
+  const station = { candidates: [{ track: track('radioSong01', { artists: [{ name: 'Other', id: null }] }), isVideo: false }], seedIsVideo: false };
+
+  it('starts a radio on the phone', async () => {
+    await handedOver();
+    api.fetchRadio.mockResolvedValue(station);
+    await usePlayer.getState().startRadio(track('b'));
+    expect(told()).toEqual([{ songs: ['b', 'radioSong01'], index: 0, positionMs: 0 }]);
+    await silent();
+  });
+
+  it('starts a radio of the phone’s song where that song is', async () => {
+    useConnect.setState({ snapshot: { devices: [{ ...phone, state: { ...phone.state!, playing: false, positionMs: 42_000 } }] } as never });
+    await playList('a');
+    await transferTo('phone');
+    sent.length = 0;
+    api.fetchRadio.mockResolvedValue(station);
+    await usePlayer.getState().startRadio(track('phoneSong01'));
+    expect(told()).toEqual([{ songs: ['phoneSong01', 'radioSong01'], index: 0, positionMs: 42_000 }]);
+  });
+
+  it.each([
+    ['another song was picked', () => usePlayer.getState().playTrack(track('c'), source), ['c']],
+    ['the music is back here', () => takeBack(), null],
+  ])('leaves a radio alone that is only found once %s', async (_, meanwhile, last) => {
+    await handedOver();
+    const answer = deferred<typeof station>();
+    api.fetchRadio.mockReturnValue(answer.promise);
+    const radio = usePlayer.getState().startRadio(track('b'));
+    meanwhile();
+    answer.resolve(station);
+    await radio;
+    expect(told().map((l) => l.songs)).toEqual(last ? [last] : []);
+    expect(loads.map((l) => l.videoId)).toEqual(last ? [] : ['phoneSong01']);
+  });
+
+  it('only keeps the setting when Prefer Music Only is switched on', async () => {
+    await handedOver();
+    api.fetchAudioVersion.mockResolvedValue(track('songCut0001'));
+    usePlayer.getState().setPreferMusicOnly(true);
+    expect(usePlayer.getState().preferMusicOnly).toBe(true);
+    await silent();
+    expect(api.fetchAudioVersion).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['still plays', false],
+    ['has given the music back', true],
+  ])('drops a Music Only answer that comes when the phone %s', async (_, back) => {
+    await playList('a');
+    const answer = deferred<Track>();
+    api.fetchAudioVersion.mockReturnValue(answer.promise);
+    usePlayer.getState().setPreferMusicOnly(true);
+    await transferTo('phone');
+    if (back) {
+      usePlayer.setState({ preferMusicOnly: false });
+      takeBack();
+      (await loading('phoneSong01')).finish.resolve();
+      await settle();
+    }
+    answer.resolve(track('songCut0001'));
+    await settle();
+    expect(loads).toEqual([]);
+    expect(shown()).toEqual(phonesSong);
+  });
+
+  it('gives songs to play next to a phone that has none', async () => {
+    useConnect.setState({ snapshot: { devices: [{ ...phone, state: null, queue: null }] } as never });
+    await transferTo('phone');
+    usePlayer.getState().playNext([track('b')], source);
+    expect(told().map((l) => l.songs)).toEqual([['b']]);
+    expect(rows()).toEqual([]);
+    expect(loads).toEqual([]);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['the output device or mode changes', () => rebindAudioOutputMode()],
+    ['another phone picks a song', () => connectPlayer.startAt(1)],
+    ['a version of the song is asked for', () => convertVersion()],
+    ['a party has a song', () => partyPlayer.load([track('b')], ['user'], 0, 0, true)],
+    ['the last song is restored', () => restoreLastPlayback({ track: track('b'), positionSec: 0, replace: true })],
+  ])('stays silent, showing the phone’s queue, when %s', async (_, act) => {
+    await handedOver();
+    void act();
+    await vi.waitFor(() => expect(useVersionSwitch.getState().switching).toBeNull());
+    await silent();
+  });
+
+  it('does not buffer the song the phone is paused at', async () => {
+    await handedOver();
+    usePlayer.setState({ status: 'paused' });
+    await prefetchRestoredTrack();
+    expect(loads).toEqual([]);
+  });
 });

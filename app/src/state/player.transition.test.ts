@@ -442,6 +442,19 @@ describe('a phone that takes over', () => {
     expect(queued()).toEqual(['last']);
   });
 
+  it('is not mixed into by this computer’s AutoMix', async () => {
+    await playList('last');
+    takeOver('off');
+    const start = vi.fn();
+    automix.dj.start = start;
+    usePlayer.getState().setAutomix(true);
+    await settle();
+    expect(start).not.toHaveBeenCalled();
+    setRemoteHooks(null);
+    usePlayer.getState().setAutomix(true);
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+  });
+
   it('is not given this computer’s AutoPlay', async () => {
     await playList('last', 'other');
     takeOver('off');
