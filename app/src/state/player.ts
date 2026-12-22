@@ -13,8 +13,8 @@ import {
   buildContextQueue,
   buildOneOffQueue,
   playedUserQueueIndices,
+  scatteredInto,
   sectionedOrder,
-  shuffled,
   shuffledStartingOrder,
   shuffledUpcomingOrder,
   upcomingUserQueueIndices,
@@ -123,7 +123,7 @@ interface PlayerState extends Settings {
   /** GRIFFIN: [rows]: where each is in the source's own list, when [tracks] is that list sorted or filtered. */
   playTracks: (tracks: Track[], startIndex: number, source: QueueSource, rows?: number[]) => void;
   /** GRIFFIN: a later page of the playlist that is playing joins its queue; [firstRow]: where in the playlist it starts. */
-  appendContextTracks: (tracks: Track[], source: QueueSource, firstRow: number) => void;
+  appendContextTracks: (tracks: Track[], source: QueueSource, firstRow: number) => boolean;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
@@ -954,6 +954,10 @@ type RadioSnapshot = { queue: QueueEntry[]; index: number; canonical: Map<string
 /** Snapshot of the queue before Start Radio replaced it, so cancelling radio restores the normal queue. */
 let radioRestore: RadioSnapshot | null = null;
 let radioToken = 0;
+/** GRIFFIN: moves on when something new plays or a radio starts or stops; a playlist's fill ends with it. */
+export const queueGeneration = () => radioToken;
+/** GRIFFIN: entry ids the listener dragged somewhere since the last shuffle: later pages don't push them down. */
+const movedRows = new Set<string>();
 
 export const usePlayer = create<PlayerState>()((set, get) => ({
   ...loadSettings(),
@@ -991,31 +995,30 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   // GRIFFIN: upstream BitChord-PC ed2a212b
   appendContextTracks(tracks, source, firstRow) {
-    if (!tracks.length || !canExtendQueue()) return;
+    if (!tracks.length || !canExtendQueue()) return false;
     const { queue, index, shuffle, radioActive } = get();
     const ofSource = (e: QueueEntry) => e.tier === 'context' && e.source?.type === source.type && e.source.id === source.id;
-    if (index < 0 || radioActive || !queue.slice(index).some(ofSource)) return;
+    if (index < 0 || radioActive || !queue.slice(index).some(ofSource)) return false;
 
     const added = tracks.map((t, i) => ({ ...asEntry(t, 'context', source), row: firstRow + i }));
     if (canonical) {
       let at = Math.max(-1, ...canonical.values());
       for (const entry of added) canonical.set(entry.entryId, ++at);
     }
+    // What's queued keeps its order. AutoPlay's picks at the end give way: it tops up
+    // again once the playlist really ends.
     const upcoming = queue.slice(index + 1);
-    const user = upcoming.filter((e) => e.tier === 'user');
-    const rest = upcoming.filter((e) => e.tier === 'context');
-    // Shuffled, the new songs mix into what's left; the next one stays put, so
-    // what's already being fetched and blended for it isn't thrown away.
-    const mixed = shuffle && rest.length ? [rest[0]!, ...shuffled([...rest.slice(1), ...added])] : [...rest, ...added];
-    // AutoPlay's picks give way: it tops up again once the playlist really ends.
-    const next = [...queue.slice(0, index + 1), ...user, ...mixed];
+    const kept = upcoming.slice(0, upcoming.findLastIndex((e) => e.tier !== 'autoplay') + 1);
+    // Shuffled, the new songs mix into what's left, behind the next one (it may already be
+    // fetched or blending) and behind anything the listener queued or moved.
+    const fixed = Math.max(1, kept.findLastIndex((e) => e.tier === 'user' || movedRows.has(e.entryId)) + 1);
+    const tail = shuffle ? [...kept.slice(0, fixed), ...scatteredInto(kept.slice(fixed), added)] : [...kept, ...added];
+    const next = [...queue.slice(0, index + 1), ...tail];
     const changed = queue[index + 1]?.entryId !== next[index + 1]?.entryId;
     autoplaySeed = null;
     set({ queue: next });
-    if (changed) {
-      convertNextMusicOnly();
-      scheduleNextPrefetch();
-    }
+    if (changed) convertNextMusicOnly();
+    return true;
   },
 
   playTrack(track, source) {
@@ -1167,6 +1170,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const next = [...queue];
     const [entry] = next.splice(from, 1);
     next.splice(to, 0, entry!);
+    movedRows.add(entry!.entryId);
     set({ queue: next });
     intent();
   },
@@ -1289,6 +1293,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       return;
     }
     const { queue, index, shuffle } = get();
+    movedRows.clear();
     const head = queue.slice(0, index + 1);
     const upcoming = queue.slice(index + 1);
     if (!shuffle) {
@@ -1690,8 +1695,11 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
     return;
   }
   if (autoplay && (await tryPromoteNextPrefetch(plan))) return;
-  usePlayer.setState({ queue: plan.queue });
-  await startAt(plan.index, { auto, autoplay });
+  // GRIFFIN: a prefetch that fell through already moved the queue on, and pages may have joined it since.
+  const now = usePlayer.getState();
+  const moved = now.queue[now.index]?.entryId === plan.queue[plan.index]!.entryId;
+  if (!moved) usePlayer.setState({ queue: plan.queue });
+  await startAt(moved ? now.index : plan.index, { auto, autoplay });
 }
 
 /** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
@@ -1847,6 +1855,7 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
 
   const job = nextPrefetch;
   const token = ++loadToken;
+  let { queue, index } = plan;
   if (!job.ready) {
     usePlayer.setState({
       queue: plan.queue,
@@ -1859,6 +1868,8 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
     const loaded = await job.promise;
     if (token !== loadToken) return true;
     if (!loaded || !decks || nextPrefetch !== job || !job.ready || !job.track) return false;
+    // GRIFFIN: the queue as it is now: pages and edits that came while this loaded stay.
+    ({ queue, index } = usePlayer.getState());
   }
 
   if (!job.track || !decks) return false;
@@ -1875,7 +1886,7 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
     void playDeckAudio(back.audio).catch((e: unknown) => trackLog.w(`play() refused: ${String(e)}`, entry.track.videoId));
   }
   back.engine.promotePrefetched();
-  usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing', error: null }));
+  usePlayer.setState((s) => ({ queue, index, deck: s.deck + 1, status: 'playing', error: null }));
   applyTrack(job.track, entry.track, entry.aliasVideoIds);
   afterTrackStarted();
   convertNextMusicOnly();

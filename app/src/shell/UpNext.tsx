@@ -322,7 +322,8 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const { clearUpNext, setAutoplay, setCrossfade, move } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  // GRIFFIN: by entry id: a page that arrives mid-drag moves the rows.
+  const [dragged, setDragged] = useState<string | null>(null);
   const close = useCallback(() => setAnchor(null), []);
 
   const tiers = queue.map((e) => e.tier);
@@ -339,11 +340,12 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         key={entry.entryId}
         entry={entry}
         at={at}
-        dragging={dragFrom === at}
-        onDragStart={setDragFrom}
+        dragging={dragged === entry.entryId}
+        onDragStart={() => setDragged(entry.entryId)}
         onDropAt={(to) => {
-          if (dragFrom !== null) move(dragFrom, to);
-          setDragFrom(null);
+          const from = usePlayer.getState().queue.findIndex((e) => e.entryId === dragged);
+          if (from >= 0) move(from, to);
+          setDragged(null);
         }}
       />
     ));

@@ -1,37 +1,45 @@
 import { loadWholePlaylist, playlistCachedTracks } from '@/data/music/queries';
 import type { ArtistRef, MusicItem, Track } from '@/data/music/types';
+import { musicCacheEpoch } from '@/extension/useYtAuth';
 import type { QueueSource } from '@/playback/queue/timeline';
-import { canExtendQueue, usePlayer } from '@/state/player';
+import { canExtendQueue, queueGeneration, usePlayer } from '@/state/player';
 
 // GRIFFIN: upstream BitChord-PC ed2a212b + 51ab086b (a long playlist plays past its loaded pages)
-let playlistFill = 0;
+let playlistFill: { id: string; run: () => void } | null = null;
 
 /**
  * Feeds the queue the pages the list didn't have yet. Only for the whole loaded
  * list, in its own order unless shuffled: a sorted or filtered one is left as it
- * is. Stops once the listener plays something else.
+ * is. Ends for good once something else plays, a radio starts or the account changes.
  */
 function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered: boolean): void {
-  const token = ++playlistFill;
+  playlistFill = null;
   const { source } = context;
-  if (source.type !== 'playlist' || !source.id || source.id.startsWith('spotify:')) return;
-  const cached = playlistCachedTracks(source.id);
+  const { id } = source;
+  if (source.type !== 'playlist' || !id || id.startsWith('spotify:')) return;
+  const cached = playlistCachedTracks(id);
   if (!cached.length || tracks.length !== cached.length) return;
   if (ordered && cached.some((t, i) => tracks[i]?.videoId !== t.videoId)) return;
 
   const holdsSource = () => {
     const { queue, index } = usePlayer.getState();
-    return index >= 0 && queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === source.id);
+    return index >= 0 && queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === id);
   };
-  const wanted = () => token === playlistFill && canExtendQueue() && holdsSource();
+  const generation = queueGeneration();
+  const epoch = musicCacheEpoch();
+  const wanted = () => generation === queueGeneration() && epoch === musicCacheEpoch() && canExtendQueue() && holdsSource();
   let fed = cached.length;
-  void loadWholePlaylist(source.id, wanted, (all) => {
+  const feed = (all: Track[]) => {
     if (!wanted() || all.length <= fed) return;
-    const fresh = all.slice(fed);
-    const firstRow = fed;
-    fed = all.length;
-    usePlayer.getState().appendContextTracks(prepareTracks(fresh, context), source, firstRow);
-  });
+    if (usePlayer.getState().appendContextTracks(prepareTracks(all.slice(fed), context), source, fed)) fed = all.length;
+  };
+  playlistFill = { id, run: () => void loadWholePlaylist(id, wanted, feed) };
+  playlistFill.run();
+}
+
+/** A failed page of playlist [id] is asked for again: the queue playing it goes on from the last page it got. */
+export function resumePlaylistFill(id: string): void {
+  if (playlistFill?.id === id) playlistFill.run();
 }
 
 /** A shelf or search item as a queue track. */
@@ -104,8 +112,9 @@ export function shuffleList(tracks: Track[], context: ListContext) {
   if (!tracks.length) return;
   const player = usePlayer.getState();
   if (!player.shuffle) player.toggleShuffle();
-  const playing = player.nowPlaying?.videoId;
-  const others = tracks.flatMap((t, i) => (t.videoId !== playing ? [i] : []));
+  // GRIFFIN: under Music Only the row playing goes by its original id in the list.
+  const playing = [player.nowPlaying?.videoId, ...(player.nowPlaying?.aliasVideoIds ?? [])];
+  const others = tracks.flatMap((t, i) => (playing.includes(t.videoId) ? [] : [i]));
   const start = others.length
     ? others[Math.floor(Math.random() * others.length)]!
     : Math.floor(Math.random() * tracks.length);

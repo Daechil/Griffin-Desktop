@@ -7,6 +7,7 @@ import { queryClient } from '@/lib/queryClient';
 import type { AutomixHost } from '@/playback/automix/engine/autodj';
 import type { LoadedTrack } from '@/playback/youtube/engine';
 import type { Candidate } from '@/playback/queue/builder';
+import { asEntry } from '@/playback/queue/timeline';
 import { PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
 import { deferred, type Deferred } from '@/testing/deferred';
 import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
@@ -19,6 +20,7 @@ const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
+const lookupLyrics = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null));
 
 vi.mock('@/playback/youtube/engine', () => ({
   YouTubeEngine: class {
@@ -48,8 +50,10 @@ vi.mock('@/data/music/api', () => ({
     return (radio.answer = deferred()).promise;
   },
 }));
+vi.mock('@/lyrics/repository', () => ({ lookupLyrics }));
 vi.mock('@/playback/automix', () => ({
   analyzer: {},
+  sungSpansFromLines: () => [],
   createAutomixGraph: (audios: unknown[], host: (decks: unknown[]) => AutomixHost) => {
     automix.host = host(audios);
     const gain = { setTargetAtTime: () => {} };
@@ -309,6 +313,45 @@ describe('a next song already prefetched', () => {
   });
 });
 
+describe('a page that arrives while the next song is loading', () => {
+  it('is still queued after the crossfade', async () => {
+    const audio = await playList('a', 'b');
+    nearEnd(audio);
+    const next = await loading('b');
+    usePlayer.getState().appendContextTracks([track('c')], source, 2);
+    next.answer();
+    await vi.waitFor(() => expect(playing()).toBe('b'));
+    expect(queued()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('is still queued when Next comes before the prefetch is ready', async () => {
+    await playList('a', 'b');
+    await untilPrefetch();
+    const prefetch = await loading('b');
+    usePlayer.getState().next();
+    usePlayer.getState().appendContextTracks([track('c')], source, 2);
+    prefetch.fail();
+    (await loading('b')).answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+    expect(playing()).toBe('b');
+    expect(queued()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('gives way to a song put next meanwhile', async () => {
+    const audio = await playList('a', 'b');
+    nearEnd(audio);
+    const next = await loading('b');
+    usePlayer.getState().playNext([track('mine')], source);
+    next.answer();
+    await settle();
+    expect(playing()).toBe('a');
+    audio.dispatchEvent(new Event('timeupdate'));
+    (await loading('mine')).answer();
+    await vi.waitFor(() => expect(playing()).toBe('mine'));
+    expect(queued()).toEqual(['a', 'mine', 'b']);
+  });
+});
+
 describe('AutoMix’s hand-over', () => {
   const blendInto = async (videoId: string) => {
     usePlayer.setState({ automix: true });
@@ -477,6 +520,17 @@ describe('a phone that takes over', () => {
     await settle();
     expect(radio.answer).toBeNull();
   });
+});
+
+it('AutoMix looks a Music Only song’s lyrics up by the recording’s credits', async () => {
+  await playList('a', 'b');
+  await karaokeRoute();
+  const matchAs = { title: 'Song', artists: [{ name: 'Catalogue Artist', id: null }], album: { name: 'Album', id: null } };
+  usePlayer.setState({ queue: [asEntry(track('cut', { title: 'Song (Official Video)', matchAs }), 'context', source)], index: 0 });
+  await automix.host!.sungSpans('cut');
+  expect(lookupLyrics).toHaveBeenCalledWith(
+    expect.objectContaining({ videoId: 'cut', title: 'Song', artist: 'Catalogue Artist', album: 'Album' }),
+  );
 });
 
 it('a list started while AutoPlay is being asked for plays from the song picked', async () => {

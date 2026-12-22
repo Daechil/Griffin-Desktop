@@ -49,8 +49,13 @@ export function noteMusicIdentity(identity: string): void {
   musicIdentity = identity;
 }
 
+/** GRIFFIN: how often the music cache was emptied: a playlist load begun before the last time is another account's. */
+let musicResets = 0;
+export const musicCacheEpoch = () => musicResets;
+
 function resetMusic(): void {
   musicIdentity = null;
+  musicResets++;
   // Query.reset() silently cancels any in-flight fetch synchronously and clears stale data before refetching.
   void queryClient.resetQueries({ queryKey: ['music'] });
 }

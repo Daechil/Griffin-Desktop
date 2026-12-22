@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadWholePlaylist, PLAYLIST_PAGE_LIMIT, playlistCachedTracks, playlistQuery } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+import { noteMusicIdentity } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
+import { asEntry } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
-import { playList, playTrack, shuffleList } from './play';
+import { deferred, type Deferred } from '@/testing/deferred';
+import { playList, playTrack, resumePlaylistFill, shuffleList } from './play';
+
+const fetchRadio = vi.hoisted(() => vi.fn());
+vi.mock('@/data/music/api', async (original) => ({ ...(await original<typeof import('@/data/music/api')>()), fetchRadio }));
 
 const track = (videoId: string): Track => ({
   videoId,
@@ -20,99 +26,205 @@ const track = (videoId: string): Track => ({
 
 type Next = () => Promise<{ data: Track[]; next: Next | null }>;
 
-/** A playlist of [pages] pages of two songs, the first already loaded; `calls` counts the requests. */
+const songs = (id: string, page: number) => [track(`${id}-${page}a`), track(`${id}-${page}b`)];
+const ids = (id: string, pages: number) => Array.from({ length: pages }, (_, p) => songs(id, p).map((t) => t.videoId)).flat();
+
+/** Lets everything already due run: React Query hands its results on through zero-delay timers. */
+async function flush() {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** A playlist of [pages] pages of two songs, the first already loaded; each later one waits to be answered. */
 function seed(id: string, pages: number) {
   const calls: number[] = [];
-  let inFlight = 0;
-  let overlapped = false;
-  const songs = (page: number) => [track(`${id}-${page}a`), track(`${id}-${page}b`)];
+  const held = new Map<number, Deferred<void>>();
   const next = (page: number): Next | null =>
     page >= pages
       ? null
       : async () => {
           calls.push(page);
-          overlapped ||= inFlight > 0;
-          inFlight++;
-          await new Promise((resolve) => setTimeout(resolve, 1));
-          inFlight--;
-          return { data: songs(page), next: next(page + 1) };
+          const gate = deferred<void>();
+          held.set(page, gate);
+          await gate.promise;
+          return { data: songs(id, page), next: next(page + 1) };
         };
   queryClient.setQueryData(playlistQuery(id).queryKey, {
-    pages: [{ header: null, tracks: songs(0), next: next(1) }],
+    pages: [{ header: null, tracks: songs(id, 0), next: next(1) }],
     pageParams: [null],
   });
-  return { calls, first: songs(0), overlapped: () => overlapped };
+  const settle = async (page: number, error?: Error) => {
+    await vi.waitFor(() => expect(held.has(page)).toBe(true));
+    const gate = held.get(page)!;
+    held.delete(page);
+    if (error) gate.reject(error);
+    else gate.resolve();
+    await flush();
+  };
+  return { calls, first: songs(id, 0), answer: (page: number) => settle(page), fail: (page: number) => settle(page, new Error('offline')) };
 }
 
 const context = (id: string) => ({ source: { title: id, type: 'playlist' as const, id } });
 const queued = () => usePlayer.getState().queue.map((e) => e.track.videoId);
-const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
 beforeEach(() => {
   queryClient.clear();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
   usePlayer.setState({ queue: [], index: -1, shuffle: false, nowPlaying: null, radioActive: false });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('a long playlist', () => {
   it('feeds Play its later pages in order, one request at a time', async () => {
     const pl = seed('A', 4);
     playList(pl.first, 0, context('A'));
-    await vi.waitFor(() => expect(queued()).toHaveLength(8));
-    expect(queued()).toEqual(['A-0a', 'A-0b', 'A-1a', 'A-1b', 'A-2a', 'A-2b', 'A-3a', 'A-3b']);
+    await pl.answer(1);
+    expect(queued()).toEqual(ids('A', 2));
+    expect(pl.calls).toEqual([1, 2]);
+    await pl.answer(2);
+    await pl.answer(3);
+    expect(queued()).toEqual(ids('A', 4));
     expect(pl.calls).toEqual([1, 2, 3]);
-    expect(pl.overlapped()).toBe(false);
   });
 
   it('shuffles every page in, and shuffle off puts them in the playlist’s order', async () => {
     const pl = seed('B', 4);
     shuffleList(pl.first, context('B'));
-    await vi.waitFor(() => expect(queued()).toHaveLength(8));
-    expect(new Set(queued())).toEqual(new Set(playlistCachedTracks('B').map((t) => t.videoId)));
+    for (const page of [1, 2, 3]) await pl.answer(page);
+    expect([...queued()].sort()).toEqual(ids('B', 4));
     const playing = queued()[0];
     usePlayer.getState().toggleShuffle();
-    const rest = queued().slice(1);
-    expect(rest).toEqual(playlistCachedTracks('B').map((t) => t.videoId).filter((id) => id !== playing));
+    expect(queued().slice(1)).toEqual(ids('B', 4).filter((id) => id !== playing));
   });
 
   it('leaves a sorted or filtered list as it was played', async () => {
     const pl = seed('C', 3);
     playList([...pl.first].reverse(), 0, context('C'));
-    await settle();
+    await flush();
     playList(pl.first.slice(0, 1), 0, context('C'));
-    await settle();
+    await flush();
     expect(pl.calls).toEqual([]);
   });
 
   it('stops asking once something else plays', async () => {
     const pl = seed('D', 10);
     playList(pl.first, 0, context('D'));
-    await vi.waitFor(() => expect(pl.calls.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(pl.calls).toEqual([1]));
     playTrack(track('other'));
-    await settle();
-    const calls = pl.calls.length;
-    await settle();
-    expect(pl.calls).toHaveLength(calls);
-    expect(calls).toBeLessThan(9);
-    expect(queued().filter((id) => id.startsWith('D-') && id > 'D-1')).toEqual([]);
+    await pl.answer(1);
+    expect(pl.calls).toEqual([1]);
+    expect(queued()).toEqual(['other']);
   });
 
   it('has a ceiling, stops when unwanted, and gives up on a failed page', async () => {
     const long = seed('E', PLAYLIST_PAGE_LIMIT + 20);
-    await loadWholePlaylist('E', () => true);
+    const loaded = loadWholePlaylist('E', () => true);
+    for (let page = 1; page < PLAYLIST_PAGE_LIMIT; page++) await long.answer(page);
+    await loaded;
     expect(long.calls).toHaveLength(PLAYLIST_PAGE_LIMIT - 1);
 
     const left = seed('F', 5);
     await loadWholePlaylist('F', () => false);
     expect(left.calls).toEqual([]);
 
-    const failing = vi.fn().mockRejectedValue(new Error('offline'));
-    queryClient.setQueryDefaults(playlistQuery('G').queryKey, { retry: false });
-    queryClient.setQueryData(playlistQuery('G').queryKey, {
-      pages: [{ header: null, tracks: [track('g')], next: failing }],
-      pageParams: [null],
-    });
-    await loadWholePlaylist('G', () => true);
-    expect(failing.mock.calls.length).toBeLessThanOrEqual(3);
-    expect(playlistCachedTracks('G')).toHaveLength(1);
+    const failing = seed('G', 3);
+    const given = loadWholePlaylist('G', () => true);
+    await failing.fail(1);
+    await given;
+    expect(failing.calls).toEqual([1]);
+    expect(playlistCachedTracks('G')).toHaveLength(2);
+  }, 30_000);
+
+  it('goes on from the failed page once it is retried', async () => {
+    const pl = seed('H', 4);
+    playList(pl.first, 0, context('H'));
+    await pl.answer(1);
+    await pl.fail(2);
+    expect(queued()).toEqual(ids('H', 2));
+
+    resumePlaylistFill('another list');
+    await flush();
+    expect(pl.calls).toEqual([1, 2]);
+
+    resumePlaylistFill('H');
+    await pl.answer(2);
+    await pl.answer(3);
+    expect(queued()).toEqual(ids('H', 4));
+  });
+
+  it('adds nothing of the next account’s list after an account change', async () => {
+    noteMusicIdentity('account-a');
+    const mine = seed('LM', 4);
+    playList(mine.first, 0, context('LM'));
+    await vi.waitFor(() => expect(mine.calls).toEqual([1]));
+
+    noteMusicIdentity('account-b');
+    // The same id, read again as the other account.
+    const theirs = seed('LM', 6);
+    await mine.answer(1);
+    resumePlaylistFill('LM');
+    await flush();
+    expect(queued()).toEqual(ids('LM', 1));
+    expect(theirs.calls).toEqual([]);
+
+    // The new account's own playback isn't held up by the old load.
+    playList(theirs.first, 0, context('LM'));
+    await theirs.answer(1);
+    expect(queued()).toEqual(ids('LM', 2));
+  });
+
+  it('ends when a radio starts, so stopping the radio leaves no gap', async () => {
+    fetchRadio.mockReturnValue(new Promise(() => {}));
+    const pl = seed('R', 5);
+    playList(pl.first, 0, context('R'));
+    await vi.waitFor(() => expect(pl.calls).toEqual([1]));
+    void usePlayer.getState().startRadio(pl.first[0]!);
+    await pl.answer(1);
+    usePlayer.getState().stopRadio();
+    await flush();
+    expect(pl.calls).toEqual([1]);
+    expect(queued()).toEqual(ids('R', 1));
+  });
+
+  it('never starts Shuffle on the row already playing under its Music Only id', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    usePlayer.setState({ nowPlaying: { videoId: 'audio-cut', aliasVideoIds: ['S-0a'] } as never });
+    shuffleList(songs('S', 0), context('S'));
+    expect(queued()[0]).toBe('S-0b');
+  });
+});
+
+describe('a page joining the queue', () => {
+  const { source } = context('Q');
+  const row = (id: string, tier: 'context' | 'user' | 'autoplay' = 'context') => asEntry(track(id), tier, source, id);
+  const append = (...names: string[]) => usePlayer.getState().appendContextTracks(names.map(track), source, 2);
+
+  it('leaves the order the listener gave the queue, and replaces only the AutoPlay tail', () => {
+    usePlayer.setState({ index: 0, queue: [row('now'), row('mine', 'user'), row('c1'), row('c2'), row('auto', 'autoplay')] });
+    usePlayer.getState().move(1, 3);
+    expect(append('c3')).toBe(true);
+    expect(queued()).toEqual(['now', 'c1', 'c2', 'mine', 'c3']);
+  });
+
+  it('shuffled, mixes in only the new songs, behind a row that was moved', () => {
+    const before = Array.from({ length: 20 }, (_, i) => `c${i}`);
+    usePlayer.setState({ index: 0, shuffle: true, queue: [row('now'), ...before.map((id) => row(id))] });
+    usePlayer.getState().move(15, 4);
+    const arranged = queued();
+    const fresh = Array.from({ length: 30 }, (_, i) => `n${i}`);
+    expect(append(...fresh)).toBe(true);
+    expect(queued().filter((id) => !fresh.includes(id))).toEqual(arranged);
+    expect(queued().slice(0, 5)).toEqual(arranged.slice(0, 5));
+    expect(queued()).toHaveLength(51);
+    // Mixed in, not tacked on.
+    expect(queued().slice(0, 21)).not.toEqual(arranged);
+  });
+
+  it('says so when it could not be added', () => {
+    usePlayer.setState({ index: 0, queue: [row('now')], radioActive: true });
+    expect(append('c1')).toBe(false);
+    expect(queued()).toEqual(['now']);
   });
 });

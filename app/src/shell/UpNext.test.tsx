@@ -162,6 +162,24 @@ describe('UpNext fullscreen pill scrollbar', () => {
     expect(shown).toEqual(['휴대폰에서 재생하는 동안에는 대기열을 바꿀 수 없어요']);
   });
 
+  it('moves the dragged song, not its old position, when a page arrives mid-drag', () => {
+    act(() => root.render(withQuery(<UpNext sidePanel />)));
+    const rowOf = (n: number) => [...host.querySelectorAll('li')].find((li) => li.textContent?.includes(`Track ${n}Artist`))!;
+    const drag = (type: string, n: number) =>
+      act(() => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        rowOf(n).dispatchEvent(Object.assign(event, { dataTransfer: {} }));
+      });
+    drag('dragstart', 5);
+    act(() => {
+      const [first, ...rest] = usePlayer.getState().queue;
+      usePlayer.setState({ queue: [first!, { ...first!, entryId: 'late' }, ...rest] });
+    });
+    drag('drop', 2);
+    const order = usePlayer.getState().queue.map((e) => e.entryId);
+    expect(order.slice(0, 5)).toEqual(['entry-0', 'late', 'entry-1', 'entry-5', 'entry-2']);
+  });
+
   it('keeps the side panel scrollbar behavior untouched', () => {
     act(() => root.render(withQuery(<UpNext sidePanel />)));
     expect(host.querySelector('[data-fs-scrollbar-track]')).toBeNull();

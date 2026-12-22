@@ -10,7 +10,7 @@ import {
 import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
-import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { musicCacheEpoch, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import {
   addToPlaylist,
@@ -142,6 +142,7 @@ export function playlistCachedTracks(id: string): Track[] {
 }
 
 interface PlaylistLoad {
+  epoch: number;
   wanted: Set<() => boolean>;
   listeners: Set<(tracks: Track[]) => void>;
   done: Promise<void>;
@@ -151,16 +152,18 @@ const playlistLoads = new Map<string, PlaylistLoad>();
 /**
  * Loads the rest of playlist [id] into its query, one page at a time, while any
  * caller's [wanted] holds. Callers share the one loop, and the query's own
- * in-flight request, so no page is asked for twice. A failed page ends it.
+ * in-flight request, so no page is asked for twice. A failed page ends it, and so
+ * does an emptied cache: what comes after belongs to another account.
  */
 export function loadWholePlaylist(id: string, wanted: () => boolean, onPage?: (tracks: Track[]) => void): Promise<void> {
+  const epoch = musicCacheEpoch();
   const running = playlistLoads.get(id);
-  if (running) {
+  if (running?.epoch === epoch) {
     running.wanted.add(wanted);
     if (onPage) running.listeners.add(onPage);
     return running.done;
   }
-  const load: PlaylistLoad = { wanted: new Set([wanted]), listeners: new Set(onPage ? [onPage] : []), done: Promise.resolve() };
+  const load: PlaylistLoad = { epoch, wanted: new Set([wanted]), listeners: new Set(onPage ? [onPage] : []), done: Promise.resolve() };
   playlistLoads.set(id, load);
   load.done = (async () => {
     // Disabled: it fetches only when told to. Subscribed: the pages outlive the page that showed them.
@@ -169,17 +172,17 @@ export function loadWholePlaylist(id: string, wanted: () => boolean, onPage?: (t
     try {
       // Yield first, so the caller's own work (starting the queue) is done before the first page.
       await Promise.resolve();
-      while ([...load.wanted].some((fn) => fn())) {
+      while (epoch === musicCacheEpoch() && [...load.wanted].some((fn) => fn())) {
         const { data, hasNextPage } = observer.getCurrentResult();
         if (!data || !hasNextPage || data.pages.length >= PLAYLIST_PAGE_LIMIT) break;
         const next = await observer.fetchNextPage({ cancelRefetch: false });
-        if (next.isError) break;
+        if (next.isError || epoch !== musicCacheEpoch()) break;
         const tracks = playlistCachedTracks(id);
         for (const listener of load.listeners) listener(tracks);
       }
     } finally {
       unsubscribe();
-      playlistLoads.delete(id);
+      if (playlistLoads.get(id) === load) playlistLoads.delete(id);
     }
   })();
   return load.done;

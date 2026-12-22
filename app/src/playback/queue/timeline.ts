@@ -212,6 +212,13 @@ export function shuffled<T>(items: readonly T[], random: () => number = Math.ran
   return out;
 }
 
+/** GRIFFIN: [added] dropped into [kept] at random places; what is kept stays in its order. */
+export function scatteredInto<T>(kept: readonly T[], added: readonly T[], random?: () => number): T[] {
+  const old = kept[Symbol.iterator]();
+  const fresh = shuffled(added, random)[Symbol.iterator]();
+  return shuffled([...kept.map(() => old), ...added.map(() => fresh)], random).map((from) => from.next().value as T);
+}
+
 /** Never an unchanged order when two or more can move: an identity shuffle reads as the tap being ignored. */
 export function avoidIdentityShuffle(original: readonly number[], shuffledOrder: number[]): number[] {
   if (original.length <= 1 || shuffledOrder.some((v, i) => v !== original[i])) return shuffledOrder;
