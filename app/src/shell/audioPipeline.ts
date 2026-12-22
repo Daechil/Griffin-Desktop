@@ -38,7 +38,7 @@ export interface AudioPipelineInput {
   isDesktop: boolean;
 }
 
-const LOSSLESS_CODECS = new Set(['FLAC', 'ALAC', 'WAV', 'PCM', 'AIFF', 'DSD', 'MLP', 'TRUEHD']);
+const LOSSLESS_CODECS = new Set(['FLAC', 'ALAC', 'WAV', 'PCM', 'AIFF', 'APE', 'WV', 'DSD', 'DSF', 'DFF', 'MLP', 'TRUEHD']);
 
 export function formatSampleRate(hz: number | null | undefined): string {
   if (!hz || !Number.isFinite(hz) || hz <= 0) return '—';
@@ -54,9 +54,10 @@ export function formatChannels(channels: number | null | undefined): string {
 }
 
 function isLosslessCodec(codec: string | null | undefined, bitDepth: number | null | undefined): boolean {
-  if (typeof bitDepth === 'number' && bitDepth > 0) return true;
-  if (!codec) return false;
-  return LOSSLESS_CODECS.has(codec.trim().toUpperCase());
+  // GRIFFIN: upstream BitChord-PC 51ab086b — a known codec decides; a bit depth only counts when
+  // the codec is unknown, since addons and exclusive sessions report one for lossy streams too.
+  if (codec?.trim()) return LOSSLESS_CODECS.has(codec.trim().toUpperCase());
+  return typeof bitDepth === 'number' && bitDepth > 0;
 }
 
 function transportLabel(isDesktop: boolean, platform: string | null): string {
