@@ -146,6 +146,17 @@ export function setDownloadedEntry(videoId: string, path: string | null, entryMe
   saveDownloads();
 }
 
+/** GRIFFIN: fills in a local track's duration once playback loads its audio metadata. */
+export function updateDownloadedDuration(videoId: string, durationSec: number): void {
+  const rounded = Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec) : 0;
+  const entry = rounded ? useDownloads.getState().meta[videoId] : undefined;
+  if (!entry || (entry.track.durationSec ?? 0) > 0) return;
+  useDownloads.setState((s) => ({
+    meta: s.meta[videoId] ? { ...s.meta, [videoId]: { ...s.meta[videoId], track: { ...s.meta[videoId].track, durationSec: rounded } } } : s.meta,
+  }));
+  saveDownloads();
+}
+
 /** Custom scheme URL served directly from `Music/BitChord/songs` by the desktop main process. */
 export function localDownloadUrlForPath(savedPath: string): string {
   const fileName = savedPath.split(/[/\\]/).pop() ?? savedPath;

@@ -28,7 +28,7 @@ import { desktop, exclusiveDevicesKey, getCachedDesktopSettings, isBitPerfectEli
 import { getExclusiveFallbackReason } from '@/playback/exclusiveTransport';
 import { toast } from '@/state/toast';
 import { equalPowerCrossfade } from '@/playback/equalPowerFade';
-import { hasLocalDownload } from '@/playback/downloadedStore';
+import { hasLocalDownload, updateDownloadedDuration } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { trackLog } from '@/playback/trackLog';
 import type { LoadedTrack, SourceMergeResult, StreamStats, TrackMeta, YouTubeEngine } from '@/playback/youtube/engine';
@@ -2224,8 +2224,10 @@ async function swapSourceUpgrade(
 }
 
 function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) {
-  const activeEntry = usePlayer.getState().queue[usePlayer.getState().index];
+  const state = usePlayer.getState();
+  const activeEntry = state.queue[state.index];
   const resolvedAliases = aliasVideoIds ?? (activeEntry?.track.videoId === track.videoId ? activeEntry.aliasVideoIds : undefined);
+  const durationSec = track.durationSec || from?.durationSec || 0;
   const nowPlaying: NowPlaying = {
     videoId: track.videoId,
     aliasVideoIds: resolvedAliases,
@@ -2234,13 +2236,25 @@ function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) 
     // Auto-generated YouTube channels are named "Artist - Topic".
     artist: (from && artistNames(from)) || track.author.replace(/ - Topic$/, ''),
     artworkUrl: from?.thumbnail ?? track.thumbnails[0]?.url ?? null,
-    durationSec: track.durationSec || from?.durationSec || 0,
+    durationSec,
     streamInfo: `${track.format} via ${track.client}`,
     stream: { ...track.stream, client: track.client },
     format: track.format,
     loudnessDb: track.loudnessDb,
   };
-  usePlayer.setState({ nowPlaying, error: null });
+  // GRIFFIN: backfill loaded duration into queued rows and downloaded metadata when previously unknown
+  const fillRow = (e: QueueEntry) =>
+    durationSec > 0 && e.track.videoId === track.videoId && !(e.track.durationSec && e.track.durationSec > 0)
+      ? { ...e, track: { ...e.track, durationSec } }
+      : e;
+  usePlayer.setState({
+    ...(durationSec > 0 && state.queue.some((e) => e.track.videoId === track.videoId && !(e.track.durationSec && e.track.durationSec > 0))
+      ? { queue: state.queue.map(fillRow) }
+      : {}),
+    nowPlaying,
+    error: null,
+  });
+  if (durationSec > 0) updateDownloadedDuration(track.videoId, durationSec);
   updateMediaSession(nowPlaying);
   followVideo();
 }

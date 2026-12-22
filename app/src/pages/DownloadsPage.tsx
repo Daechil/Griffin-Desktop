@@ -135,7 +135,8 @@ function fallbackTrackFromPath(videoId: string, path: string): DownloadedTrackMe
       title: title || stem,
       artists: artistName ? [{ id: null, name: artistName }] : [],
       album: null,
-      durationSec: 0,
+      // GRIFFIN: unknown local duration stays null rather than 0
+      durationSec: null,
       explicit: false,
       thumbnail: null,
       index: null,

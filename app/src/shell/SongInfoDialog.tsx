@@ -86,7 +86,8 @@ function SongInfoCard({ track }: { track: Track }) {
   const extraRows: [string, string | null, boolean?][] = [
     [
       t('songInfo.duration'),
-      track.durationSec || playing?.durationSec ? formatDuration(track.durationSec ?? playing!.durationSec) : null,
+      // GRIFFIN: fall back to playing duration when cached track duration is 0 or null
+      formatDuration(track.durationSec || playing?.durationSec || null) || null,
     ],
     // GRIFFIN: render explicit only when explicitly true (A4)
     [t('songInfo.explicit'), track.explicit === true ? t('songInfo.yes') : null],

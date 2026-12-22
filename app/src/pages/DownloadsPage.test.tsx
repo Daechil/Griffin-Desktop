@@ -333,4 +333,41 @@ describe('DownloadsPage', () => {
     act(() => menuBtn.click());
     expect(document.body.querySelector('[role="menu"]')?.textContent).toContain('제거');
   });
+
+  it('stores unknown disk durations as null rather than 0 and renders nothing instead of 0:00', async () => {
+    const wavPath = 'C:\\Music\\Griffin\\songs\\Artist - Unknown Length.mp3';
+    mockList.mockResolvedValue([
+      {
+        path: wavPath,
+        fileName: 'Artist - Unknown Length.mp3',
+        stem: 'Artist - Unknown Length',
+        ext: 'mp3',
+        sizeBytes: 4 * 1024 * 1024,
+        mtimeMs: 3000,
+        lyricsExt: null,
+        animatedArtExt: null,
+        title: null,
+        artist: null,
+        album: null,
+        durationSec: 0,
+        hasCover: false,
+        coverUrl: null,
+      },
+    ]);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <DownloadsPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(useDownloads.getState().meta['disk:Artist - Unknown Length.mp3']?.track.durationSec).toBeNull();
+    expect(host.textContent).not.toContain('0:00');
+  });
 });

@@ -236,6 +236,34 @@ async function readMp4(
   return { tags, cover };
 }
 
+// GRIFFIN: read RIFF/WAVE header duration so local WAV files report their real length
+async function readWav(handle: FileHandle, fileSize: number): Promise<MediaFileTags> {
+  const tags: MediaFileTags = { ...EMPTY_TAGS };
+  let byteRate = 0;
+  let dataSize = 0;
+  for (let i = 0, pos = 12; i < 128 && pos + 8 <= fileSize; i++) {
+    const hdr = await readRange(handle, pos, 8);
+    if (hdr.byteLength < 8) break;
+    const id = hdr.subarray(0, 4).toString('ascii');
+    const size = hdr.readUInt32LE(4);
+    const dataStart = pos + 8;
+    if (id === 'fmt ' && size >= 16 && dataStart + 12 <= fileSize) {
+      const fmt = await readRange(handle, dataStart, 12);
+      if (fmt.byteLength >= 12) byteRate = fmt.readUInt32LE(8);
+    } else if (id === 'data') {
+      dataSize = Math.min(size, fileSize - dataStart);
+    }
+    if (byteRate > 0 && dataSize > 0) {
+      tags.durationSec = Math.round(dataSize / byteRate);
+      break;
+    }
+    const next = dataStart + size + (size & 1);
+    if (next <= pos || next > fileSize) break;
+    pos = next;
+  }
+  return tags;
+}
+
 async function inspectFile(
   filePath: string,
   wantCover: boolean,
@@ -251,6 +279,9 @@ async function inspectFile(
     }
     if (head.subarray(4, 8).toString('ascii') === 'ftyp') {
       return await readMp4(handle, stats.size, wantCover);
+    }
+    if (head.byteLength >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WAVE') {
+      return { tags: await readWav(handle, stats.size), cover: null };
     }
     return { tags: { ...EMPTY_TAGS }, cover: null };
   } catch {

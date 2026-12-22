@@ -255,4 +255,35 @@ describe('desktop downloads storage', () => {
     expect(() => readFileSync(ttmlPath, 'utf8')).toThrow();
     expect(() => readFileSync(motionPath)).toThrow();
   });
+
+  it('extracts duration from local WAV files and leaves unknown-format duration as 0', async () => {
+    const sampleRate = 8000;
+    const channels = 1;
+    const bitsPerSample = 8;
+    const byteRate = sampleRate * channels * (bitsPerSample / 8);
+    const dataSize = byteRate * 5; // 5 seconds
+    const wav = Buffer.alloc(44 + dataSize);
+    wav.write('RIFF', 0, 'ascii');
+    wav.writeUInt32LE(36 + dataSize, 4);
+    wav.write('WAVE', 8, 'ascii');
+    wav.write('fmt ', 12, 'ascii');
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20); // PCM
+    wav.writeUInt16LE(channels, 22);
+    wav.writeUInt32LE(sampleRate, 24);
+    wav.writeUInt32LE(byteRate, 28);
+    wav.writeUInt16LE(channels * (bitsPerSample / 8), 32);
+    wav.writeUInt16LE(bitsPerSample, 34);
+    wav.write('data', 36, 'ascii');
+    wav.writeUInt32LE(dataSize, 40);
+
+    await saveDownload('Smoke Artist - Tone Alpha', 'wav', new Uint8Array(wav));
+    await saveDownload('Unknown - Raw Clip', 'mp3', new Uint8Array([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0]));
+
+    const listed = await listDownloads();
+    const wavItem = listed.find((f) => f.fileName === 'Smoke Artist - Tone Alpha.wav');
+    const mp3Item = listed.find((f) => f.fileName === 'Unknown - Raw Clip.mp3');
+    expect(wavItem?.durationSec).toBe(5);
+    expect(mp3Item?.durationSec).toBe(0);
+  });
 });

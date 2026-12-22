@@ -8,6 +8,7 @@ import type { LoadedTrack } from '@/playback/youtube/engine';
 import type { Candidate } from '@/playback/queue/builder';
 import { PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
 import { deferred, type Deferred } from '@/testing/deferred';
+import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
 
 /** Every load waits here for the test to answer it. */
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
@@ -383,4 +384,19 @@ it('a phone handing its music over ends the radio here', async () => {
   await settle();
   usePlayer.getState().stopRadio();
   expect(queued()).toEqual(['p', 'q']);
+});
+
+it('backfills loaded duration into queue and downloaded metadata for local tracks with unknown length', async () => {
+  const localTrack = track('disk:local.mp3', { durationSec: null });
+  setDownloadedEntry('disk:local.mp3', 'C:\\Music\\Griffin\\songs\\local.mp3', {
+    track: localTrack,
+    ext: 'mp3',
+    sizeBytes: 1024,
+    downloadedAt: 1,
+  });
+  usePlayer.getState().playTracks([localTrack], 0, source);
+  (await loading('disk:local.mp3')).answer();
+  await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.durationSec).toBe(100));
+  expect(usePlayer.getState().queue[0]?.track.durationSec).toBe(100);
+  expect(useDownloads.getState().meta['disk:local.mp3']?.track.durationSec).toBe(100);
 });

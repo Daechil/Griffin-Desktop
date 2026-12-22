@@ -36,7 +36,8 @@ export function browseHref(link: BrowseLink): string {
 }
 
 export function formatDuration(seconds: number | null): string {
-  if (seconds == null || !Number.isFinite(seconds)) return '';
+  // GRIFFIN: treat non-positive durations as unknown so cached/local 0 never renders "0:00"
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '';
   const s = Math.round(seconds);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);

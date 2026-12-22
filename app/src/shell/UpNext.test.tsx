@@ -142,4 +142,21 @@ describe('UpNext fullscreen pill scrollbar', () => {
     act(() => root.render(withQuery(<UpNext sidePanel />)));
     expect(host.querySelector('[data-fs-scrollbar-track]')).toBeNull();
   });
+
+  it('shows nothing rather than 0:00 when a queued local track has unknown or zero duration, and shows length once known', () => {
+    const entries = makeEntries(3);
+    entries[1]!.track.durationSec = null;
+    entries[2]!.track.durationSec = 0;
+    usePlayer.setState({ queue: entries, index: 0 });
+
+    act(() => root.render(withQuery(<UpNext sidePanel />)));
+    expect(host.textContent).not.toContain('0:00');
+
+    const updated = entries.map((e, i) => (i === 1 ? { ...e, track: { ...e.track, durationSec: 32 } } : e));
+    act(() => {
+      usePlayer.setState({ queue: updated });
+    });
+    expect(host.textContent).toContain('0:32');
+    expect(host.textContent).not.toContain('0:00');
+  });
 });

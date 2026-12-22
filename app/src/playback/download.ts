@@ -235,8 +235,10 @@ export async function syncDownloadsWithDisk(): Promise<void> {
         : [];
     const albumName = file.album?.trim() || existing?.track?.album?.name || null;
     const album = albumName ? { id: existing?.track?.album?.id ?? null, name: albumName } : null;
+    // GRIFFIN: keep unknown local duration null (not 0) so UI never renders "0:00" before load
     const durationSec =
-      (file.durationSec && file.durationSec > 0 ? file.durationSec : 0) || existing?.track?.durationSec || 0;
+      (file.durationSec && file.durationSec > 0 ? file.durationSec : null) ??
+      (existing?.track?.durationSec && existing.track.durationSec > 0 ? existing.track.durationSec : null);
     const thumbnail = file.coverUrl ?? existing?.track?.thumbnail ?? null;
 
     const track: Track = {
@@ -414,7 +416,7 @@ function mergeTrackMeta(base: Track, patch: Partial<Track> | null | undefined): 
     artists: base.artists.length ? base.artists : (patch.artists?.length ? patch.artists : base.artists),
     album: base.album?.name ? base.album : (patch.album ?? base.album),
     thumbnail: base.thumbnail ?? patch.thumbnail ?? null,
-    durationSec: base.durationSec || patch.durationSec || 0,
+    durationSec: base.durationSec || patch.durationSec || null,
     index: base.index ?? patch.index ?? null,
   };
 }
