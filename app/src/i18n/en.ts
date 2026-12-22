@@ -736,6 +736,7 @@ export const en = {
   'meaning.expressionNotes': 'Expression Notes',
 
   // Settings Index & Navigation
+  'settings.version': 'Version {version}',
   'settings.title': 'Settings',
   'settings.searchPlaceholder': 'Search settings',
   'settings.accountsHeader': 'Accounts',

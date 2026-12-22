@@ -738,6 +738,7 @@ export const ko: Record<I18nKey, string> = {
   'meaning.expressionNotes': '표현 해설',
 
   // Settings Index & Navigation
+  'settings.version': '버전 {version}',
   'settings.title': '설정',
   'settings.searchPlaceholder': '설정 검색',
   'settings.accountsHeader': '계정',

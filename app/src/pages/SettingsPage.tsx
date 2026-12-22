@@ -7,6 +7,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { useParty } from '@/party/useParty';
 import { useConnect } from '@/connect/session';
+import { useSoftwareUpdate } from '@/shell/softwareUpdate';
 import { getColophonLinkLabel, getColophonNotice, GRIFFIN_COLOPHON_LINKS, GRIFFIN_COLOPHON_TITLE } from '@/griffin/colophon';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
@@ -75,6 +76,8 @@ const COLOPHON_LINKS = GRIFFIN_COLOPHON_LINKS;
 export default function SettingsPage() {
   const t = useT();
   const party = useParty();
+  // GRIFFIN: the installed version, so a beta can be told apart from the UI.
+  const version = useSoftwareUpdate()?.currentVersion;
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const match = (...terms: string[]) => !q || terms.some((term) => term.toLowerCase().includes(q));
@@ -202,6 +205,7 @@ export default function SettingsPage() {
               })}
             </p>
             <p>{getColophonNotice()}</p>
+            {version && <p>{t('settings.version', { version })}</p>}
           </footer>
         )}
       </div>

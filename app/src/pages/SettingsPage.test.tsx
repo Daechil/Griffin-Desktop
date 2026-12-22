@@ -10,6 +10,10 @@ const { mockOpenExternal, mockDesktop } = vi.hoisted(() => {
   const desktop = {
     platform: 'win32',
     openExternal: (...args: unknown[]) => openExternal(...args),
+    updates: {
+      onChange: () => () => {},
+      snapshot: async () => ({ currentVersion: '3.0.0-beta.3' }),
+    },
   };
   return { mockOpenExternal: openExternal, mockDesktop: desktop };
 });
@@ -87,5 +91,18 @@ describe('SettingsPage colophon', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(host.querySelector('footer')).toBeNull();
+  });
+});
+
+describe('SettingsPage version', () => {
+  it('shows the installed app version from the updates snapshot', async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>,
+      );
+    });
+    expect(host.querySelector('footer')!.textContent).toContain('버전 3.0.0-beta.3');
   });
 });
