@@ -442,6 +442,17 @@ describe('a phone that takes over', () => {
     expect(queued()).toEqual(['last']);
   });
 
+  it('has nothing loaded here for it ahead of time', async () => {
+    await playList('last');
+    takeOver('off');
+    usePlayer.setState((s) => ({ queue: [...s.queue, ...s.queue.map((e) => ({ ...e, entryId: 'next', track: track('next') }))] }));
+    await untilPrefetch();
+    expect(loads).toEqual([]);
+    setRemoteHooks(null);
+    await untilPrefetch();
+    await loading('next');
+  });
+
   it('is not mixed into by this computer’s AutoMix', async () => {
     await playList('last');
     takeOver('off');

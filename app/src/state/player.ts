@@ -1577,6 +1577,7 @@ function cancelNextPrefetch(stopBackDeck = true) {
 }
 
 function currentPrefetchTarget() {
+  if (isRemote()) return null; // GRIFFIN: what comes next plays on the phone.
   const state = usePlayer.getState();
   return pickNextPrefetchEntry({
     status: state.status,
