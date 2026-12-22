@@ -5,7 +5,7 @@ import type { Track } from '@/data/music/types';
 import { noteMusicIdentity } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import { asEntry } from '@/playback/queue/timeline';
-import { usePlayer } from '@/state/player';
+import { connectPlayer, setRemoteHooks, usePlayer } from '@/state/player';
 import { deferred, type Deferred } from '@/testing/deferred';
 import { playList, playTrack, resumePlaylistFill, shuffleList } from './play';
 
@@ -74,6 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  setRemoteHooks(null);
 });
 
 describe('a long playlist', () => {
@@ -86,6 +87,7 @@ describe('a long playlist', () => {
     await pl.answer(2);
     await pl.answer(3);
     expect(queued()).toEqual(ids('A', 4));
+    expect(usePlayer.getState().queue.map((e) => e.row)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(pl.calls).toEqual([1, 2, 3]);
   });
 
@@ -106,6 +108,32 @@ describe('a long playlist', () => {
     playList(pl.first.slice(0, 1), 0, context('C'));
     await flush();
     expect(pl.calls).toEqual([]);
+  });
+
+  it('adds no page to a phone’s queue, nor to the one that comes back from it', async () => {
+    let onPhone = false;
+    const playTracks = vi.fn(() => onPhone);
+    setRemoteHooks({ active: () => onPhone, playTracks } as never);
+    const pl = seed('P', 3);
+    playList(pl.first, 0, context('P'));
+    await flush(); // The second page is on its way.
+    const { queue, index } = usePlayer.getState();
+    onPhone = true;
+    connectPlayer.handOver();
+    await pl.answer(1);
+    expect(usePlayer.getState().queue).toBe(queue);
+
+    // Picked again, it is the phone's: nothing here asks for its next page.
+    playList(playlistCachedTracks('P'), 0, context('P'));
+    await flush();
+    expect(playTracks).toHaveBeenCalledTimes(2);
+    expect(pl.calls).toEqual([1]);
+
+    onPhone = false;
+    void connectPlayer.putBack(queue, index, 0, false);
+    await flush();
+    expect(queued()).toEqual(ids('P', 1));
+    expect(pl.calls).toEqual([1]);
   });
 
   it('stops asking once something else plays', async () => {

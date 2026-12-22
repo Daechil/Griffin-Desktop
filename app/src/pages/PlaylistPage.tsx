@@ -55,7 +55,7 @@ function Playlist({ id }: { id: string }) {
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;
   if (!playlist.data || !header) return <PlaylistSkeleton />;
 
-  const context = { source: { title: header.title, type: 'playlist' as const, id } };
+  const context = { source: { title: header.title, type: 'playlist' as const, id }, list: loaded };
   const retry = () => {
     void fetchNextPage();
     resumePlaylistFill(id);
@@ -106,6 +106,7 @@ function Playlist({ id }: { id: string }) {
       ) : controls.visibleTracks.length > 0 || !controls.normalizedQuery ? (
         <TrackList
           tracks={controls.visibleTracks}
+          list={loaded}
           variant="playlist"
           onNearEnd={needsAll ? undefined : onNearEnd}
           source={context.source}

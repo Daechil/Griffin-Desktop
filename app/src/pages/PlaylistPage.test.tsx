@@ -9,6 +9,7 @@ import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
 import { setDownloadedEntry, songsToDownload, useDownloads } from '@/playback/downloadedStore';
+import { usePlayer } from '@/state/player';
 import { deferred, type Deferred } from '@/testing/deferred';
 import PlaylistPage from './PlaylistPage';
 
@@ -16,7 +17,7 @@ import PlaylistPage from './PlaylistPage';
 
 // The list itself is virtualised; what matters here is which songs it is given.
 vi.mock('@/components/music/TrackList', () => ({
-  TrackList: ({ tracks }: { tracks: Track[] }) => <ol>{tracks.map((t) => <li key={t.videoId}>{t.title}</li>)}</ol>,
+  TrackList: ({ tracks, list }: { tracks: Track[]; list?: Track[] }) => <ol data-list={list?.map((t) => t.title).join()}>{tracks.map((t) => <li key={t.videoId}>{t.title}</li>)}</ol>,
 }));
 const exists = vi.hoisted(() => vi.fn(async (_path: string) => true));
 vi.mock('@/desktop', async (original) => ({ ...(await original<typeof import('@/desktop')>()), desktop: { downloads: { exists } } }));
@@ -109,6 +110,20 @@ describe('playlist page controls', () => {
     expect(host.textContent).toContain('노래를 더 불러오는 중…');
     await arrive();
     expect(titles()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('tells a sorted or searched row by its place in the playlist', async () => {
+    const playTracks = vi.fn();
+    const before = usePlayer.getState().playTracks;
+    usePlayer.setState({ playTracks });
+    await click(button('재생목록 정렬'));
+    await click(menuItem('제목순'));
+    await arrive();
+    expect(titles()).toEqual(['a', 'b', 'c']);
+    expect(host.querySelector('ol')!.dataset.list).toBe('b,c,a');
+    await click(playButton());
+    expect(playTracks.mock.lastCall![3]).toEqual([2, 0, 1]);
+    usePlayer.setState({ playTracks: before });
   });
 
   it('searches the whole list', async () => {

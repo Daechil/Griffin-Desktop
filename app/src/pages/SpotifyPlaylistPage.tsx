@@ -107,6 +107,7 @@ function SpotifyPlaylist({ id }: { id: string }) {
       {controls.visibleTracks.length > 0 || !controls.normalizedQuery ? (
         <TrackList
           tracks={controls.visibleTracks}
+          list={rows.rows}
           variant="playlist"
           source={context.source}
           onPlayTrack={

@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import type { SpotifyTrack } from '@bitchord/shared/bridge';
 import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
+import { usePlayer } from '@/state/player';
 import { deferred, type Deferred } from '@/testing/deferred';
 import SpotifyPlaylistPage from './SpotifyPlaylistPage';
 
@@ -44,7 +45,7 @@ vi.mock('@/data/music/api', async (original) => ({
   },
 }));
 vi.mock('@/components/music/TrackList', () => ({
-  TrackList: ({ tracks }: { tracks: Track[] }) => <ol>{tracks.map((t) => <li key={t.videoId}>{t.videoId}</li>)}</ol>,
+  TrackList: ({ tracks, list }: { tracks: Track[]; list?: Track[] }) => <ol data-list={list?.map((t) => t.videoId).join()}>{tracks.map((t) => <li key={t.videoId}>{t.videoId}</li>)}</ol>,
 }));
 vi.mock('@/lib/artworkColor', () => ({ useArtworkColor: () => null }));
 
@@ -151,4 +152,20 @@ it.each(['lost', 'empty'])('looks a song it could not find (%s) up again on a re
   expect(rows()).toEqual([`yt-${song}`, `yt-${other}`]);
   expect(searched).toEqual([song, other, song]);
   close();
+});
+
+it('tells a sorted row by its place in the playlist', async () => {
+  const playTracks = vi.fn();
+  const before = usePlayer.getState().playTracks;
+  usePlayer.setState({ playTracks });
+  const { button, menuItem, rows, answer, close } = await open('s5');
+  await answer('b', 'c', 'a');
+  await act(async () => button('재생목록 정렬').click());
+  await act(async () => menuItem('제목순').click());
+  expect(rows()).toEqual(['yt-a', 'yt-b', 'yt-c']);
+  expect(document.querySelector('ol')!.dataset.list).toBe('yt-b,yt-c,yt-a');
+  await act(async () => [...document.querySelectorAll('button')].find((b) => b.textContent === '재생')!.click());
+  expect(playTracks.mock.lastCall![3]).toEqual([2, 0, 1]);
+  close();
+  usePlayer.setState({ playTracks: before });
 });
