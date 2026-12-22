@@ -81,7 +81,14 @@ export function flushDownloads(): void {
     saveFailed = true;
   }
 }
-if (typeof window !== 'undefined') window.addEventListener('pagehide', flushDownloads);
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', flushDownloads);
+  window.addEventListener('pagehide', flushDownloads);
+  // Closed to the tray, the window is only hidden.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDownloads();
+  });
+}
 
 function loadDownloadedMeta(): Record<string, DownloadedTrackMeta> {
   try {
