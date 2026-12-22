@@ -88,6 +88,7 @@ export const en = {
   'account.connectYouTubeMusic': 'Connect YouTube Music',
   'account.readingAccount': 'Reading account…',
   'account.retryYouTubeSignIn': 'Retry YouTube Sign-In',
+  'account.signInAgain': 'Sign In Again',
   'account.menuLabel': 'Account',
   'account.brand': 'Brand',
   'account.addAccount': 'Add Account',

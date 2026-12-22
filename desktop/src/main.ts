@@ -5,7 +5,7 @@ import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { errorResponse, isBridgeRequest, okResponse, type BridgeEvent, type BridgeRequest, type Capability } from '@bitchord/shared/bridge';
+import { errorResponse, isBridgeRequest, okResponse, type BridgeEvent, type BridgeRequest, type BridgeResponse, type Capability } from '@bitchord/shared/bridge';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 import { handleAddonRequest, isAddonRequest, mediaScheme, serveAddonMedia } from './addons';
 import * as discord from '../../extension/lib/discord';
@@ -20,6 +20,8 @@ import { ensureAppFolders } from './appPaths';
 import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
 import { configFlush, configGet, configSet } from './configStore';
 import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './playbackStore';
+// GRIFFIN: upstream BitChord-PC a555124f (forget per-service cookies & site storage on sign-out)
+import { forgetSession, signOutOf } from './signOut';
 import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, opensInApp } from './windows';
 import {
   disposeExclusiveSync,
@@ -230,6 +232,21 @@ const dispatch = createDispatcher({
   broadcast,
 });
 
+// GRIFFIN: upstream BitChord-PC a555124f (disconnecting clears only that service's cookies & site storage)
+async function handleBridge(message: BridgeRequest, ctx: { senderKey: string }): Promise<BridgeResponse> {
+  const service = signOutOf(message);
+  if (!service) return dispatch(message, ctx);
+  if (service === 'discord') {
+    const response = await dispatch(message, ctx);
+    await forgetSession('discord');
+    return response;
+  }
+  await forgetSession(service);
+  // Nothing is left to be connected to, so "connected" goes back to its
+  // default: the next sign-in is used at once, with no extra Connect step.
+  return dispatch({ ...message, params: { connected: true } } as BridgeRequest, ctx);
+}
+
 /** Only the app's own main frame, at its own origin, talks to privileged IPC handlers. */
 function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }): boolean {
   // GRIFFIN: enforce live mainWindow, exact mainFrame identity, and PAGE_ORIGIN (P2-1)
@@ -276,7 +293,7 @@ function serveBridge(): void {
         }
       }
     }
-    return dispatch(message, { senderKey }).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
+    return handleBridge(message, { senderKey }).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
   });
 
   // GRIFFIN (P2-4): fire-and-forget request-ID cancellation from renderer preload with sender verification.

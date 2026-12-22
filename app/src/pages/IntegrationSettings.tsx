@@ -19,13 +19,7 @@ import {
   useDiscordOptions,
   type DiscordStatus,
 } from '@/extension/useDiscord';
-import {
-  openSpotifySignIn,
-  useRefreshSpotifyAuth,
-  useSetSpotifyConnected,
-  useSpotifyAuth,
-  type SpotifyAuthStatus,
-} from '@/extension/useSpotifyAuth';
+import { useSpotifyAction, useSpotifyAuth, type SpotifyAuthStatus } from '@/extension/useSpotifyAuth';
 // GRIFFIN: i18n
 import { t as i18nT, useT } from '@/i18n';
 import { settingsUi } from './settingsStyles';
@@ -94,23 +88,14 @@ export function LyricSourcesAccess() {
 
 /** The Spotify row's words and button (SpotifyLibraryScreen's states). */
 export function SpotifyIntegration() {
-  const t = useT();
   const auth = useSpotifyAuth();
-  const connect = useSetSpotifyConnected();
-  const retry = useRefreshSpotifyAuth();
-  if (auth.state !== 'ready') return <span className={settingsUi.value}>{spotifyText(auth)}</span>;
-  const { browserSignedIn, connected, signedIn } = auth.auth;
-  const action = !browserSignedIn
-    ? { label: t('settingsIntegration.signIn'), run: openSpotifySignIn }
-    : !connected
-      ? { label: t('settingsIntegration.connect'), run: () => connect.mutate(true) }
-      : !signedIn
-        ? { label: t('common.retry'), run: () => retry.mutate() }
-        : { label: t('settingsIntegration.disconnect'), run: () => connect.mutate(false) };
+  // GRIFFIN: upstream BitChord-PC a555124f (Retry falls back to Sign In Again)
+  const action = useSpotifyAction(auth.state === 'ready' ? auth.auth : null);
+  if (auth.state !== 'ready' || !action) return <span className={settingsUi.value}>{spotifyText(auth)}</span>;
   return (
     <span className={settingsUi.value}>
       <span title={auth.auth.problem ?? undefined}>{spotifyText(auth)}</span>
-      <button className={settingsUi.inlineButton} onClick={action.run} disabled={connect.isPending || retry.isPending}>
+      <button className={settingsUi.inlineButton} onClick={action.run} disabled={action.pending}>
         {action.label}
       </button>
     </span>

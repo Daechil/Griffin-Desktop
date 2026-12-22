@@ -63,6 +63,8 @@ export function AccountButton() {
   const connect = useSetConnected();
   const refresh = useRefreshYtAuth();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  // GRIFFIN: upstream BitChord-PC a555124f (fall back to Google sign-in after a failed retry)
+  const [retryFailed, setRetryFailed] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
 
   if (status.state !== 'ready') return null;
@@ -85,11 +87,26 @@ export function AccountButton() {
   }
   if (!auth.active) {
     // Signed in to the browser, but the account couldn't be read (the reason is on the Extension page).
+    if (retryFailed) {
+      return (
+        <a
+          className={googlePill}
+          href={SIGN_IN_URL}
+          target="_blank"
+          rel="noreferrer"
+          title={auth.problem ?? undefined}
+          onClick={() => setRetryFailed(false)}
+        >
+          <GoogleIcon size={18} />
+          <span>{t('account.signInAgain')}</span>
+        </a>
+      );
+    }
     return (
       <button
         className={pill}
         title={auth.problem ?? undefined}
-        onClick={() => refresh.mutate()}
+        onClick={() => refresh.mutate(undefined, { onSettled: (state) => setRetryFailed(!state?.active) })}
         disabled={refresh.isPending}
       >
         {refresh.isPending ? t('account.readingAccount') : t('account.retryYouTubeSignIn')}

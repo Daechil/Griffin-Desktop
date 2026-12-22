@@ -4,7 +4,7 @@ import { EmptyState, LoadError, NeedsExtension, stateStyles } from '@/components
 import type { MusicItem } from '@/data/music/types';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useExtension } from '@/extension/useExtension';
-import { openSpotifySignIn, useRefreshSpotifyAuth, useSetSpotifyConnected, useSpotifyAuth } from '@/extension/useSpotifyAuth';
+import { useSpotifyAction, useSpotifyAuth } from '@/extension/useSpotifyAuth';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
@@ -20,8 +20,8 @@ export default function SpotifyPage() {
   const extension = useExtension();
   const auth = useSpotifyAuth();
   const playlists = useSpotifyPlaylists();
-  const connect = useSetSpotifyConnected();
-  const retry = useRefreshSpotifyAuth();
+  // GRIFFIN: upstream BitChord-PC a555124f (Retry falls back to Sign In Again)
+  const action = useSpotifyAction(auth.state === 'ready' ? auth.auth : null);
 
   if (extension.state === 'missing') return <NeedsExtension what={t('spotify.needsExtensionWhat')} />;
   if (auth.state === 'checking') return <PlainSkeleton />;
@@ -35,25 +35,19 @@ export default function SpotifyPage() {
   }
   const state = auth.auth;
   if (!state.signedIn) {
-    const [title, detail, action] = !state.browserSignedIn
-      ? [t('spotify.signInTitle'), t('spotify.signInDetail'), t('settingsIntegration.signIn')]
+    const [title, detail] = !state.browserSignedIn
+      ? [t('spotify.signInTitle'), t('spotify.signInDetail')]
       : !state.connected
-        ? [t('spotify.disconnectedTitle'), t('spotify.disconnectedDetail'), t('settingsIntegration.connect')]
-        : [t('spotify.readErrorTitle'), state.problem ?? t('spotify.didntAnswer'), t('common.retry')];
+        ? [t('spotify.disconnectedTitle'), t('spotify.disconnectedDetail')]
+        : [t('spotify.readErrorTitle'), state.problem ?? t('spotify.didntAnswer')];
     return (
       <>
         <PageHeader title="Spotify" />
         <div className={stateStyles.state}>
           <p className={stateStyles.title}>{title}</p>
           <p className={stateStyles.detail}>{detail}</p>
-          <button
-            className={stateStyles.button}
-            disabled={connect.isPending || retry.isPending}
-            onClick={() =>
-              !state.browserSignedIn ? openSpotifySignIn() : !state.connected ? connect.mutate(true) : retry.mutate()
-            }
-          >
-            {action}
+          <button className={stateStyles.button} disabled={action?.pending} onClick={action?.run}>
+            {action?.label}
           </button>
         </div>
       </>

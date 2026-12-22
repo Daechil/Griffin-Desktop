@@ -90,6 +90,7 @@ export const ko: Record<I18nKey, string> = {
   'account.connectYouTubeMusic': 'YouTube Music 연결',
   'account.readingAccount': '계정 확인 중…',
   'account.retryYouTubeSignIn': 'YouTube 로그인 다시 시도',
+  'account.signInAgain': '다시 로그인',
   'account.menuLabel': '계정',
   'account.brand': '브랜드',
   'account.addAccount': '계정 추가',

@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { DetectedExtension, SpotifyAuthState } from '@bitchord/shared/bridge';
+import { useT } from '@/i18n';
 import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey, useExtension } from './useExtension';
 
@@ -87,4 +88,56 @@ export function useRefreshSpotifyAuth() {
 
 export function openSpotifySignIn(): void {
   void detected()?.bridge.call('spotify.signIn', {});
+}
+
+// GRIFFIN: upstream BitChord-PC a555124f (fall back to fresh sign-in after a failed retry)
+/**
+ * Signs in afresh when the session Spotify has stopped accepting is still
+ * there: Retry would only read it again. Disconnecting drops it (the desktop
+ * app forgets Spotify's cookies), then Spotify's own login opens.
+ */
+async function signInAgain(): Promise<SpotifyAuthState> {
+  const extension = detected();
+  if (!extension) throw new Error('The extension is not installed');
+  await extension.bridge.call('spotify.setConnected', { connected: false });
+  const state = await extension.bridge.call('spotify.setConnected', { connected: true });
+  adopt(state);
+  await extension.bridge.call('spotify.signIn', {});
+  return state;
+}
+
+export type SpotifyActionKind = 'signIn' | 'connect' | 'disconnect' | 'retry' | 'checking' | 'signInAgain';
+export type SpotifyAction = { kind: SpotifyActionKind; label: string; run: () => void; pending: boolean };
+
+/**
+ * The one button a Spotify state offers: Sign In, Connect, Retry, or
+ * Disconnect. A retry that still can't read the account turns Retry into
+ * Sign In Again.
+ */
+export function useSpotifyAction(auth: SpotifyAuthState | null): SpotifyAction | null {
+  const t = useT();
+  const connect = useSetSpotifyConnected();
+  const retry = useRefreshSpotifyAuth();
+  const again = useMutation({ mutationFn: signInAgain, onSettled: () => retry.reset() });
+  if (!auth) return null;
+  const pending = connect.isPending || retry.isPending || again.isPending;
+  if (!auth.browserSignedIn) {
+    return { kind: 'signIn', label: t('settingsIntegration.signIn'), run: openSpotifySignIn, pending };
+  }
+  if (!auth.connected) {
+    return { kind: 'connect', label: t('settingsIntegration.connect'), run: () => connect.mutate(true), pending };
+  }
+  if (auth.signedIn) {
+    return { kind: 'disconnect', label: t('settingsIntegration.disconnect'), run: () => connect.mutate(false), pending };
+  }
+  const retryFailed = retry.isError || (retry.isSuccess && !retry.data.signedIn);
+  if (retryFailed) {
+    return { kind: 'signInAgain', label: t('account.signInAgain'), run: () => again.mutate(), pending };
+  }
+  return {
+    kind: retry.isPending ? 'checking' : 'retry',
+    label: retry.isPending ? t('settingsAccount.checking') : t('common.retry'),
+    run: () => retry.mutate(),
+    pending,
+  };
 }
