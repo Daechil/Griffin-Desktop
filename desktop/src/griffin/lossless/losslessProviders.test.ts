@@ -572,3 +572,237 @@ describe('QobuzProvider', () => {
     expect(cache.peek()).toBeNull();
   });
 });
+
+describe('Per-attempt fresh download tickets (Tidal & Qobuz)', () => {
+  afterEach(() => {
+    sharedBrokerThrottle.reset(true);
+  });
+
+  function makeDownloadSuccess(provider: 'tidal' | 'qobuz'): Response {
+    if (provider === 'tidal') {
+      const bts = JSON.stringify({ mimeType: 'audio/flac', urls: ['https://cdn.tidal.test/ok.flac'] });
+      return jsonResponse({
+        data: {
+          assetPresentation: 'FULL',
+          sampleRate: 44100,
+          bitDepth: 16,
+          manifest: Buffer.from(bts, 'utf8').toString('base64'),
+        },
+      });
+    }
+    return jsonResponse({
+      data: {
+        download_url: 'https://cdn.qobuz.test/ok.flac',
+        sampling_rate: 96,
+        bit_depth: 24,
+      },
+    });
+  }
+
+  for (const providerId of ['tidal', 'qobuz'] as const) {
+    const dlPath = providerId === 'tidal' ? '/dl/tid' : '/dl/qbz';
+    const appVersion = providerId === 'tidal' ? 'tidal-web@1.2.5' : 'qobuz-web@1.2.21';
+
+    for (const scenario of ['401', '428', '429', '503'] as const) {
+      it(`${providerId}: mints a fresh ticket on ${scenario} retry against a strict single-use fake broker`, async () => {
+        let nowMs = Date.parse('2026-12-22T10:00:00.000Z');
+        const throttle = new BrokerThrottle({
+          nowMs: () => nowMs,
+          sleepMs: async (ms) => {
+            nowMs += ms;
+          },
+        });
+        let ticketSeq = 0;
+        const usedTickets = new Set<string>();
+        const dlTickets: string[] = [];
+        let dlAttempts = 0;
+        let refreshCalls = 0;
+        let bootstrapCalls = 0;
+
+        const fetchMock = vi.fn<ZarzFetch>(async (url, init) => {
+          const headers = (init.headers ?? {}) as Record<string, string>;
+          if (url.endsWith('/session/refresh')) {
+            refreshCalls++;
+            return jsonResponse({
+              session_id: 'sess_refreshed',
+              session_secret: 'sec_refreshed',
+              expires_at: '2099-06-01T00:00:00.000Z',
+            });
+          }
+          if (url.includes('/bootstrap?')) {
+            bootstrapCalls++;
+            return jsonResponse({
+              session_id: 'sess_rebootstrapped',
+              session_secret: 'sec_rebootstrapped',
+              expires_at: '2099-06-01T00:00:00.000Z',
+            });
+          }
+          if (url.endsWith('/tickets')) {
+            ticketSeq++;
+            return jsonResponse({ ticket_id: `tk_${providerId}_${scenario}_${ticketSeq}` });
+          }
+          if (url.endsWith(dlPath)) {
+            const tk = headers['X-Zarz-Ticket'] ?? '';
+            if (!tk || usedTickets.has(tk)) {
+              return jsonResponse({ origin: 'gateway', code: 'INVALID_TICKET', error: 'reused' }, 400);
+            }
+            usedTickets.add(tk);
+            dlTickets.push(tk);
+            dlAttempts++;
+            if (dlAttempts === 1) {
+              if (scenario === '401') {
+                return jsonResponse({ origin: 'gateway', code: 'SESSION_INVALID' }, 401);
+              }
+              if (scenario === '428') {
+                return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+              }
+              if (scenario === '429') {
+                return jsonResponse({ code: 'RATE_LIMITED', retry_after_seconds: 1 }, 429);
+              }
+              return jsonResponse({ origin: 'provider', code: 'PROVIDER_UNAVAILABLE' }, 503);
+            }
+            return makeDownloadSuccess(providerId);
+          }
+          return jsonResponse({}, 404);
+        });
+
+        const session = verifiedSession(appVersion, fetchMock, () => nowMs, throttle);
+        const lostSpy = vi.fn();
+        session.onLost(lostSpy);
+        const provider =
+          providerId === 'tidal'
+            ? new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs })
+            : new QobuzProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+        const stream = await provider.stream('123456');
+        expect(stream?.url).toContain('.flac');
+        expect(dlAttempts).toBe(2);
+        expect(dlTickets).toHaveLength(2);
+        expect(dlTickets[0]).not.toBe(dlTickets[1]);
+        expect(session.verified).toBe(true);
+        expect(lostSpy).not.toHaveBeenCalled();
+
+        if (scenario === '401') {
+          expect(refreshCalls).toBe(1);
+          expect(bootstrapCalls).toBe(0);
+        } else if (scenario === '428') {
+          // 428 goes straight to silent /bootstrap instead of calling /session/refresh
+          expect(refreshCalls).toBe(0);
+          expect(bootstrapCalls).toBe(1);
+        }
+      });
+    }
+  }
+
+  it('keeps the good session when 428 re-bootstrap fails for a network reason, and drops it only on a real challenge', async () => {
+    const nowMs = Date.parse('2026-12-22T10:00:00.000Z');
+    let bootstrapMode: 'network' | 'challenge' = 'network';
+    let ticketSeq = 0;
+
+    const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+      if (url.endsWith('/tickets')) {
+        return jsonResponse({ ticket_id: `tk_net_${++ticketSeq}` });
+      }
+      if (url.endsWith('/dl/tid')) {
+        return jsonResponse({ origin: 'gateway', code: 'VERIFY_REQUIRED' }, 428);
+      }
+      if (url.includes('/bootstrap?')) {
+        if (bootstrapMode === 'network') {
+          throw new TypeError('fetch failed: ECONNRESET');
+        }
+        return jsonResponse({ challenge_url: 'https://api.zarz.moe/v2/challenge?id=ch_real' });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const session = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, new BrokerThrottle({ nowMs: () => nowMs }));
+    const lostSpy = vi.fn();
+    session.onLost(lostSpy);
+    const tidal = new TidalProvider({ session, fetchImpl: fetchMock, now: () => nowMs });
+
+    // Network failure during silent re-bootstrap keeps the session intact
+    await expect(tidal.stream('42')).rejects.toThrow(/ECONNRESET/);
+    expect(session.verified).toBe(true);
+    expect(session.expired).toBe(false);
+    expect(lostSpy).not.toHaveBeenCalled();
+
+    // Real challenge drops the session and surfaces VerificationRequiredError with challenge URL
+    bootstrapMode = 'challenge';
+    const session2 = verifiedSession('tidal-web@1.2.5', fetchMock, () => nowMs, new BrokerThrottle({ nowMs: () => nowMs }));
+    const lostSpy2 = vi.fn();
+    session2.onLost(lostSpy2);
+    const tidal2 = new TidalProvider({ session: session2, fetchImpl: fetchMock, now: () => nowMs });
+
+    await expect(tidal2.stream('42')).rejects.toMatchObject({
+      name: 'VerificationRequiredError',
+      url: 'https://api.zarz.moe/v2/challenge?id=ch_real',
+    });
+    expect(session2.verified).toBe(false);
+    expect(session2.expired).toBe(true);
+    expect(lostSpy2).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a failed /tickets error without dropping a good session, honours AbortSignal, and bounds broker calls under 429', async () => {
+    let nowMs = Date.parse('2026-12-22T10:00:00.000Z');
+    const throttle = new BrokerThrottle({
+      nowMs: () => nowMs,
+      sleepMs: async (ms) => {
+        nowMs += ms;
+      },
+    });
+
+    // 1) Failed /tickets surfaces its own ZarzError and preserves the session
+    const failTicketFetch = vi.fn<ZarzFetch>(async (url) => {
+      if (url.endsWith('/tickets')) {
+        return jsonResponse({ code: 'INTERNAL_ERROR' }, 500);
+      }
+      return jsonResponse({}, 404);
+    });
+    const sess1 = verifiedSession('tidal-web@1.2.5', failTicketFetch, () => nowMs, throttle);
+    const lost1 = vi.fn();
+    sess1.onLost(lost1);
+    const tidal1 = new TidalProvider({ session: sess1, fetchImpl: failTicketFetch, now: () => nowMs });
+
+    await expect(tidal1.stream('77')).rejects.toMatchObject({
+      name: 'ZarzError',
+      status: 500,
+    });
+    expect(sess1.verified).toBe(true);
+    expect(lost1).not.toHaveBeenCalled();
+
+    // 2) AbortSignal stops stream() before hitting /tickets
+    const aborted = new AbortController();
+    aborted.abort();
+    const abortCallsBefore = failTicketFetch.mock.calls.length;
+    await expect(tidal1.stream('77', { signal: aborted.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(failTicketFetch.mock.calls.length).toBe(abortCallsBefore);
+
+    // 3) Repeated short 429s across /tickets and /dl/qbz stay strictly bounded by BROKER_MAX_RATE_LIMIT_RETRIES (2)
+    let brokerCalls = 0;
+    let ticketCount = 0;
+    const storm429Fetch = vi.fn<ZarzFetch>(async (url) => {
+      brokerCalls++;
+      if (url.endsWith('/tickets')) {
+        ticketCount++;
+        // Alternate: first ticket succeeds, subsequent tickets return short 429
+        if (ticketCount === 1) return jsonResponse({ ticket_id: 'tk_storm_1' });
+        return jsonResponse({ code: 'RATE_LIMITED', retry_after_seconds: 1 }, 429);
+      }
+      if (url.endsWith('/dl/qbz')) {
+        return jsonResponse({ code: 'RATE_LIMITED', retry_after_seconds: 1 }, 429);
+      }
+      return jsonResponse({}, 404);
+    });
+    const sess2 = verifiedSession('qobuz-web@1.2.21', storm429Fetch, () => nowMs, throttle);
+    const qobuz2 = new QobuzProvider({ session: sess2, fetchImpl: storm429Fetch, now: () => nowMs });
+
+    await expect(qobuz2.stream('88')).rejects.toMatchObject({
+      name: 'ZarzError',
+      status: 429,
+      rateLimited: true,
+    });
+    // Expected: /tickets (200) -> /dl/qbz (429 #1, retry 1) -> /tickets (429 #2, retry 2) -> /tickets (429 #3, fail-fast) = 4 calls total
+    expect(brokerCalls).toBe(4);
+    expect(sess2.verified).toBe(true);
+  });
+});

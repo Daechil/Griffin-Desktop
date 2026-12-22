@@ -726,11 +726,10 @@ export class TidalProvider extends BaseLosslessProvider {
   }
 
   async stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
-    const ticket = await this.ticket('tid', trackId, opts);
     const payload = await this.session.post(
       '/dl/tid',
       { id: trackId, quality: 'LOSSLESS' },
-      { 'X-Zarz-Ticket': ticket },
+      async (attemptOpts) => ({ 'X-Zarz-Ticket': await this.ticket('tid', trackId, attemptOpts) }),
       opts,
     );
     const data = asObj(payload.data);
@@ -868,7 +867,6 @@ export class QobuzProvider extends BaseLosslessProvider {
   async stream(trackId: string, opts?: ZarzCallOptions): Promise<LosslessStream | null> {
     const trackUrl = `https://open.qobuz.com/track/${trackId}`;
     // Qobuz tickets hash the full open.qobuz.com track URL, not the bare numeric id.
-    const ticket = await this.ticket('qbz', trackUrl, opts);
     const payload = await this.session.post(
       '/dl/qbz',
       {
@@ -878,7 +876,7 @@ export class QobuzProvider extends BaseLosslessProvider {
         type: 'track',
         url: trackUrl,
       },
-      { 'X-Zarz-Ticket': ticket },
+      async (attemptOpts) => ({ 'X-Zarz-Ticket': await this.ticket('qbz', trackUrl, attemptOpts) }),
       opts,
     );
 

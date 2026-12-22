@@ -44,6 +44,17 @@ export interface ZarzCallOptions {
   signal?: AbortSignal;
 }
 
+export type ZarzExtraHeaders =
+  | Record<string, string>
+  | ((attemptOpts: ZarzCallOptions) => Record<string, string> | Promise<Record<string, string>>);
+
+interface CallAttemptContext {
+  rateLimitState: { retries: number };
+  headerDepth: number;
+}
+
+const callAttemptContexts = new WeakMap<ZarzCallOptions, CallAttemptContext>();
+
 export interface ZarzSessionOptions {
   appVersion: string;
   storage: ZarzSessionStorage;
@@ -494,11 +505,11 @@ export class ZarzSession {
     });
   }
 
-  /** Signed POST to [path] under `/v2`. */
+  /** Signed POST to [path] under `/v2`. When [extraHeaders] is a function, it runs fresh on every attempt. */
   async post(
     path: string,
     body: Record<string, unknown>,
-    extraHeaders: Record<string, string> = {},
+    extraHeaders: ZarzExtraHeaders = {},
     opts?: ZarzCallOptions,
   ): Promise<Record<string, unknown>> {
     return this.call('POST', path, JSON.stringify(body), extraHeaders, opts);
@@ -543,27 +554,57 @@ export class ZarzSession {
     method: string,
     path: string,
     text: string | null,
-    extraHeaders: Record<string, string>,
+    extraHeaders: ZarzExtraHeaders,
     opts?: ZarzCallOptions,
   ): Promise<Record<string, unknown>> {
     const foreground = opts?.foreground ?? true;
     const signal = opts?.signal;
+    const inheritedCtx = opts ? callAttemptContexts.get(opts) : undefined;
+    const rateLimitState = inheritedCtx?.rateLimitState ?? { retries: 0 };
+    const headerDepth = inheritedCtx?.headerDepth ?? 0;
+
+    if (typeof extraHeaders === 'function' && headerDepth > 0) {
+      throw new ZarzError('Nested dynamic headers are not allowed');
+    }
+
     await this.refresh(true, { foreground, signal });
 
     let providerRetries = 0;
-    let rateLimitRetries = 0;
     let concurrentCredRetries = 0;
     let recoveredOnce = false;
     const cleanPath = path.split('?')[0] ?? path;
 
     for (;;) {
+      if (signal?.aborted) throw makeAbortError();
+      const preCurrent = this.record;
+      if (!isUsable(preCurrent, this.now())) {
+        await this.withLock(async () => this.lose(preCurrent));
+        throw new VerificationRequiredError();
+      }
+      await this.throttle.beforeRequest({ foreground, signal });
+
+      let resolvedExtraHeaders: Record<string, string>;
+      if (typeof extraHeaders === 'function') {
+        const attemptOpts: ZarzCallOptions = { foreground, signal };
+        callAttemptContexts.set(attemptOpts, {
+          rateLimitState,
+          headerDepth: headerDepth + 1,
+        });
+        resolvedExtraHeaders = await extraHeaders(attemptOpts);
+        if (signal?.aborted) throw makeAbortError();
+      } else {
+        resolvedExtraHeaders = extraHeaders;
+      }
+
       const opGen = this.generation;
       const current = this.record;
       if (!isUsable(current, this.now())) {
         await this.withLock(async () => this.lose(current));
         throw new VerificationRequiredError();
       }
-      await this.throttle.beforeRequest({ foreground, signal });
+      if (typeof extraHeaders === 'function') {
+        await this.throttle.beforeRequest({ foreground, signal });
+      }
 
       const signed = signedHeaders({
         sessionId: current.session_id,
@@ -581,7 +622,7 @@ export class ZarzSession {
         text,
         {
           ...signed,
-          ...extraHeaders,
+          ...resolvedExtraHeaders,
         },
         signal,
       );
@@ -597,8 +638,8 @@ export class ZarzSession {
       const retryAfterMs = parseRetryAfterMs(response.retryAfterHeader, parsed, this.now());
 
       if (response.status === 429) {
-        if (await this.throttle.onRateLimited(retryAfterMs, rateLimitRetries, { foreground, signal })) {
-          rateLimitRetries++;
+        if (await this.throttle.onRateLimited(retryAfterMs, rateLimitState.retries, { foreground, signal })) {
+          rateLimitState.retries++;
           continue;
         }
         const secs =
@@ -640,8 +681,9 @@ export class ZarzSession {
           throw new VerificationRequiredError();
         }
 
-        // 1st rejection without challengeUrl: try forced refresh once, then silent /v2/bootstrap once.
-        const recovery = await this.recoverRejectedSession(current, opGen, foreground, signal);
+        // 1st rejection without challengeUrl: on 428 go straight to silent /v2/bootstrap;
+        // on 401/403 try forced refresh once, then silent /v2/bootstrap once.
+        const recovery = await this.recoverRejectedSession(current, response.status, opGen, foreground, signal);
         if (recovery.kind === 'recovered') {
           recoveredOnce = true;
           continue;
@@ -671,10 +713,14 @@ export class ZarzSession {
 
   private async recoverRejectedSession(
     used: ZarzSessionRecord,
+    statusCode: number,
     opGen: number,
     foreground: boolean,
     signal?: AbortSignal,
   ): Promise<RecoveryOutcome> {
+    if (statusCode === 428) {
+      return this.trySilentBootstrap(used, opGen, foreground, signal);
+    }
     const refreshOutcome = await this.runSingleFlightRefresh({
       onlyIfDue: false,
       foreground,
@@ -767,7 +813,10 @@ export class ZarzSession {
         const challenge = this.extractChallengeUrl(parsed);
         return challenge ? { kind: 'challenge', url: challenge } : { kind: 'rejected' };
       }
-      if (!parsed) return { kind: 'rejected' };
+      if (!parsed) {
+        this.lastBootstrapFailureMs = this.now();
+        return { kind: 'transient', error: new ZarzError('Verification service returned invalid JSON') };
+      }
 
       const sessionId = strField(parsed, 'session_id');
       const sessionSecret = strField(parsed, 'session_secret');
