@@ -19,7 +19,13 @@ import {
   type ScoredMatch,
 } from '@/data/match/trackMatcher';
 import { desktop } from '@/desktop';
-import { FALLBACK_LENGTH_SEC, forCrossCatalogue, worthTrying } from '@/griffin/originalNames';
+import {
+  englishWorthTrying,
+  FALLBACK_LENGTH_SEC,
+  forCrossCatalogue,
+  fromYouTubeMusicInEnglish,
+  worthTrying,
+} from '@/griffin/originalNames';
 import { trackLog } from '@/playback/trackLog';
 import { isAllowedHttpsUrl, MUZO_LABEL } from '@bitchord/shared/griffin/muzo';
 import { activeLosslessProviders, useGriffinLossless } from './losslessStore';
@@ -773,33 +779,57 @@ export async function matchAndStreamLossless(
     return [];
   };
 
-  let matches = await searchWith(target, slack);
+  const targetArtist = target.artist ?? '';
+  const tier1VideoId =
+    target.videoId &&
+    !signal?.aborted &&
+    worthTrying(target.title, targetArtist) &&
+    englishWorthTrying(target.videoId, target.title, targetArtist)
+      ? target.videoId
+      : null;
+  let tier1Abort: AbortController | null = null;
+  const stopTier1Prewarm = () => {
+    if (tier1Abort && !tier1Abort.signal.aborted) tier1Abort.abort();
+  };
+  if (tier1VideoId) {
+    tier1Abort = new AbortController();
+    signal?.addEventListener('abort', stopTier1Prewarm, { once: true });
+    // Overlap free YouTube Music hl=en lookup with primary catalogue search; evaluation order stays unchanged.
+    void fromYouTubeMusicInEnglish(tier1VideoId, target.title, targetArtist, tier1Abort.signal).catch(() => null);
+  }
 
-  if (!matches.length && !failed && !signal?.aborted && transport.isVerified(providerId)) {
-    const targetArtist = target.artist ?? '';
-    await forCrossCatalogue({
-      videoId: target.videoId,
-      title: target.title,
-      artist: targetArtist,
-      durationSec: target.durationSec,
-      allowTier3: Boolean(opts.forDownload),
-      signal,
-      onCandidate: async (alt, meta) => {
-        if (isUnnamed(alt.artist)) return false;
-        const verifiedByVideoId = meta?.verifiedByVideoId === true;
-        const verifiedAlias = meta?.verifiedAlias === true;
-        const sharesOriginalArtist = sharesArtist(targetArtist, alt.artist);
-        // GRIFFIN: require original artist match, verified same-videoId, or verified alias before adopting an alternate artist (A3)
-        if (!verifiedByVideoId && !verifiedAlias && !sharesOriginalArtist) return false;
-        const altTarget: MatchTarget = { ...target, title: alt.title, artist: alt.artist };
-        const requireTargetArtist = !strict || sharesOriginalArtist;
-        matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, requireTargetArtist);
-        if (matches.length) {
-          trackLog.d(`${label}: '${target.title}' -> '${alt.title}' / '${alt.artist}' matched`);
-        }
-        return matches.length > 0 || failed;
-      },
-    });
+  let matches: ScoredMatch<RowCandidate>[] = [];
+  try {
+    matches = await searchWith(target, slack);
+
+    if (!matches.length && !failed && !signal?.aborted && transport.isVerified(providerId)) {
+      await forCrossCatalogue({
+        videoId: target.videoId,
+        title: target.title,
+        artist: targetArtist,
+        durationSec: target.durationSec,
+        allowTier3: Boolean(opts.forDownload),
+        signal,
+        onCandidate: async (alt, meta) => {
+          if (isUnnamed(alt.artist)) return false;
+          const verifiedByVideoId = meta?.verifiedByVideoId === true;
+          const verifiedAlias = meta?.verifiedAlias === true;
+          const sharesOriginalArtist = sharesArtist(targetArtist, alt.artist);
+          // GRIFFIN: require original artist match, verified same-videoId, or verified alias before adopting an alternate artist (A3)
+          if (!verifiedByVideoId && !verifiedAlias && !sharesOriginalArtist) return false;
+          const altTarget: MatchTarget = { ...target, title: alt.title, artist: alt.artist };
+          const requireTargetArtist = !strict || sharesOriginalArtist;
+          matches = await searchWith(altTarget, FALLBACK_LENGTH_SEC, requireTargetArtist);
+          if (matches.length) {
+            trackLog.d(`${label}: '${target.title}' -> '${alt.title}' / '${alt.artist}' matched`);
+          }
+          return matches.length > 0 || failed;
+        },
+      });
+    }
+  } finally {
+    signal?.removeEventListener('abort', stopTier1Prewarm);
+    stopTier1Prewarm();
   }
 
   if (!matches.length) return null;

@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectBestAvailable } from '@/addons/upgrade';
-import { configureOriginalNames, resetOriginalNamesForTest } from '@/griffin/originalNames';
+import {
+  configureOriginalNames,
+  fromYouTubeMusicInEnglish,
+  resetOriginalNamesForTest,
+  type OriginalName,
+} from '@/griffin/originalNames';
 import { parseDashSegments } from '@/playback/manifestFile';
 import { trackLog } from '@/playback/trackLog';
 import {
@@ -1231,5 +1236,233 @@ describe('losslessResolve', () => {
     expect(streamSignal?.aborted).toBe(true);
     expect(await promise).toBeNull();
     expect(called).toEqual(['search:tidal', 'stream:tidal']);
+  });
+
+  it('overlaps only YouTube Music hl=en with localized primary search, preserves order, and cancels on hit or abort (D4)', async () => {
+    let releasePrimarySearch!: (rows: LosslessTrack[]) => void;
+    let tier1StartedDuringPrimary = false;
+    let primaryResolved = false;
+
+    const searchAppleMusic = vi.fn().mockResolvedValue([]);
+    const searchYouTubeMusic = vi.fn().mockResolvedValue([]);
+    const fetchYouTubeEnglish = vi.fn(async () => {
+      if (!primaryResolved) tier1StartedDuringPrimary = true;
+      return { title: 'Through the Night', artist: 'IU' };
+    });
+
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish,
+        searchAppleMusic,
+        searchYouTubeMusic,
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+
+    let firstQuery = true;
+    const transport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn((_id, query) => {
+        if (firstQuery) {
+          firstQuery = false;
+          return new Promise<LosslessTrack[]>((resolve) => {
+            releasePrimarySearch = (rows) => {
+              primaryResolved = true;
+              resolve(rows);
+            };
+          });
+        }
+        if (query.toLowerCase().includes('through the night')) {
+          return Promise.resolve([
+            makeTrack({ id: 'en-hit', title: 'Through the Night', artist: 'IU', durationSec: 253 }),
+          ]);
+        }
+        return Promise.resolve([]);
+      }),
+      stream: vi.fn(async (): Promise<LosslessStreamPayload> => ({
+        url: SAMPLE_DASH_DATA_URI,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      })),
+    };
+
+    const lookupPromise = matchAndStreamLossless(
+      'tidal',
+      { videoId: 'BzYnNdJhZQw', title: '밤편지', artist: '아이유(IU)', durationSec: 253, album: null },
+      undefined,
+      { transport, lengthSlackSec: 5 },
+    );
+
+    // Tier 1 hl=en MUST already have started while primary search is still pending, whereas Tier 2/YT search MUST NOT.
+    await vi.waitFor(() => expect(fetchYouTubeEnglish).toHaveBeenCalledTimes(1));
+    expect(tier1StartedDuringPrimary).toBe(true);
+    expect(searchAppleMusic).not.toHaveBeenCalled();
+    expect(searchYouTubeMusic).not.toHaveBeenCalled();
+
+    releasePrimarySearch([]);
+    const resolved = await lookupPromise;
+    expect(resolved?.trackId).toBe('en-hit');
+    // Reused the pre-started Tier 1 call via once() — never called twice
+    expect(fetchYouTubeEnglish).toHaveBeenCalledTimes(1);
+
+    // Primary hit keeps primary match and aborts unneeded Tier 1 without unhandled rejection
+    clearLosslessLookups();
+    resetOriginalNamesForTest();
+    let hitTier1Signal: AbortSignal | undefined;
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn((_vid: string, sig?: AbortSignal) => {
+          hitTier1Signal = sig;
+          return new Promise<OriginalName | null>((_resolve, reject) => {
+            sig?.addEventListener('abort', () => reject(new Error('Tier1 aborted')));
+          });
+        }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    const primaryHitTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => [makeTrack({ id: 'kr-primary', title: '밤편지', artist: '아이유(IU)', durationSec: 253 })]),
+      stream: vi.fn(async (): Promise<LosslessStreamPayload> => ({
+        url: SAMPLE_DASH_DATA_URI,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      })),
+    };
+    const primaryPicked = await matchAndStreamLossless(
+      'tidal',
+      { videoId: 'BzYnNdJhZQ2', title: '밤편지', artist: '아이유(IU)', durationSec: 253, album: null },
+      undefined,
+      { transport: primaryHitTransport, lengthSlackSec: 5 },
+    );
+    expect(primaryPicked?.trackId).toBe('kr-primary');
+    expect(hitTier1Signal?.aborted).toBe(true);
+
+    // Lookup abort cancels pre-started Tier 1 signal immediately
+    clearLosslessLookups();
+    resetOriginalNamesForTest();
+    let abortTier1Signal: AbortSignal | undefined;
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn((_vid: string, sig?: AbortSignal) => {
+          abortTier1Signal = sig;
+          return new Promise<OriginalName | null>(() => {});
+        }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    const pendingTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn((_id, _q, _l, opts) => new Promise<LosslessTrack[]>((_resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => {
+          const e = new Error('Aborted');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      })),
+      stream: vi.fn(async () => null),
+    };
+    const ac = new AbortController();
+    const abortedLookup = matchAndStreamLossless(
+      'tidal',
+      { videoId: 'BzYnNdJhZQ3', title: '밤편지', artist: '아이유(IU)', durationSec: 253, album: null },
+      ac.signal,
+      { transport: pendingTransport },
+    );
+    await vi.waitFor(() => expect(abortTier1Signal).toBeDefined());
+    expect(abortTier1Signal?.aborted).toBe(false);
+    ac.abort();
+    expect(abortTier1Signal?.aborted).toBe(true);
+    expect(await abortedLookup).toBeNull();
+  });
+
+  it('does not cancel a shared in-flight hl=en caller or cache an abort as no English name on primary hit (D4)', async () => {
+    // 1) Another caller (e.g. lyrics / another deck) shares the same in-flight hl=en lookup when primary hits
+    let sharedSignal: AbortSignal | undefined;
+    let releaseShared!: (val: OriginalName | null) => void;
+    const sharedFetch = vi.fn((_vid: string, sig?: AbortSignal) => {
+      sharedSignal = sig;
+      return new Promise<OriginalName | null>((resolve) => {
+        releaseShared = resolve;
+      });
+    });
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: sharedFetch,
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+
+    const otherCaller = fromYouTubeMusicInEnglish('BzYnNdJhZQ4', '밤편지', '아이유(IU)');
+    await vi.waitFor(() => expect(sharedFetch).toHaveBeenCalledTimes(1));
+
+    const hitTransport: LosslessResolveTransport = {
+      isVerified: () => true,
+      search: vi.fn(async () => [makeTrack({ id: 'kr-hit', title: '밤편지', artist: '아이유(IU)', durationSec: 253 })]),
+      stream: vi.fn(async (): Promise<LosslessStreamPayload> => ({
+        url: SAMPLE_DASH_DATA_URI,
+        format: { codec: 'flac', kbps: null, sampleRateHz: 44100, bitDepth: 16 },
+        transport: 'dash',
+      })),
+    };
+
+    const picked = await matchAndStreamLossless(
+      'tidal',
+      { videoId: 'BzYnNdJhZQ4', title: '밤편지', artist: '아이유(IU)', durationSec: 253, album: null },
+      undefined,
+      { transport: hitTransport, lengthSlackSec: 5 },
+    );
+    expect(picked?.trackId).toBe('kr-hit');
+    // Primary hit aborted ONLY matchAndStreamLossless's own signal; shared hl=en fetch stays alive for otherCaller
+    expect(sharedSignal?.aborted).toBe(false);
+    expect(sharedFetch).toHaveBeenCalledTimes(1);
+
+    releaseShared({ title: 'Through the Night', artist: 'IU' });
+    expect(await otherCaller).toEqual({ title: 'Through the Night', artist: 'IU' });
+
+    // 2) Sole caller aborting on primary hit MUST NOT store a negative "no English name" cache entry
+    clearLosslessLookups();
+    resetOriginalNamesForTest();
+    let callNum = 0;
+    let releaseLateNull!: (val: OriginalName | null) => void;
+    const retryFetch = vi.fn((_vid: string, sig?: AbortSignal) => {
+      callNum++;
+      if (callNum === 1) {
+        return new Promise<OriginalName | null>((resolve) => {
+          releaseLateNull = resolve;
+        });
+      }
+      expect(sig?.aborted).toBe(false);
+      return Promise.resolve({ title: 'Through the Night', artist: 'IU' });
+    });
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: retryFetch,
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+
+    const hit2 = await matchAndStreamLossless(
+      'tidal',
+      { videoId: 'BzYnNdJhZQ5', title: '밤편지', artist: '아이유(IU)', durationSec: 253, album: null },
+      undefined,
+      { transport: hitTransport, lengthSlackSec: 5 },
+    );
+    expect(hit2?.trackId).toBe('kr-hit');
+    // Even if the aborted first fetch resolves null late, it must NOT poison the negative cache
+    releaseLateNull(null);
+    await Promise.resolve();
+
+    const later = await fromYouTubeMusicInEnglish('BzYnNdJhZQ5', '밤편지', '아이유(IU)');
+    expect(later).toEqual({ title: 'Through the Night', artist: 'IU' });
+    expect(retryFetch).toHaveBeenCalledTimes(2);
   });
 });
