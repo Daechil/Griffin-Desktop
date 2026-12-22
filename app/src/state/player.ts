@@ -2519,7 +2519,10 @@ export const connectPlayer = {
   /** Plays [tracks] from [index] at [startSec]; starts it only when [play]. */
   load(tracks: Track[], index: number, startSec: number, play: boolean, source: QueueSource): Promise<void> {
     canonical = null;
-    usePlayer.setState({ queue: tracks.map((t) => asEntry(t, 'context', source)) });
+    // GRIFFIN: as a party's load: a station this computer was playing ends here.
+    radioRestore = null;
+    radioToken++;
+    usePlayer.setState({ queue: tracks.map((t) => asEntry(t, 'context', source)), radioActive: false });
     return startAt(index, { startSec, autoplay: play });
   },
   /** Replaces everything after the playing track, as the phone's queue now has it. */

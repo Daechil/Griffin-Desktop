@@ -244,3 +244,15 @@ it('Prefer Music Only converts each row of a video that is still being looked up
   expect(loads[0]!.videoId).toBe('tune');
   expect(queued()).toEqual(['tune', 'tune']);
 });
+
+it('a phone handing its music over ends the radio here', async () => {
+  await playList('a', 'b');
+  void usePlayer.getState().startRadio(track('a'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  void connectPlayer.load([track('p'), track('q')], 0, 0, true, { title: 'Phone', type: 'other' });
+  expect(usePlayer.getState().radioActive).toBe(false);
+  radio.answer!.resolve({ candidates: [track('r')], seedIsVideo: false });
+  await settle();
+  usePlayer.getState().stopRadio();
+  expect(queued()).toEqual(['p', 'q']);
+});
