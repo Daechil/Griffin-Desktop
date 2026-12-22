@@ -398,18 +398,31 @@ describe('music taken back from a phone', () => {
     expect(shown().song).toBe('local:file');
   });
 
-  it.each([
-    ['the phone leaves with a song that can’t play here', disconnect],
-    ['the phone can’t play what it was sent', () => network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never)],
-  ])('is not shown as playing when %s', async (_, happens) => {
-    phoneWith({ state: { ...state('local:file'), playing: true }, queue: null });
+  const refuse = () => network.say({ kind: 'message', from: 'phone', message: { t: 'error', code: 'unplayable' } } as never);
+  const endings: [string, () => void][] = [
+    ['leaves', disconnect],
+    ['can’t play what it was sent', refuse],
+  ];
+
+  it.each(endings)('leaves nothing to play when it can’t play here and the phone %s', async (_, happens) => {
+    phoneWith({ state: { ...state('local:file'), playing: true }, queue: phone.queue });
     await transferTo('phone');
-    expect(shown().status).toBe('playing');
+    expect(shown()).toMatchObject({ song: 'local:file', status: 'playing', row: 'phoneSong01' });
     happens();
-    await settle();
     expect(useConnect.getState().remote).toBeNull();
+    expect(shown()).toEqual({ song: undefined, status: 'idle', error: null, row: undefined });
+    usePlayer.getState().togglePlay();
+    await settle();
     expect(loads).toEqual([]);
-    expect(shown().status).toBe('paused');
+  });
+
+  it.each(endings)('is the song Play starts when the phone %s', async (_, happens) => {
+    phoneWith({ state: { ...state('newSong0001'), playing: true }, queue: phone.queue });
+    await transferTo('phone');
+    happens();
+    (await loading('newSong0001')).finish.resolve();
+    await vi.waitFor(() => expect(shown()).toEqual({ song: 'newSong0001', status: 'paused', error: null, row: 'newSong0001' }));
+    expect(sounding()).toEqual([]);
   });
 
   it('is loaded, paused, when the phone leaves', async () => {

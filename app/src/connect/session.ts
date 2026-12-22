@@ -206,8 +206,9 @@ function leaveRemote(play: boolean) {
   localSettings = null;
   const here = device && playableOf(device);
   if (!device || !here) {
-    // GRIFFIN: nothing is loaded here.
-    usePlayer.setState({ status: 'paused' });
+    // GRIFFIN: nothing of it can play here: no song shown and no queue left, or Play would start another.
+    usePlayer.setState({ queue: [], index: -1, nowPlaying: null, status: 'idle' });
+    if (device?.state?.track) toast(i18nT('devices.cantPlayHere'));
     return;
   }
   void connectPlayer.load(here.tracks.map(toTrack), here.index, positionMsOf(device) / 1000, play, PHONE_SOURCE(device.name));
@@ -494,10 +495,7 @@ function onEvent(event: ConnectEvent) {
       return;
     case 'error':
       if (message.code === 'unplayable' && useConnect.getState().remote === from) {
-        useConnect.setState({ remote: null });
-        if (localSettings) connectPlayer.restoreSettings(localSettings);
-        localSettings = null;
-        usePlayer.setState({ status: 'paused' }); // GRIFFIN: nothing is loaded here.
+        leaveRemote(false); // GRIFFIN: as when it leaves: the song shown is the one Play starts.
         toast(i18nT('devices.cantPlayOn', { name: deviceOf(from)?.name ?? i18nT('devices.thePhone') }));
       }
       return;
