@@ -18,12 +18,14 @@ function renderItem(shelf: Shelf, item: MusicItem): ReactNode {
   switch (shelf.layout) {
     case 'tracks':
       return <TrackLockup item={item} />;
-    case 'video':
-      return <VideoLockup item={item} />;
     case 'circle':
       return <CircleLockup item={item} />;
-    default:
-      return <SquareLockup item={item} />;
+    // GRIFFIN: upstream BitChord-PC 2ef855c4 (keep uniform frame height while preserving item aspect)
+    case 'video':
+    default: {
+      const frame = shelf.layout === 'video' ? 16 / 9 : 1;
+      return item.wide ? <VideoLockup item={item} frame={frame} /> : <SquareLockup item={item} frame={frame} />;
+    }
   }
 }
 

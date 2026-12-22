@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Parser } from 'youtubei.js';
 
 const mocks = vi.hoisted(() => ({
   getMusicClient: vi.fn(),
@@ -20,7 +23,7 @@ vi.mock('@/extension/bridge', () => ({
   }),
 }));
 
-import { extractRawPanelExplicitMap, fetchAudioVersion, searchSongs } from './api';
+import { extractRawPanelExplicitMap, fetchAudioVersion, fetchHome, searchSongs } from './api';
 import { lyricsGet } from '@/lyrics/http';
 
 describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
@@ -354,5 +357,55 @@ describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
     const result = await fetchAudioVersion('mv-clean-p13', null);
     expect(result?.videoId).toBe('song-unknown-p13');
     expect(result?.explicit).toBeNull();
+  });
+
+  it('fetchHome loads signed-in shelves and continuations when MusicGridCarouselShelfView is present', async () => {
+    const homeFixture = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../fixtures/innertube/browse-home.json'), 'utf8'),
+    );
+    const firstPage = structuredClone(homeFixture);
+    const carousel =
+      firstPage.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents[0];
+    firstPage.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents.unshift({
+      musicGridCarouselShelfViewModel: {
+        header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+        contents: [{ unknownGridItemViewModel: { title: 'Ignored' } }],
+      },
+    });
+    const secondPage = {
+      continuationContents: {
+        sectionListContinuation: {
+          contents: [
+            {
+              musicGridCarouselShelfViewModel: {
+                header: { sectionHeaderViewModel: { headline: { content: 'More' } } },
+                contents: [{ unknownGridItemViewModel: { title: 'Ignored' } }],
+              },
+            },
+            carousel,
+          ],
+        },
+      },
+    };
+
+    const executeMock = vi
+      .fn()
+      .mockResolvedValueOnce(Parser.parseResponse(firstPage))
+      .mockResolvedValueOnce(Parser.parseResponse(secondPage));
+    mocks.getMusicClient.mockResolvedValue({ actions: { execute: executeMock } });
+
+    const page1 = await fetchHome();
+    expect(executeMock).toHaveBeenCalledWith('/browse', { browseId: 'FEmusic_home', client: 'YTMUSIC', parse: true });
+    expect(page1.data.length).toBeGreaterThan(1);
+    expect(page1.next).not.toBeNull();
+
+    const page2 = await page1.next!();
+    expect(executeMock).toHaveBeenNthCalledWith(2, '/browse', {
+      continuation: expect.any(String),
+      client: 'YTMUSIC',
+      parse: true,
+    });
+    expect(page2.data.length).toBe(1);
+    expect(page2.next).toBeNull();
   });
 });

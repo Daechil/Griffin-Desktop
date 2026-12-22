@@ -63,8 +63,42 @@ function PlayPlatter({ item }: { item: MusicItem }) {
   );
 }
 
+// GRIFFIN: upstream BitChord-PC 2ef855c4 (uniform card frame height across mixed-aspect shelves)
+/**
+ * The item's own artwork, in [frame]'s shape when the shelf gives every card one:
+ * centred at full height (or width) over a blurred copy of itself, so a square
+ * cover in a video shelf, or a video in a square one, keeps the row's height.
+ */
+function FramedArtwork({ item, width, aspect, frame }: { item: MusicItem; width: number; aspect: number; frame: number }) {
+  if (Math.abs(frame - aspect) < 0.01) {
+    return <Artwork src={item.thumbnail} displayWidth={width} aspect={aspect} radius="var(--radius-artwork-medium)" />;
+  }
+  const fill = aspect < frame ? 'inset-y-0 left-1/2 h-full w-auto! -translate-x-1/2' : 'inset-x-0 top-1/2 -translate-y-1/2';
+  const ownWidth = aspect < frame ? Math.round((width / frame) * aspect) : width;
+  return (
+    <div
+      className="relative isolate w-full overflow-hidden bg-joe artwork-stroke"
+      style={{ aspectRatio: String(frame), borderRadius: 'var(--radius-artwork-medium)' }}
+    >
+      {item.thumbnail && (
+        <img
+          src={item.thumbnail}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="absolute inset-0 size-full scale-125 object-cover opacity-60 blur-2xl"
+        />
+      )}
+      <Artwork src={item.thumbnail} displayWidth={ownWidth} aspect={aspect} className={`absolute! ${fill}`} />
+    </div>
+  );
+}
+
 /** The artwork with its hover scrim, linking to the item or playing it. */
-function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number; aspect: number }) {
+function LockupArtwork({ item, width, aspect, frame = aspect }: { item: MusicItem; width: number; aspect: number; frame?: number }) {
   const t = useT();
   const href = hrefFor(item);
   const current = usePlayer((s) =>
@@ -78,7 +112,7 @@ function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
   return (
     <div className="group/art relative rounded-artwork-md">
-      <Artwork src={item.thumbnail} displayWidth={width} aspect={aspect} radius="var(--radius-artwork-medium)" />
+      <FramedArtwork item={item} width={width} aspect={aspect} frame={frame} />
       {current && (
         <PlayingIndicator
           playing={playing}
@@ -106,11 +140,11 @@ function LockupArtwork({ item, width, aspect }: { item: MusicItem; width: number
 }
 
 /** Square lockup (report §2): artwork, hover scrim with play platter, title and subtitle. */
-export function SquareLockup({ item, width = 220 }: { item: MusicItem; width?: number }) {
+export function SquareLockup({ item, width = 220, frame }: { item: MusicItem; width?: number; frame?: number }) {
   const href = hrefFor(item);
   return (
     <div className={lockup}>
-      <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} />
+      <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} frame={frame} />
       <div className={caption}>
         <div className={title}>
           {href ? (
@@ -131,10 +165,10 @@ export function SquareLockup({ item, width = 220 }: { item: MusicItem; width?: n
 }
 
 /** 16:9 video lockup (report §2, type C). */
-export function VideoLockup({ item, width = 300 }: { item: MusicItem; width?: number }) {
+export function VideoLockup({ item, width = 300, frame }: { item: MusicItem; width?: number; frame?: number }) {
   return (
     <div className={lockup}>
-      <LockupArtwork item={item} width={width} aspect={16 / 9} />
+      <LockupArtwork item={item} width={width} aspect={16 / 9} frame={frame} />
       <div className={caption}>
         <div className={title}>
           <span>{item.title}</span>

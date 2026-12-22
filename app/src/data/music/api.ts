@@ -9,7 +9,7 @@ import {
   mapArtist,
   mapBrowse,
   mapCategories,
-  mapHome,
+  mapHomeResponse,
   mapPlaylist,
   mapPlaylistTracks,
   mapSearch,
@@ -54,16 +54,22 @@ async function orEnd<T>(nextPage: () => Promise<Paged<T>>, empty: T): Promise<Pa
   }
 }
 
-function homePage(feed: YTMusic.HomeFeed): Paged<Shelf[]> {
+// GRIFFIN: upstream BitChord-PC e640f5ab + 1e5e0f4e (parse /browse directly to tolerate MusicGridCarouselShelfView)
+async function homeBrowse(
+  yt: Awaited<ReturnType<typeof getMusicClient>>,
+  args: { browseId: 'FEmusic_home' } | { continuation: string },
+): Promise<Paged<Shelf[]>> {
+  const response = await yt.actions.execute('/browse', { ...args, client: 'YTMUSIC', parse: true });
+  const { shelves, continuation } = mapHomeResponse(response);
   return {
-    data: mapHome(feed),
-    next: feed.has_continuation ? () => orEnd(async () => homePage(await feed.getContinuation()), []) : null,
+    data: shelves,
+    next: continuation ? () => orEnd(() => homeBrowse(yt, { continuation }), []) : null,
   };
 }
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
   const yt = await getMusicClient();
-  return homePage(await yt.music.getHomeFeed());
+  return homeBrowse(yt, { browseId: 'FEmusic_home' });
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */

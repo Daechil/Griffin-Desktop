@@ -1,8 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { YTMusic } from 'youtubei.js';
-import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
+import { Parser, YTMusic } from 'youtubei.js';
+import {
+  firstBrowseArtwork,
+  mapAlbum,
+  mapArtist,
+  mapCategories,
+  mapHome,
+  mapHomeResponse,
+  mapPlaylist,
+  mapSearch,
+  mapShelves,
+  mapSuggestions,
+} from './mappers';
 import type { BrowsePage } from './types';
 
 // Real responses captured by scripts/capture-fixtures.mjs (prompt §0:
@@ -29,6 +40,90 @@ describe('home', () => {
     }
     // This capture (signed out) holds playlist and album carousels only.
     expect(shelves.every((s) => s.layout === 'square' || s.layout === 'video')).toBe(true);
+  });
+
+  it('maps MusicGridCarouselShelfView and isolates unknown or throwing shelves without breaking the home page', () => {
+    const raw = fixture('browse-home');
+    const expected = mapHome(new YTMusic.HomeFeed(response('browse-home'), actions));
+
+    const tabContents = raw.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents;
+    const firstCarousel = tabContents[0];
+    const firstTwoRow = firstCarousel.musicCarouselShelfRenderer.contents[0];
+
+    // 1) Unknown shelf with non-standard items is skipped without crashing the feed.
+    const withUnknown = structuredClone(raw);
+    withUnknown.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents.unshift({
+      musicGridCarouselShelfViewModel: {
+        header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+        contents: [{ unknownGridItemViewModel: { title: 'Ignored' } }],
+      },
+    });
+    const parsedUnknown = mapHomeResponse(Parser.parseResponse(withUnknown));
+    expect(parsedUnknown.shelves).toEqual(expected);
+    expect(parsedUnknown.continuation).toBeTruthy();
+
+    // 2) MusicGridCarouselShelfView carrying known MusicTwoRowItems with basic header or headline header is mapped.
+    const withGridBasic = structuredClone(raw);
+    withGridBasic.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents.unshift({
+      musicGridCarouselShelfViewModel: {
+        header: {
+          musicCarouselShelfBasicHeaderRenderer: {
+            title: { runs: [{ text: 'Made for you' }] },
+            strapline: { runs: [{ text: 'Picked for you' }] },
+          },
+        },
+        contents: [firstTwoRow],
+      },
+    });
+    const parsedBasic = mapHomeResponse(Parser.parseResponse(withGridBasic));
+    expect(parsedBasic.shelves[0]?.title).toBe('Made for you');
+    expect(parsedBasic.shelves[0]?.strapline).toBe('Picked for you');
+    expect(parsedBasic.shelves[0]?.items[0]?.title).not.toBe('');
+    expect(parsedBasic.shelves.slice(1)).toEqual(expected);
+
+    const withGridHeadline = structuredClone(raw);
+    withGridHeadline.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents.unshift({
+      musicGridCarouselShelfViewModel: {
+        header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+        contents: [firstTwoRow],
+      },
+    });
+    const parsedHeadline = mapHomeResponse(Parser.parseResponse(withGridHeadline));
+    expect(parsedHeadline.shelves[0]?.title).toBe('Speed dial');
+    expect(parsedHeadline.shelves.slice(1)).toEqual(expected);
+
+    // 3) Continuation with unknown shelf + known carousel preserves remaining shelves and next token.
+    const contRaw = {
+      continuationContents: {
+        sectionListContinuation: {
+          contents: [
+            {
+              musicGridCarouselShelfViewModel: {
+                header: { sectionHeaderViewModel: { headline: { content: 'Speed dial' } } },
+                contents: [{ unknownGridItemViewModel: { title: 'Ignored' } }],
+              },
+            },
+            firstCarousel,
+          ],
+          continuations: [{ nextContinuationData: { continuation: 'next-token-123' } }],
+        },
+      },
+    };
+    const parsedCont = mapHomeResponse(Parser.parseResponse(contRaw));
+    expect(parsedCont.shelves).toEqual([expected[0]]);
+    expect(parsedCont.continuation).toBe('next-token-123');
+
+    // 4) A single throwing malformed shelf must never break the rest of the home shelves.
+    const throwingShelf = {
+      get type() {
+        throw new TypeError('unexpected shelf getter error');
+      },
+    };
+    const parsed = Parser.parseResponse(raw) as unknown as {
+      contents: { item: () => { tabs: { content: { contents: unknown[] } }[] } };
+    };
+    const mixed = [throwingShelf, ...parsed.contents.item().tabs[0]!.content.contents];
+    expect(mapShelves(mixed)).toEqual(expected);
   });
 });
 

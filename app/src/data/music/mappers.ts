@@ -253,6 +253,134 @@ function layoutFor(items: MusicItem[], fromList: boolean): ShelfLayout {
   return 'square';
 }
 
+// GRIFFIN: upstream BitChord-PC e640f5ab + 1e5e0f4e (signed-in home shelves & unknown shelf view tolerance)
+/**
+ * Text out of a parsed YouTube.js value, including dynamically generated nodes
+ * for view models YouTube.js does not know yet (`text`, `runs`, `content`, etc.).
+ */
+function anyText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const o = value as Record<string, unknown>;
+  if (typeof o.text === 'string') return o.text.trim();
+  if (Array.isArray(o.runs)) {
+    return o.runs
+      .map((run) => (run && typeof run === 'object' ? String((run as { text?: unknown }).text ?? '') : ''))
+      .join('')
+      .trim();
+  }
+  if (typeof o.simpleText === 'string') return o.simpleText.trim();
+  if (typeof o.content === 'string') return o.content.trim();
+  if (typeof o.toString === 'function' && o.toString !== Object.prototype.toString) {
+    const rendered = o.toString();
+    if (rendered && rendered !== '[object Object]') return rendered.trim();
+  }
+  return '';
+}
+
+const SHELF_ITEM_TYPES = new Set([
+  'MusicTwoRowItem',
+  'MusicResponsiveListItem',
+  'MusicMultiRowListItem',
+  'MusicNavigationButton',
+]);
+
+/** Maps known items nested anywhere inside an unknown shelf shape. */
+function shelfItems(node: unknown): { items: MusicItem[]; fromList: boolean } {
+  const items: MusicItem[] = [];
+  const seen = new WeakSet<object>();
+  const ids = new Set<string>();
+  let firstItemType: unknown = null;
+  const walk = (value: unknown, depth: number) => {
+    if (!value || typeof value !== 'object' || depth > 10 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    const type = (value as { type?: unknown }).type;
+    if (type === 'MusicTwoRowItem' || type === 'MusicResponsiveListItem') {
+      const item = mapItem(value);
+      if (item && !ids.has(`${item.kind}:${item.id}`)) {
+        ids.add(`${item.kind}:${item.id}`);
+        if (!items.length) firstItemType = type;
+        items.push(item);
+      }
+      return;
+    }
+    for (const entry of Object.values(value as Record<string, unknown>)) walk(entry, depth + 1);
+  };
+  walk(node, 0);
+  return { items, fromList: firstItemType === 'MusicResponsiveListItem' };
+}
+
+/** First non-empty text stored under one of [keys] inside [root], skipping item nodes. */
+function shelfText(root: unknown, keys: readonly string[]): string {
+  const seen = new WeakSet<object>();
+  let found = '';
+  const walk = (value: unknown, depth: number) => {
+    if (found || !value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    const o = value as Record<string, unknown>;
+    if (typeof o.type === 'string' && SHELF_ITEM_TYPES.has(o.type)) return;
+    for (const key of keys) {
+      if (!(key in o)) continue;
+      const candidate = anyText(o[key]);
+      if (candidate) {
+        found = candidate;
+        return;
+      }
+    }
+    for (const [key, entry] of Object.entries(o)) {
+      if (keys.includes(key) || key === 'contents' || key === 'items') continue;
+      walk(entry, depth + 1);
+      if (found) return;
+    }
+  };
+  walk(root, 0);
+  return found;
+}
+
+/** The "See all" browse link in a shelf's header for unknown shelf shapes. */
+function shelfSeeAll(root: unknown): BrowseLink | null {
+  const seen = new WeakSet<object>();
+  let found: BrowseLink | null = null;
+  const walk = (value: unknown, depth: number) => {
+    if (found || !value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    const o = value as Record<string, unknown>;
+    if (typeof o.type === 'string' && SHELF_ITEM_TYPES.has(o.type)) return;
+    const link = linkOf(o.endpoint);
+    if (link) {
+      found = link;
+      return;
+    }
+    for (const [key, entry] of Object.entries(o)) {
+      if (key === 'endpoint' || key === 'contents' || key === 'items') continue;
+      walk(entry, depth + 1);
+      if (found) return;
+    }
+  };
+  walk(root, 0);
+  return found;
+}
+
+function shelfHeader(node: Record<string, unknown>): unknown {
+  if (node.header && typeof node.header === 'object') return node.header;
+  for (const [key, value] of Object.entries(node)) {
+    if (/header/i.test(key) && value && typeof value === 'object') return value;
+  }
+  return node;
+}
+
 export function mapShelf(node: unknown): Shelf | null {
   const n = node as AnyNode;
   if (n?.type === 'MusicCarouselShelf') {
@@ -280,17 +408,88 @@ export function mapShelf(node: unknown): Shelf | null {
       seeAll: linkOf(shelf.endpoint) ?? linkOf(shelf.bottom_button?.endpoint),
     };
   }
-  return null;
+  // Unknown shelf renderers/view models (MusicGridCarouselShelfView, GridShelfView, ...):
+  // map generically when they hold known items and skip cleanly otherwise.
+  if (!n || typeof n !== 'object' || typeof n.type !== 'string') return null;
+  const { items, fromList } = shelfItems(n);
+  if (!items.length) return null;
+  const header = shelfHeader(n as Record<string, unknown>);
+  const title = shelfText(header, ['title', 'header_title', 'headline']) || shelfText(n, ['title', 'headline']);
+  if (!title) return null;
+  return {
+    title,
+    strapline: shelfText(header, ['strapline', 'strapline_text', 'subtitle']) || null,
+    layout: layoutFor(items, fromList),
+    items,
+    seeAll: shelfSeeAll(header),
+  };
 }
 
 export function mapShelves(sections: readonly unknown[] | undefined): Shelf[] {
-  return (sections ?? []).map(mapShelf).filter((s): s is Shelf => !!s && !!s.title);
+  const result: Shelf[] = [];
+  for (const section of sections ?? []) {
+    try {
+      const shelf = mapShelf(section);
+      if (shelf && shelf.title) result.push(shelf);
+    } catch {
+      // One malformed or unknown shelf must never break the rest of the page.
+    }
+  }
+  return result;
 }
 
 // ---- Pages ---------------------------------------------------------------------
 
 export function mapHome(feed: Pick<YTMusic.HomeFeed, 'sections'>): Shelf[] {
   return mapShelves(feed.sections);
+}
+
+export interface HomePageResult {
+  shelves: Shelf[];
+  continuation: string | null;
+}
+
+/**
+ * Extracts shelves and continuation from a parsed `FEmusic_home` browse response
+ * directly instead of `YTMusic.HomeFeed`, whose `.as(MusicCarouselShelf, ...)`
+ * throws whenever YouTube Music includes newer shelf views such as
+ * `MusicGridCarouselShelfView`.
+ */
+export function mapHomeResponse(response: unknown): HomePageResult {
+  const r = response as {
+    contents?: { is_node?: boolean; item?: () => AnyNode };
+    contents_memo?: Map<string, unknown[]>;
+    continuation_contents?: { contents?: unknown[]; continuation?: string | null };
+    continuation_contents_memo?: Map<string, unknown[]>;
+  } | null | undefined;
+
+  const resolve = (raw: unknown, memo: Map<string, unknown[]> | undefined, continuation: unknown): HomePageResult => {
+    const token = typeof continuation === 'string' && continuation ? continuation : null;
+    const shelves = mapShelves(Array.isArray(raw) ? raw : []);
+    if (shelves.length || !memo) return { shelves, continuation: token };
+    const fallback = [...(memo.get('MusicCarouselShelf') ?? []), ...(memo.get('MusicShelf') ?? [])];
+    return { shelves: fallback.length ? mapShelves(fallback) : [], continuation: token };
+  };
+
+  if (r?.continuation_contents) {
+    return resolve(r.continuation_contents.contents, r.continuation_contents_memo, r.continuation_contents.continuation);
+  }
+
+  const root = r?.contents?.is_node ? r.contents.item?.() : undefined;
+  let sectionList: (AnyNode & { contents?: unknown[]; continuation?: string | null }) | undefined;
+  if (root?.type === 'SingleColumnBrowseResults') {
+    const tabs = (root.tabs as AnyNode[] | undefined) ?? [];
+    const selected = tabs.find((t) => t.selected === true) ?? tabs[0];
+    const content = selected?.content as AnyNode | undefined;
+    if (content?.type === 'SectionList') sectionList = content;
+  } else if (root?.type === 'SectionList') {
+    sectionList = root;
+  }
+  sectionList ??= r?.contents_memo?.get('SectionList')?.[0] as
+    | (AnyNode & { contents?: unknown[]; continuation?: string | null })
+    | undefined;
+
+  return resolve(sectionList?.contents, r?.contents_memo, sectionList?.continuation);
 }
 
 /** The "Add to Library" toggle among a header's buttons: a ToggleButton whose endpoint likes a playlist. */
