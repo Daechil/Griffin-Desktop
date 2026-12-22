@@ -622,6 +622,27 @@ describe('music moved from one phone to another', () => {
     expect(released()).toEqual(stopped);
   });
 
+  it('stays here when this computer is chosen again before a phone answers', async () => {
+    const audio = await playList('a');
+    await audio.play();
+    const slow = deferred<void>();
+    network.slow = { tablet: slow.promise };
+    const moving = transferTo('tablet');
+    takeBack();
+    slow.resolve();
+    await moving;
+    expect(useConnect.getState().remote).toBeNull();
+    expect(released()).toEqual(['tablet']);
+    expect(sounding()).toEqual([audio]);
+  });
+
+  it('is not sent again to the phone that plays it', async () => {
+    await transferTo('phone');
+    await transferTo('phone');
+    expect(told()).toEqual([]);
+    expect(released()).toEqual([]);
+  });
+
   it.each([
     ['another phone', 'phone'],
     ['this computer', null],

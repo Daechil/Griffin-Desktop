@@ -75,7 +75,7 @@ function DevicesPanel({ onDone }: { onDone: () => void }) {
           subtitle={subtitleOf(d, remote === d.id)}
           active={remote === d.id}
           onClick={() => {
-            if (remote !== d.id) void transferTo(d.id);
+            void transferTo(d.id); // GRIFFIN: also the one that plays, over another still being sent the music.
             onDone();
           }}
         />

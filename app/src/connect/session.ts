@@ -169,6 +169,11 @@ export async function transferTo(id: string) {
   const device = deviceOf(id);
   if (!device?.connected) return;
   const choice = ++chosen;
+  if (useConnect.getState().remote === id) {
+    // GRIFFIN: it plays there already: a phone still being sent the music comes too late.
+    settled = choice;
+    return;
+  }
   if (!given && (index < 0 || !queue[index])) {
     // Nothing here to send: just become its remote.
     settled = choice;
@@ -286,7 +291,10 @@ function mirror(id: string) {
 /** The music back on this computer, at the phone's place. */
 export function takeBack() {
   const id = useConnect.getState().remote;
-  if (!id) return;
+  if (!id) {
+    settled = ++chosen; // GRIFFIN: it plays here already, as in transferTo.
+    return;
+  }
   const device = deviceOf(id);
   // GRIFFIN: a song that can't play here goes on where it is.
   if (!given && device?.state?.track && !playableOf(device)) return toast(i18nT('devices.cantPlayHere'));
