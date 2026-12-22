@@ -1849,6 +1849,8 @@ function maybeCrossfade() {
         ? Promise.resolve(matchingPrefetch.track)
         : matchingPrefetch.promise
       ).then((track) => {
+        // GRIFFIN: skipped by hand while the prefetch loaded: this deck isn't the fade's any more.
+        if (fade?.token !== token) return null;
         if (track) {
           if (back.audio.currentTime > 0.05) back.audio.currentTime = 0;
           if (back.audio.paused && !partyHooks?.shouldDeferPlay()) {
@@ -1863,14 +1865,17 @@ function maybeCrossfade() {
 
   loadFadeTrack
     .then((track) => {
-      if (!fade || fade.token !== token || !decks) return;
+      if (!track || !fade || fade.token !== token || !decks) return;
+      // GRIFFIN: the queue, or "after this song", may have changed while it loaded.
+      const next = landingOn(entry.track.videoId);
+      if (!next) return cancelCrossfade();
       fade.pending = false;
       const from = front;
       const to = back;
       // The new track is the one playing now, as far as everything else knows.
       active = 1 - active;
-      usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing' }));
-      applyTrack(track, entry.track);
+      usePlayer.setState((s) => ({ queue: next.queue, index: next.index, deck: s.deck + 1, status: 'playing' }));
+      applyTrack(track, next.entry.track);
       afterTrackStarted();
 
       const length = Math.max(0.5, Math.min(from.audio.duration - from.audio.currentTime, usePlayer.getState().crossfadeSec)) * 1000;

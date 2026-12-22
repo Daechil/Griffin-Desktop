@@ -132,6 +132,50 @@ beforeEach(() => {
   });
 });
 
+describe('a crossfade whose next song is still loading', () => {
+  it('leaves the deck alone once the user has skipped by hand', async () => {
+    const audio = await playList('a', 'b', 'c');
+    await untilPrefetch();
+    const prefetch = await loading('b');
+    nearEnd(audio);
+    usePlayer.getState().next();
+    const skipped = await loading('b');
+    prefetch.answer();
+    await settle();
+    expect(loads).toEqual([]);
+    skipped.answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+    expect(playing()).toBe('b');
+  });
+
+  it('gives way to “after this song”', async () => {
+    const audio = await playList('a', 'b');
+    nearEnd(audio);
+    const next = await loading('b');
+    const done = vi.fn();
+    setStopAfterTrack(done);
+    next.answer();
+    await settle();
+    expect(playing()).toBe('a');
+    expect(stopped).toContain(next.audio);
+
+    audio.dispatchEvent(new Event('ended'));
+    (await loading('b')).answer();
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(usePlayer.getState().status).toBe('paused');
+  });
+
+  it('doesn’t bring back a song removed meanwhile', async () => {
+    const audio = await playList('a', 'b', 'c');
+    nearEnd(audio);
+    const next = await loading('b');
+    usePlayer.getState().removeAt(2);
+    next.answer();
+    await vi.waitFor(() => expect(playing()).toBe('b'));
+    expect(queued()).toEqual(['a', 'b']);
+  });
+});
+
 describe('AutoMix’s hand-over', () => {
   const blendInto = async (videoId: string) => {
     await karaokeRoute();
