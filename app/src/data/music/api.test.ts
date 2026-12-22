@@ -5,13 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Parser } from 'youtubei.js';
 
 const mocks = vi.hoisted(() => ({
+  getInnertube: vi.fn(),
   getMusicClient: vi.fn(),
   searchMusicSongsWithSignal: vi.fn(),
   bridgeCall: vi.fn(),
 }));
 
 vi.mock('@/playback/youtube/innertube', () => ({
-  getInnertube: vi.fn(),
+  getInnertube: (...args: unknown[]) => mocks.getInnertube(...args),
   getSignedInnertube: vi.fn(),
   getMusicClient: (...args: unknown[]) => mocks.getMusicClient(...args),
   searchMusicSongsWithSignal: (...args: unknown[]) => mocks.searchMusicSongsWithSignal(...args),
@@ -23,11 +24,12 @@ vi.mock('@/extension/bridge', () => ({
   }),
 }));
 
-import { extractRawPanelExplicitMap, fetchAudioVersion, fetchHome, searchSongs } from './api';
+import { extractRawPanelExplicitMap, fetchAudioVersion, fetchHome, fetchRadio, parseWebWatchQueue, searchSongs } from './api';
 import { lyricsGet } from '@/lyrics/http';
 
 describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
   afterEach(() => {
+    mocks.getInnertube.mockReset();
     mocks.getMusicClient.mockReset();
     mocks.searchMusicSongsWithSignal.mockReset();
     mocks.bridgeCall.mockReset();
@@ -498,5 +500,137 @@ describe('api.ts & lyrics/http.ts regressions (P1-5 / A4, P2-4 / B6)', () => {
     const p3 = await p2.next!();
     expect(p3.data.length).toBeGreaterThan(0);
     expect(p3.next).not.toBeNull();
+  });
+});
+
+describe('fetchRadio WEB fallback and parseWebWatchQueue', () => {
+  afterEach(() => {
+    mocks.getInnertube.mockReset();
+    mocks.getMusicClient.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  const musicSeedOnly = JSON.parse(
+    readFileSync(resolve(__dirname, '../../../../fixtures/innertube/next-music-seed-only.json'), 'utf8'),
+  );
+  const webRadioTrimmed = JSON.parse(
+    readFileSync(resolve(__dirname, '../../../../fixtures/innertube/next-web-radio-trimmed.json'), 'utf8'),
+  );
+
+  it('parses simpleText rows, strips " - Topic", keeps unknown kind as null, and drops live/unplayable rows', () => {
+    const withNoise = {
+      contents: {
+        twoColumnWatchNextResults: {
+          playlist: {
+            playlist: {
+              contents: [
+                ...webRadioTrimmed.contents.twoColumnWatchNextResults.playlist.playlist.contents,
+                {
+                  playlistPanelVideoRenderer: {
+                    videoId: 'live1',
+                    title: { simpleText: '24/7 Live Radio' },
+                    longBylineText: { runs: [{ text: 'Lofi' }] },
+                    thumbnailOverlays: [{ thumbnailOverlayTimeStatusRenderer: { style: 'LIVE' } }],
+                  },
+                },
+                {
+                  playlistPanelVideoRenderer: {
+                    videoId: 'dead1',
+                    title: { simpleText: 'Unavailable' },
+                    longBylineText: { runs: [{ text: 'Nobody' }] },
+                    unplayableText: { simpleText: 'Video unavailable' },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const parsed = parseWebWatchQueue(withNoise);
+    expect(parsed.map((c) => c.track.videoId)).toEqual([
+      'dEfl-ObuapA',
+      'WFRB9zl8tS8',
+      'rSyJ8U-e4v8',
+      'ulfY8WQE_HE',
+      'kagoEGKHZvU',
+      'dy90tA3TT1c',
+    ]);
+
+    const seed = parsed[0]!;
+    expect(seed.track.title).toBe('Dramaturgy');
+    expect(seed.track.artists).toEqual([{ name: 'Eve', id: null }]);
+    expect(seed.track.durationSec).toBe(239);
+    expect(seed.track.album).toBeNull();
+    expect(seed.track.explicit).toBeNull();
+    // Unknown kind is null — never falsely labelled as an official audio track (false).
+    expect(seed.isVideo).toBeNull();
+
+    const topic = parsed.find((c) => c.track.videoId === 'rSyJ8U-e4v8')!;
+    expect(topic.track.artists).toEqual([{ name: 'Walkure', id: null }]);
+    expect(topic.isVideo).toBeNull();
+
+    expect(parsed.filter((c) => c.isVideo === true).map((c) => c.track.videoId)).toEqual([
+      'ulfY8WQE_HE',
+      'kagoEGKHZvU',
+      'dy90tA3TT1c',
+    ]);
+  });
+
+  it('falls back to anonymous WEB next once when YTMUSIC returns only the seed', async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce({ data: musicSeedOnly })
+      .mockResolvedValueOnce({ data: webRadioTrimmed });
+    mocks.getMusicClient.mockResolvedValue({ session: { logged_in: false }, actions: { execute } });
+
+    const radio = await fetchRadio('gPdua5JqBgw');
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenNthCalledWith(2, '/next', {
+      videoId: 'gPdua5JqBgw',
+      playlistId: 'RDAMVMgPdua5JqBgw',
+      client: 'WEB',
+      parse: false,
+    });
+    expect(radio.seedIsVideo).toBe(false);
+    expect(radio.candidates.length).toBe(6);
+  });
+
+  it('uses the anonymous Innertube client for the WEB fallback even when the user is signed in', async () => {
+    const signedExecute = vi.fn().mockResolvedValueOnce({ data: musicSeedOnly });
+    const anonExecute = vi.fn().mockResolvedValueOnce({ data: webRadioTrimmed });
+    mocks.getMusicClient.mockResolvedValue({ session: { logged_in: true }, actions: { execute: signedExecute } });
+    mocks.getInnertube.mockResolvedValue({ session: { logged_in: false }, actions: { execute: anonExecute } });
+
+    const radio = await fetchRadio('gPdua5JqBgw');
+    expect(signedExecute).toHaveBeenCalledTimes(1);
+    expect(mocks.getInnertube).toHaveBeenCalledTimes(1);
+    expect(anonExecute).toHaveBeenCalledTimes(1);
+    expect(radio.candidates.length).toBe(6);
+  });
+
+  it('does not call WEB fallback when YTMUSIC already returned related tracks', async () => {
+    const fullRadio = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../fixtures/innertube/next-radio.json'), 'utf8'),
+    );
+    const execute = vi.fn().mockResolvedValueOnce({ data: fullRadio });
+    mocks.getMusicClient.mockResolvedValue({ session: { logged_in: false }, actions: { execute } });
+
+    const radio = await fetchRadio('QQnc-hM80UQ');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(radio.candidates.length).toBeGreaterThan(1);
+  });
+
+  it('returns the original seed-only result when WEB fallback fails or is empty', async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce({ data: musicSeedOnly })
+      .mockRejectedValueOnce(new Error('network error'));
+    mocks.getMusicClient.mockResolvedValue({ session: { logged_in: false }, actions: { execute } });
+
+    const radio = await fetchRadio('gPdua5JqBgw');
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(radio.candidates.map((c) => c.track.videoId)).toEqual(['gPdua5JqBgw']);
   });
 });

@@ -1,0 +1,278 @@
+{
+  "contents": {
+    "twoColumnWatchNextResults": {
+      "playlist": {
+        "playlist": {
+          "title": "믹스 - Dramaturgy",
+          "playlistId": "RDAMVMdEfl-ObuapA",
+          "contents": [
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "dEfl-ObuapA",
+                "title": {
+                  "simpleText": "Dramaturgy"
+                },
+                "longBylineText": {
+                  "runs": [
+                    {
+                      "text": "Eve"
+                    }
+                  ]
+                },
+                "shortBylineText": {
+                  "runs": [
+                    {
+                      "text": "Eve"
+                    }
+                  ]
+                },
+                "lengthText": {
+                  "simpleText": "3:59"
+                },
+                "thumbnail": {
+                  "thumbnails": [
+                    {
+                      "url": "https://i.ytimg.com/vi/dEfl-ObuapA/hqdefault.jpg",
+                      "width": 336,
+                      "height": 188
+                    }
+                  ]
+                },
+                "thumbnailOverlays": [
+                  {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                      "text": {
+                        "simpleText": "3:59"
+                      },
+                      "style": "DEFAULT"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "WFRB9zl8tS8",
+                "title": {
+                  "simpleText": "Last Dance"
+                },
+                "longBylineText": {
+                  "runs": [
+                    {
+                      "text": "Eve"
+                    }
+                  ]
+                },
+                "shortBylineText": {
+                  "runs": [
+                    {
+                      "text": "Eve"
+                    }
+                  ]
+                },
+                "lengthText": {
+                  "simpleText": "4:01"
+                },
+                "thumbnail": {
+                  "thumbnails": [
+                    {
+                      "url": "https://i.ytimg.com/vi/WFRB9zl8tS8/hqdefault.jpg",
+                      "width": 336,
+                      "height": 188
+                    }
+                  ]
+                },
+                "thumbnailOverlays": [
+                  {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                      "text": {
+                        "simpleText": "4:01"
+                      },
+                      "style": "DEFAULT"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "rSyJ8U-e4v8",
+                "title": {
+                  "simpleText": "ライオン"
+                },
+                "longBylineText": {
+                  "runs": [
+                    {
+                      "text": "Walkure - Topic"
+                    }
+                  ]
+                },
+                "shortBylineText": {
+                  "runs": [
+                    {
+                      "text": "Walkure - Topic"
+                    }
+                  ]
+                },
+                "lengthText": {
+                  "simpleText": "5:06"
+                },
+                "thumbnail": {
+                  "thumbnails": [
+                    {
+                      "url": "https://i.ytimg.com/vi/rSyJ8U-e4v8/hqdefault.jpg",
+                      "width": 336,
+                      "height": 188
+                    }
+                  ]
+                },
+                "thumbnailOverlays": [
+                  {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                      "text": {
+                        "simpleText": "5:06"
+                      },
+                      "style": "DEFAULT"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "ulfY8WQE_HE",
+                "title": {
+                  "simpleText": "레종 데트르(존재 이유) - Eve MV"
+                },
+                "longBylineText": {
+                  "runs": [
+                    {
+                      "text": "Eve"
+                    }
+                  ]
+                },
+                "shortBylineText": {
+                  "runs": [
+                    {
+                      "text": "Eve"
+                    }
+                  ]
+                },
+                "lengthText": {
+                  "simpleText": "3:49"
+                },
+                "thumbnail": {
+                  "thumbnails": [
+                    {
+                      "url": "https://i.ytimg.com/vi/ulfY8WQE_HE/hqdefault.jpg",
+                      "width": 336,
+                      "height": 188
+                    }
+                  ]
+                },
+                "thumbnailOverlays": [
+                  {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                      "text": {
+                        "simpleText": "3:49"
+                      },
+                      "style": "DEFAULT"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "kagoEGKHZvU",
+                "title": {
+                  "simpleText": "【imase】NIGHT DANCER（MV）"
+                },
+                "longBylineText": {
+                  "runs": [
+                    {
+                      "text": "imase"
+                    }
+                  ]
+                },
+                "shortBylineText": {
+                  "runs": [
+                    {
+                      "text": "imase"
+                    }
+                  ]
+                },
+                "lengthText": {
+                  "simpleText": "3:31"
+                },
+                "thumbnail": {
+                  "thumbnails": [
+                    {
+                      "url": "https://i.ytimg.com/vi/kagoEGKHZvU/hqdefault.jpg",
+                      "width": 336,
+                      "height": 188
+                    }
+                  ]
+                },
+                "thumbnailOverlays": [
+                  {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                      "text": {
+                        "simpleText": "3:31"
+                      },
+                      "style": "DEFAULT"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "dy90tA3TT1c",
+                "title": {
+                  "simpleText": "YOASOBI「怪物」Official Music Video　(YOASOBI - Monster)"
+                },
+                "longBylineText": {
+                  "runs": [
+                    {
+                      "text": "YOASOBI 및 Echoes"
+                    }
+                  ]
+                },
+                "shortBylineText": {
+                  "runs": [
+                    {
+                      "text": "YOASOBI 및 Echoes"
+                    }
+                  ]
+                },
+                "lengthText": {
+                  "simpleText": "3:29"
+                },
+                "thumbnail": {
+                  "thumbnails": [
+                    {
+                      "url": "https://i.ytimg.com/vi/dy90tA3TT1c/hqdefault.jpg",
+                      "width": 336,
+                      "height": 188
+                    }
+                  ]
+                },
+                "thumbnailOverlays": [
+                  {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                      "text": {
+                        "simpleText": "3:29"
+                      },
+                      "style": "DEFAULT"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

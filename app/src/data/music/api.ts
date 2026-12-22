@@ -525,18 +525,126 @@ async function fetchUpNextPanel(
   return { contents: panel.contents as unknown as Raw[] };
 }
 
+// GRIFFIN: plain youtube.com WEB next fallback helpers (when YTMUSIC returns only the seed).
+const TOPIC_CHANNEL_SUFFIX = /\s*-\s*Topic$/i;
+const WEB_MV_TITLE =
+  /\b(?:official\s+(?:music\s+)?video|music\s+video|lyric(?:al)?\s+video|official\s+visualizer|official\s+mv|m\/v|mv)\b|[([（【]\s*(?:official\s+)?(?:music\s+video|lyric(?:al)?\s+video|video|mv|m\/v)\s*[)\]）】]/i;
+
+function parseDurationSec(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed || !/^\d+(?::\d{2}){1,2}$/.test(trimmed)) return null;
+  const parts = trimmed.split(':').map(Number);
+  return parts.reduce((acc, part) => acc * 60 + part, 0) || null;
+}
+
+function isLiveWebPanelRow(row: Raw): boolean {
+  const overlays = Array.isArray(row.thumbnailOverlays) ? row.thumbnailOverlays : [];
+  for (const item of overlays) {
+    const style = (item as { thumbnailOverlayTimeStatusRenderer?: { style?: unknown } } | null)
+      ?.thumbnailOverlayTimeStatusRenderer?.style;
+    if (typeof style === 'string' && style.toUpperCase() === 'LIVE') return true;
+  }
+  const badges = Array.isArray(row.badges) ? row.badges : [];
+  for (const item of badges) {
+    const meta = (item as { metadataBadgeRenderer?: { style?: unknown; label?: unknown; icon?: { iconType?: unknown } } } | null)
+      ?.metadataBadgeRenderer;
+    if (!meta) continue;
+    if (meta.style === 'BADGE_STYLE_TYPE_LIVE_NOW') return true;
+    if (typeof meta.label === 'string' && meta.label.toUpperCase() === 'LIVE') return true;
+    if (typeof meta.icon?.iconType === 'string' && meta.icon.iconType.toUpperCase() === 'LIVE') return true;
+  }
+  return runsText(row.lengthText).trim().toUpperCase() === 'LIVE';
+}
+
+/**
+ * GRIFFIN: parses a youtube.com plain `WEB` `/next` (`RDAMVM<id>`) watch queue.
+ * Reads only what is present (simpleText title/length, artist without " - Topic",
+ * artwork, videoId), drops live and unplayable rows, flags explicit music-video
+ * titles as `isVideo: true`, and keeps unknown rows as `isVideo: null`.
+ */
+export function parseWebWatchQueue(raw: unknown): Candidate[] {
+  const playlistContents = (
+    raw as { contents?: { twoColumnWatchNextResults?: { playlist?: { playlist?: { contents?: unknown } } } } } | null
+  )?.contents?.twoColumnWatchNextResults?.playlist?.playlist?.contents;
+  const rows = collect(playlistContents ?? raw, 'playlistPanelVideoRenderer');
+  const seen = new Set<string>();
+  const out: Candidate[] = [];
+  for (const row of rows) {
+    if (row.unplayableText != null || isLiveWebPanelRow(row)) continue;
+    const videoId = typeof row.videoId === 'string' ? row.videoId : '';
+    if (!videoId || seen.has(videoId)) continue;
+    const title = runsText(row.title).trim();
+    if (!title) continue;
+    const byline = runsText(row.longBylineText ?? row.shortBylineText)
+      .split('•')[0]
+      ?.trim()
+      .replace(TOPIC_CHANNEL_SUFFIX, '')
+      .trim();
+    const thumbs = (
+      (row.thumbnail as { thumbnails?: { url?: string; width?: number }[] } | undefined)?.thumbnails ?? []
+    )
+      .filter((t): t is { url: string; width?: number } => typeof t?.url === 'string')
+      .sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
+    seen.add(videoId);
+    out.push({
+      track: {
+        videoId,
+        title,
+        artists: byline ? [{ name: byline, id: null }] : [],
+        album: null,
+        durationSec: parseDurationSec(runsText(row.lengthText)),
+        explicit: null,
+        thumbnail: thumbs[0]?.url ?? null,
+        index: null,
+        plays: null,
+      },
+      isVideo: WEB_MV_TITLE.test(title) ? true : null,
+    });
+  }
+  return out;
+}
+
+async function fetchWebRadioFallback(
+  yt: Awaited<ReturnType<typeof getMusicClient>>,
+  videoId: string,
+): Promise<Candidate[]> {
+  // GRIFFIN: keep the fallback anonymous even when signed in (no cookies or account headers).
+  const loggedIn = Boolean((yt as { session?: { logged_in?: boolean } })?.session?.logged_in);
+  const anon = loggedIn ? await getInnertube() : yt;
+  const actions = (
+    anon as { actions?: { execute?: (endpoint: string, args: Record<string, unknown>) => Promise<{ data?: unknown }> } }
+  )?.actions;
+  if (typeof actions?.execute !== 'function') return [];
+  const response = await actions.execute('/next', {
+    videoId,
+    playlistId: `RDAMVM${videoId}`,
+    client: 'WEB',
+    parse: false,
+  });
+  return parseWebWatchQueue(response?.data);
+}
+
 export async function fetchRadio(videoId: string): Promise<Radio> {
   const yt = await getMusicClient();
   const panel = await fetchUpNextPanel(yt, videoId, true);
   const rows = panel.contents;
   const seedCut = rows.flatMap(panelCuts).find((cut) => cut.video_id === videoId);
   const seedIsVideo = seedCut ? isMusicVideo(seedCut) : false;
-  return {
-    candidates: rows
-      .map((raw) => panelCandidate(raw, seedIsVideo, panel.rawExplicitByVideoId))
-      .filter((c): c is Candidate => c !== null),
-    seedIsVideo,
-  };
+  const candidates = rows
+    .map((raw) => panelCandidate(raw, seedIsVideo, panel.rawExplicitByVideoId))
+    .filter((c): c is Candidate => c !== null);
+  // GRIFFIN: YouTube Music first; only when it returns no song besides the seed, try one anonymous youtube.com WEB next.
+  if (!candidates.some((c) => c.track.videoId !== videoId)) {
+    try {
+      const webCandidates = await fetchWebRadioFallback(yt, videoId);
+      if (webCandidates.some((c) => c.track.videoId !== videoId)) {
+        return { candidates: webCandidates, seedIsVideo };
+      }
+    } catch {
+      // Fall back to the original seed-only result.
+    }
+  }
+  return { candidates, seedIsVideo };
 }
 
 /**

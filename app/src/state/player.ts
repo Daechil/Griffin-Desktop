@@ -985,7 +985,6 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   async startRadio(track) {
     const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: track.title }), type: 'radio', id: `RDAMVM${track.videoId}` };
-    const before = get();
     const myRadioToken = ++radioToken;
     const r = remote();
     if (r) {
@@ -994,36 +993,48 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
       if (myRadioToken !== radioToken || !isRemote()) return;
       const extra = extendStation([track], candidates, RADIO_LENGTH, seedIsVideo && !get().preferMusicOnly);
+      if (!extra.length) {
+        trackLog.w("couldn't load the radio: no tracks", track.videoId);
+        throw new Error('no radio tracks');
+      }
       r.playTracks([track, ...extra], 0, get().nowPlaying?.videoId === track.videoId ? r.playhead()?.sec : 0);
       return;
     }
-    if (!before.radioActive && before.queue.length > 0 && before.index >= 0) {
-      radioRestore = { queue: before.queue, index: before.index, canonical };
-    }
-    const alreadyPlaying = before.queue[before.index]?.track.videoId === track.videoId;
-    if (alreadyPlaying) {
-      // The song plays on; the rest of the queue is about to be its station.
-      set({ queue: before.queue.slice(0, before.index + 1), radioActive: true });
-    } else {
-      canonical = null;
-      set({ queue: [asEntry(track, 'context', source)], radioActive: true });
-      void startAt(0);
-    }
-    intent();
+    // GRIFFIN: fetch the station before mutating the queue so an empty or failed radio leaves the current queue untouched.
     try {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
       const now = get();
       // Cancelled or moved on while the station loaded: no longer wanted.
-      if (myRadioToken !== radioToken || !now.radioActive || now.queue[now.index]?.track.videoId !== track.videoId) return;
-      const extra = extendStation(
-        now.queue.map((e) => e.track),
-        candidates,
-        RADIO_LENGTH,
-        seedIsVideo && !musicOnlyActive(),
-      );
-      set({ queue: [...now.queue, ...extra.map((t) => asEntry(t, 'context', source))] });
+      if (myRadioToken !== radioToken || isRemote()) return;
+      const alreadyPlaying = now.queue[now.index]?.track.videoId === track.videoId;
+      const baseTracks = alreadyPlaying ? now.queue.slice(0, now.index + 1).map((e) => e.track) : [track];
+      const extra = extendStation(baseTracks, candidates, RADIO_LENGTH, seedIsVideo && !musicOnlyActive());
+      if (!extra.length) {
+        trackLog.w("couldn't load the radio: no tracks", track.videoId);
+        throw new Error('no radio tracks');
+      }
+      if (!now.radioActive && now.queue.length > 0 && now.index >= 0) {
+        radioRestore = { queue: now.queue, index: now.index, canonical };
+      }
+      if (alreadyPlaying) {
+        // The song plays on; the rest of the queue becomes its station.
+        set({
+          queue: [...now.queue.slice(0, now.index + 1), ...extra.map((t) => asEntry(t, 'context', source))],
+          radioActive: true,
+        });
+      } else {
+        canonical = null;
+        set({
+          queue: [asEntry(track, 'context', source), ...extra.map((t) => asEntry(t, 'context', source))],
+          radioActive: true,
+        });
+        void startAt(0);
+      }
+      intent();
       exhaustedSeeds.delete(track.videoId);
+      autoplayFailureCount = 0;
+      nextAutoplayRetryAt = 0;
       trackLog.i(`radio: ${extra.length} tracks from ${track.title}`, track.videoId);
     } catch (error) {
       trackLog.w(`couldn't load the radio: ${String(error)}`, track.videoId);
@@ -1286,8 +1297,13 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   setAutoplay(autoplay) {
     set({ autoplay });
     saveSettings(get());
-    if (autoplay) void refillAutoplay(true);
-    else {
+    if (autoplay) {
+      // GRIFFIN: toggling AutoPlay on clears the 10-minute empty-seed pause and network backoff.
+      exhaustedSeeds.clear();
+      autoplayFailureCount = 0;
+      nextAutoplayRetryAt = 0;
+      void refillAutoplay(true);
+    } else {
       // Turning it off takes the radio out of what's to come.
       const { queue, index } = get();
       set({ queue: queue.filter((e, i) => i <= index || e.tier !== 'autoplay') });
@@ -1566,6 +1582,8 @@ function afterTrackStarted() {
       index: index - [...played].filter((i) => i < index).length,
     });
   }
+  autoplayFailureCount = 0;
+  nextAutoplayRetryAt = 0;
   void refillAutoplay();
   warmNextAddonSearch();
   scheduleNextPrefetch();
@@ -1754,11 +1772,31 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
 const MAX_QUEUED_AUTOPLAY = 10;
 /** How many songs "Start radio" queues (the phone's radio page). */
 const RADIO_LENGTH = 25;
+/** GRIFFIN: pause an empty seed for 10 minutes instead of dropping it forever or polling every 15s. */
+const EMPTY_SEED_COOLDOWN_MS = 10 * 60_000;
+const AUTOPLAY_FAILURE_MAX_DELAY_MS = 300_000;
 let refilling: Promise<void> | null = null;
 /** The track the last top-up was seeded from, so one track isn't asked about twice. */
 let autoplaySeed: string | null = null;
-/** Seeds that gave nothing new, so the same empty radio isn't asked for again. */
-const exhaustedSeeds = new Set<string>();
+/** Seeds that gave nothing new, mapped to when they may be asked again. */
+const exhaustedSeeds = new Map<string, number>();
+let autoplayFailureCount = 0;
+let nextAutoplayRetryAt = 0;
+
+function isSeedExhausted(id: string, now = Date.now()): boolean {
+  const until = exhaustedSeeds.get(id);
+  if (until === undefined) return false;
+  if (now >= until) {
+    exhaustedSeeds.delete(id);
+    return false;
+  }
+  return true;
+}
+
+function autoplayFailureDelayMs(failures: number): number {
+  const shift = Math.min(Math.max(failures - 1, 0), 5);
+  return Math.min(EMPTY_RETRY_MS * 2 ** shift, AUTOPLAY_FAILURE_MAX_DELAY_MS);
+}
 
 /**
  * [anySeed]: when the playing track's radio has nothing new left, seed from
@@ -1774,9 +1812,10 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
   const playing = queue[index]?.track;
+  const now = Date.now();
   // An addon or disk-only track has no YouTube radio: the latest YouTube track before it seeds instead.
   // GRIFFIN: treat built-in `lossless:` keys identically to `src:` via isAddonKey (P2-8)
-  const seedable = (id: string) => !exhaustedSeeds.has(id) && !isAddonKey(id) && !id.startsWith('disk:');
+  const seedable = (id: string) => !isSeedExhausted(id, now) && !isAddonKey(id) && !id.startsWith('disk:');
   let seed = playing;
   if (seed && !seedable(seed.videoId) && (anySeed || isAddonKey(seed.videoId) || seed.videoId.startsWith('disk:'))) {
     seed = queue
@@ -1784,7 +1823,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       .reverse()
       .find((e) => seedable(e.track.videoId))?.track;
   }
-  if (!playing || !seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
+  if (!playing || !seed || isSeedExhausted(seed.videoId, now)) return Promise.resolve();
   if (!force && autoplaySeed === seed.videoId) return Promise.resolve();
   autoplaySeed = seed.videoId;
   refilling ??= (async () => {
@@ -1804,7 +1843,10 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
         seedIsVideo && !musicOnlyActive(),
       );
       if (!extra.length) {
-        exhaustedSeeds.add(seed.videoId);
+        exhaustedSeeds.set(seed.videoId, Date.now() + EMPTY_SEED_COOLDOWN_MS);
+        autoplayFailureCount = 0;
+        nextAutoplayRetryAt = 0;
+        autoplaySeed = null;
         return;
       }
       const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: seed.title }), type: 'radio', id: `RDAMVM${seed.videoId}` };
@@ -1813,10 +1855,16 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
         autoplaySeed = null;
         return;
       }
+      exhaustedSeeds.delete(seed.videoId);
+      autoplayFailureCount = 0;
+      nextAutoplayRetryAt = 0;
       usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
       trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
     } catch (error) {
       trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
+      // GRIFFIN: keep network failures retryable with growing pauses rather than exhausting the seed.
+      autoplayFailureCount++;
+      nextAutoplayRetryAt = Date.now() + autoplayFailureDelayMs(autoplayFailureCount);
       autoplaySeed = null;
     } finally {
       refilling = null;
@@ -1840,10 +1888,16 @@ function ensureAutoplay() {
   const { autoplay, repeat, queue, index, status } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0 || status !== 'playing' || partyHooks?.inParty()) return;
   if (index + 1 < queue.length || refilling) return;
-  // Only addon rows so far: no YouTube radio to ask for (refillAutoplay's seed).
-  // GRIFFIN: skip AutoPlay radio watchdog when only addon/lossless/disk tracks are queued (P2-8)
-  if (queue.slice(0, index + 1).every((e) => isAddonKey(e.track.videoId) || e.track.videoId.startsWith('disk:'))) return;
   const now = Date.now();
+  // GRIFFIN: stay silent while backing off after a network failure or while every candidate seed is paused/non-YouTube.
+  if (now < nextAutoplayRetryAt) return;
+  if (
+    queue
+      .slice(0, index + 1)
+      .every((e) => isSeedExhausted(e.track.videoId, now) || isAddonKey(e.track.videoId) || e.track.videoId.startsWith('disk:'))
+  ) {
+    return;
+  }
   if (now - lastEmptyRetry < EMPTY_RETRY_MS) return;
   lastEmptyRetry = now;
   trackLog.i('AutoPlay is on but nothing is queued; asking for the radio again', queue[index]?.track.videoId ?? null);
@@ -2648,6 +2702,7 @@ export const connectPlayer = {
       before.queue.length === view.queue.length &&
       // GRIFFIN: rows from somewhere else, another phone too, say so: they are made anew.
       before.queue.every((e, i) => e.track.videoId === view.queue[i]?.videoId && e.source?.title === view.source.title);
+    if (!sameQueue) radioToken++;
     usePlayer.setState({
       queue: sameQueue ? before.queue : view.queue.map((t) => asEntry(t, 'context', view.source)),
       index: view.index,

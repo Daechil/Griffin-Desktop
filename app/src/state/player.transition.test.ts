@@ -17,7 +17,7 @@ const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; onMergeSource?
 const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
-const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }> }));
+const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
 
 vi.mock('@/playback/youtube/engine', () => ({
@@ -43,7 +43,10 @@ vi.mock('@/playback/youtube/engine', () => ({
 vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo: () => {} }));
 vi.mock('@/data/music/api', () => ({
   fetchAudioVersion,
-  fetchRadio: () => (radio.answer = deferred()).promise,
+  fetchRadio: () => {
+    radio.calls++;
+    return (radio.answer = deferred()).promise;
+  },
 }));
 vi.mock('@/playback/automix', () => ({
   analyzer: {},
@@ -579,4 +582,71 @@ it('backfills loaded duration into queue and downloaded metadata for local track
   await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.durationSec).toBe(100));
   expect(usePlayer.getState().queue[0]?.track.durationSec).toBe(100);
   expect(useDownloads.getState().meta['disk:local.mp3']?.track.durationSec).toBe(100);
+});
+
+it('startRadio leaves the queue untouched and rejects when no radio tracks come back', async () => {
+  await playList('a', 'b');
+  const pending = usePlayer.getState().startRadio(track('a'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  // Seed only — no new tracks after deduplication.
+  radio.answer!.resolve({ candidates: [{ track: track('a'), isVideo: false }], seedIsVideo: false });
+  await expect(pending).rejects.toThrow();
+  expect(usePlayer.getState().radioActive).toBe(false);
+  expect(queued()).toEqual(['a', 'b']);
+});
+
+it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and retries after network failures with growing pauses', async () => {
+  let now = Date.now() + 60_000;
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    usePlayer.setState({ autoplay: true });
+    radio.calls = 0;
+    await playList('emptySeed');
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    expect(radio.calls).toBe(1);
+    radio.answer!.resolve({ candidates: [{ track: track('emptySeed'), isVideo: false }], seedIsVideo: false });
+    await settle();
+
+    // 5 minutes later, empty seed is still paused: timeupdate / ensureAutoplay must not ask again.
+    now += 5 * 60_000;
+    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    await settle();
+    expect(radio.calls).toBe(1);
+
+    // Turning AutoPlay off and on clears the 10-minute pause and asks right away.
+    usePlayer.getState().setAutoplay(false);
+    usePlayer.getState().setAutoplay(true);
+    await vi.waitFor(() => expect(radio.calls).toBe(2));
+    // Simulate a network failure — must NOT exhaust the seed permanently.
+    radio.answer!.reject(new Error('offline'));
+    await settle();
+
+    // Before the first 15s backoff elapses, watchdog stays quiet.
+    now += 10_000;
+    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    await settle();
+    expect(radio.calls).toBe(2);
+
+    // At 15s it retries once; fail again -> next backoff grows to 30s.
+    now += 5_000;
+    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    await vi.waitFor(() => expect(radio.calls).toBe(3));
+    radio.answer!.reject(new Error('offline again'));
+    await settle();
+
+    // At +20s (< 30s growing pause), watchdog still waits.
+    now += 20_000;
+    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    await settle();
+    expect(radio.calls).toBe(3);
+
+    // At +30s it retries and succeeds.
+    now += 10_000;
+    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    await vi.waitFor(() => expect(radio.calls).toBe(4));
+    answerRadio('recovered');
+    await vi.waitFor(() => expect(queued()).toEqual(['emptySeed', 'recovered']));
+  } finally {
+    nowSpy.mockRestore();
+  }
 });

@@ -16,10 +16,10 @@ export const PER_ARTIST_LIMIT = 2;
 /** The artist the station was seeded on gets more room, but not the run of it. */
 export const SEED_ARTIST_LIMIT = 4;
 
-/** A radio candidate: a track, and whether it's a music video rather than the catalogue cut. */
+/** A radio candidate: a track, and whether it's a music video rather than the catalogue cut (null when unknown, e.g. youtube.com WEB fallback). */
 export interface Candidate {
   track: Track;
-  isVideo: boolean;
+  isVideo: boolean | null;
 }
 
 const NOISE = new RegExp(
@@ -84,9 +84,14 @@ export function extendStation(
   // A mix pairs most tracks with their music-video upload, titled too
   // differently for any title match. The catalogue cut is what a music app
   // wants — unless a music video is playing, when the station carries on in
-  // pictures. Either way the other kind only stands in when there's nothing else.
+  // pictures. Unknown rows (null, from youtube.com WEB fallback) are preferred
+  // over explicit music videos on audio stations, and stand in on video
+  // stations when no explicit video row is present.
   const wanted = candidates.filter((c) => c.isVideo === preferVideo);
-  const ordered = (wanted.length ? wanted : candidates).map((c) => c.track);
+  const compatible = preferVideo
+    ? candidates.filter((c) => c.isVideo !== false)
+    : candidates.filter((c) => c.isVideo !== true);
+  const ordered = (wanted.length ? wanted : compatible.length ? compatible : candidates).map((c) => c.track);
 
   for (const candidate of ordered) {
     if (out.length >= limit) break;

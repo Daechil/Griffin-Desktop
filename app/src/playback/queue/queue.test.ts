@@ -86,6 +86,17 @@ describe('extendStation (QueueBuilder)', () => {
     const candidates = [song('v1', 'One', 'Pritam, Arijit Singh'), song('v2', 'Two', 'Arijit Singh, Pritam'), { track: { ...track('v3', 'Three'), artists: [{ name: 'Pritam & Arijit Singh', id: null }] }, isVideo: false }];
     expect(ids(extendStation([track('seed', 'Seed', 'Nucleya')], candidates, 10))).toEqual(['v1', 'v2']);
   });
+  it('prefers unknown WEB rows over explicit videos on audio stations, and explicit videos first on video stations', () => {
+    const unknown = (id: string, title: string, artist: string): Candidate => ({ track: track(id, title, artist), isVideo: null });
+    const mixed: Candidate[] = [
+      unknown('u1', 'Last Dance', 'Eve'),
+      video('mv1', 'Night Dancer (MV)', 'imase'),
+      unknown('u2', 'Lion', 'Walkure'),
+    ];
+    expect(ids(extendStation([], mixed, 10, false))).toEqual(['u1', 'u2']);
+    expect(ids(extendStation([], mixed, 10, true))).toEqual(['mv1']);
+    expect(ids(extendStation([], [unknown('u1', 'Last Dance', 'Eve'), unknown('u2', 'Lion', 'Walkure')], 10, true))).toEqual(['u1', 'u2']);
+  });
 });
 
 // Ported from app/src/test/…/QueueSectionsTest.kt ("." user, "~" AutoPlay)
