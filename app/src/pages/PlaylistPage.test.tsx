@@ -202,6 +202,27 @@ describe('downloading a playlist', () => {
     expect(songsToDownload(downloadAlbum.mock.calls[0]![2] as Track[]).map((t) => t.videoId)).toEqual(['c', 'a']);
   });
 
+  it('waits for the saved files to be looked for, and downloads the ones that are gone', async () => {
+    const answers = { b: deferred<boolean>(), c: deferred<boolean>() };
+    exists.mockImplementation((path) => answers[path[0] as 'b' | 'c'].promise);
+    useDownloads.setState({ downloaded: { b: 'b.flac', c: 'c.flac' } });
+    await openWhole();
+    expect(menuItem('모두 다운로드').disabled).toBe(true);
+    // One of them is saved again, elsewhere, before the answer about its old file.
+    exists.mockImplementation(async () => true);
+    await act(async () => setDownloadedEntry('c', 'c2.flac'));
+    await answer(() => {
+      answers.b.resolve(false);
+      answers.c.resolve(false);
+    });
+    expect(useDownloads.getState().downloaded).toEqual({ c: 'c2.flac' });
+    expect(menuItem('모두 다운로드').disabled).toBe(false);
+    await click(menuItem('모두 다운로드'));
+    expect(dialog()!.textContent).toContain('2곡');
+    await press('다운로드');
+    expect(songsToDownload(downloadAlbum.mock.lastCall![2] as Track[]).map((t) => t.videoId)).toEqual(['b', 'a']);
+  });
+
   it('offers no bulk remove once everything is saved', async () => {
     useDownloads.setState({ downloaded: { a: 'a.flac', b: 'b.flac', c: 'c.flac' } });
     await openWhole();

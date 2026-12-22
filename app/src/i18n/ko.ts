@@ -462,6 +462,7 @@ export const ko: Record<I18nKey, string> = {
   'albumActions.downloaded': '다운로드됨',
   'albumActions.remaining': '{total}곡 중 {remaining}곡 남음',
   'albumActions.downloadAll': '모두 다운로드',
+  'albumActions.checkingFiles': '저장된 파일을 확인하고 있어요…',
   'albumActions.downloadConfirmTitle': '모두 다운로드할까요?',
   'albumActions.downloadConfirmBody': '“{title}”에서 아직 받지 않은 {count}곡을 다운로드해요.',
   'albumActions.downloadConfirmBodyOne': '“{title}”에서 아직 받지 않은 1곡을 다운로드해요.',

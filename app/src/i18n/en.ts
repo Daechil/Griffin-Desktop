@@ -460,6 +460,7 @@ export const en = {
   'albumActions.downloaded': 'Downloaded',
   'albumActions.remaining': '{remaining} of {total} remaining',
   'albumActions.downloadAll': 'Download all',
+  'albumActions.checkingFiles': 'Checking saved files…',
   'albumActions.downloadConfirmTitle': 'Download all?',
   'albumActions.downloadConfirmBody': '{count} songs from “{title}” that you don’t have yet will be downloaded.',
   'albumActions.downloadConfirmBodyOne': '1 song from “{title}” that you don’t have yet will be downloaded.',

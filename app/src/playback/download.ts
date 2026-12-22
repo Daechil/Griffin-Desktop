@@ -163,7 +163,8 @@ export async function verifyDownloadedTrack(videoId: string): Promise<void> {
   const savedPath = useDownloads.getState().downloaded[videoId];
   if (!savedPath || !desktop?.downloads?.exists) return;
   const stillThere = await desktop.downloads.exists(savedPath).catch(() => true);
-  if (!stillThere) setDownloadedEntry(videoId, null);
+  // GRIFFIN: saved again meanwhile: that file is another one.
+  if (!stillThere && useDownloads.getState().downloaded[videoId] === savedPath) setDownloadedEntry(videoId, null);
 }
 
 /** Removes multiple downloaded tracks and their lyrics/animated-art sidecars cleanly. */

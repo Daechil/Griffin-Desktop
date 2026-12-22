@@ -160,17 +160,21 @@ function AlbumDownloadMenuRow({
   const remainingCount = songsToDownload(uniqueTracks, { downloaded, active }).length;
 
   // GRIFFIN: each saved file is looked for once while the menu is open, and not before the list is whole.
-  const verified = useRef(new Set<string>());
+  // The download waits for the answers: a file that is gone is one more song to save.
+  const asked = useRef(new Set<string>());
+  const [checked, setChecked] = useState<ReadonlySet<string>>(asked.current);
   const settled = !incomplete && !batch;
   useEffect(() => {
     if (!settled) return;
-    for (const { videoId } of uniqueTracks) {
-      const path = downloaded[videoId];
-      if (!path || verified.current.has(path)) continue;
-      verified.current.add(path);
-      void verifyDownloadedTrack(videoId);
-    }
+    const fresh = uniqueTracks.filter(({ videoId }) => videoId in downloaded && !asked.current.has(downloaded[videoId]!));
+    if (!fresh.length) return;
+    const paths = fresh.map(({ videoId }) => downloaded[videoId]!);
+    for (const path of paths) asked.current.add(path);
+    void Promise.all(fresh.map(({ videoId }) => verifyDownloadedTrack(videoId))).then(() =>
+      setChecked((before) => new Set([...before, ...paths])),
+    );
   }, [uniqueTracks, downloaded, settled]);
+  const checking = uniqueTracks.some(({ videoId }) => videoId in downloaded && !checked.has(downloaded[videoId]!));
 
   useEffect(() => {
     if (batch) {
@@ -244,8 +248,14 @@ function AlbumDownloadMenuRow({
   return (
     <MenuItem
       icon={<DownloadIcon size={17} />}
-      description={remainingCount > 0 && remainingCount < uniqueTracks.length ? t('albumActions.remaining', { remaining: remainingCount, total: uniqueTracks.length }) : null}
-      disabled={remainingCount === 0}
+      description={
+        checking
+          ? t('albumActions.checkingFiles')
+          : remainingCount > 0 && remainingCount < uniqueTracks.length
+            ? t('albumActions.remaining', { remaining: remainingCount, total: uniqueTracks.length })
+            : null
+      }
+      disabled={checking || remainingCount === 0}
       onSelect={() => onDownload(uniqueTracks)}
     >
       {uniqueTracks.length > 0 && remainingCount === 0 ? t('albumActions.downloading') : t('albumActions.downloadAll')}
