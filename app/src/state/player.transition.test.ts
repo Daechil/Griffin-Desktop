@@ -866,6 +866,90 @@ describe('user rows queued while a radio loads or runs', () => {
     const finalIds = usePlayer.getState().queue.map((e) => e.entryId);
     expect(new Set(finalIds).size).toBe(finalIds.length);
   });
+
+  it('D1: in a party, reverting or stopping radio does not double party rows while keeping a listener-added row once', async () => {
+    enterParty();
+    void partyPlayer.load([track('a'), track('u1'), track('u2')], ['user', 'user', 'user'], 0, 0, true);
+    (await loading('a')).answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
+
+    // 1) Empty radio revert after partySync re-attaches upcoming party rows with fresh entryIds
+    const pending = usePlayer.getState().startRadio(track('x'));
+    (await loading('x')).answer();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    partyPlayer.setUpcoming([track('u1'), track('u2')], ['user', 'user']);
+    usePlayer.getState().playNext([track('n1')]);
+    radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+    await expect(pending).rejects.toThrow();
+
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['x', 'n1', 'u1', 'u2']);
+
+    // 2) stopRadio in a party after station loads
+    void partyPlayer.load([track('a'), track('u1'), track('u2')], ['user', 'user', 'user'], 0, 0, true);
+    (await loading('a')).answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.videoId).toBe('a'));
+    radio.answer = null;
+    const loaded = usePlayer.getState().startRadio(track('y'));
+    (await loading('y')).answer();
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    partyPlayer.setUpcoming([track('u1'), track('u2')], ['user', 'user']);
+    answerRadio('r1');
+    await loaded;
+    usePlayer.getState().playNext([track('n2')]);
+
+    usePlayer.getState().stopRadio();
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['y', 'n2', 'u1', 'u2']);
+  });
+});
+
+it('D2: a phone queue change while a remote startRadio loads does not cancel it, while handOver during a local load does', async () => {
+  const playTracks = vi.fn<(tracks: Track[], startIndex: number, startSec?: number) => boolean>(() => true);
+  setRemoteHooks({
+    active: () => true,
+    playTracks,
+    playhead: () => ({ sec: 0, paused: false }),
+  } as never);
+  const view = { index: 0, nowPlaying: null, status: 'playing' as const, volume: 1, repeat: 'off' as const, shuffle: false };
+  connectPlayer.mirror({ ...view, queue: [track('p1'), track('p2')], source: { title: 'Phone', type: 'other' } });
+
+  const remoteRadio = usePlayer.getState().startRadio(track('p1'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  // Phone queue changes while fetchRadio is still in flight (e.g. phone AutoPlay top-up).
+  connectPlayer.mirror({ ...view, queue: [track('p1'), track('p2'), track('p3')], source: { title: 'Phone', type: 'other' } });
+  answerRadio('r1');
+  await remoteRadio;
+  expect(playTracks).toHaveBeenCalledTimes(1);
+  expect(playTracks.mock.calls[0]?.[0].map((t) => t.videoId)).toEqual(['p1', 'r1']);
+
+  // Local radio load cancelled when handOver moves playback to a phone.
+  setRemoteHooks(null);
+  radio.answer = null;
+  await playList('a', 'b');
+  const localRadio = usePlayer.getState().startRadio(track('a'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  connectPlayer.handOver();
+  connectPlayer.mirror({ ...view, queue: [track('p1')], source: { title: 'Phone', type: 'other' } });
+  answerRadio('r2');
+  await expect(localRadio).resolves.toBeUndefined();
+  expect(usePlayer.getState().radioActive).toBe(false);
+  expect(queued()).toEqual(['p1']);
+});
+
+it('P3-2: Prefer Music Only converting the seed while startRadio loads still appends the station', async () => {
+  fetchAudioVersion.mockResolvedValue(track('x_audio'));
+  await playList('a', 'b');
+  usePlayer.setState({ preferMusicOnly: true });
+
+  const pending = usePlayer.getState().startRadio(track('x_video'));
+  (await loading('x_audio')).answer();
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  answerRadio('r1');
+  await pending;
+
+  expect(usePlayer.getState().radioActive).toBe(true);
+  expect(queued()).toEqual(['x_audio', 'r1']);
 });
 
 it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and retries after network failures with growing pauses', async () => {

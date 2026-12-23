@@ -635,13 +635,9 @@ export async function fetchRadio(videoId: string): Promise<Radio> {
     .filter((c): c is Candidate => c !== null);
   // GRIFFIN: YouTube Music first; only when it returns no song besides the seed, try one anonymous youtube.com WEB next.
   if (!candidates.some((c) => c.track.videoId !== videoId)) {
-    try {
-      const webCandidates = await fetchWebRadioFallback(yt, videoId);
-      if (webCandidates.some((c) => c.track.videoId !== videoId)) {
-        return { candidates: webCandidates, seedIsVideo };
-      }
-    } catch {
-      // Fall back to the original seed-only result.
+    const webCandidates = await fetchWebRadioFallback(yt, videoId);
+    if (webCandidates.some((c) => c.track.videoId !== videoId)) {
+      return { candidates: webCandidates, seedIsVideo };
     }
   }
   return { candidates, seedIsVideo };

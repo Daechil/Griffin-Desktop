@@ -774,12 +774,15 @@ export function isMusicOnlyCutCompatible(source: Pick<Track, 'videoId' | 'explic
   return true;
 }
 
+let musicApiPromise: Promise<typeof import('@/data/music/api')> | null = null;
+const loadMusicApi = () => (musicApiPromise ??= import('@/data/music/api'));
+
 /** The catalogue cut of [videoId], through the same cached lookup the player menu uses. */
 function musicOnlyCut(videoId: string, sourceExplicit: boolean | null): Promise<Track | null> {
   return Promise.race([
     queryClient.fetchQuery({
       queryKey: ['music', 'audio-version', videoId, sourceExplicit ?? 'unknown'],
-      queryFn: async () => (await import('@/data/music/api')).fetchAudioVersion(videoId, sourceExplicit),
+      queryFn: async () => (await loadMusicApi()).fetchAudioVersion(videoId, sourceExplicit),
       staleTime: Infinity,
       retry: 0,
     }),
@@ -991,7 +994,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const r = remote();
     if (r) {
       // GRIFFIN: the phone plays it: sent once the whole station is known, as a queue there is only ever replaced.
-      const { fetchRadio } = await import('@/data/music/api');
+      const { fetchRadio } = await loadMusicApi();
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
       if (myRadioToken !== radioToken || !isRemote()) return;
       const extra = extendStation([track], candidates, RADIO_LENGTH, seedIsVideo && !get().preferMusicOnly);
@@ -1011,25 +1014,29 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       radioRestore = prevSnapshot;
     }
     const alreadyPlaying = before.queue[before.index]?.track.videoId === track.videoId;
+    let seedEntryId: string;
     if (alreadyPlaying) {
       // The song plays on; the rest of the queue is about to be its station.
+      seedEntryId = before.queue[before.index]!.entryId;
       set({ queue: before.queue.slice(0, before.index + 1), radioActive: true });
     } else {
       canonical = null;
-      set({ queue: [asEntry(track, 'context', source)], radioActive: true });
+      const seedEntry = asEntry(track, 'context', source);
+      seedEntryId = seedEntry.entryId;
+      set({ queue: [seedEntry], radioActive: true });
       void startAt(0);
     }
     intent();
     const stillWanted = () => {
       const now = get();
-      return myRadioToken === radioToken && now.radioActive && now.queue[now.index]?.track.videoId === track.videoId;
+      return myRadioToken === radioToken && now.radioActive && now.queue[now.index]?.entryId === seedEntryId;
     };
     const revert = () => {
       radioRestore = prevRadioRestore;
       restoreQueueFromRadio(prevSnapshot, prevRadioActive);
     };
     try {
-      const { fetchRadio } = await import('@/data/music/api');
+      const { fetchRadio } = await loadMusicApi();
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
       // Cancelled or moved on while the station loaded: no longer wanted.
       if (!stillWanted()) return;
@@ -1416,7 +1423,7 @@ function fitCanonical(
 function restoreQueueFromRadio(saved: RadioSnapshot | null, radioActive: boolean): void {
   const { queue, index, nowPlaying, shuffle } = usePlayer.getState();
   const current = index >= 0 ? (queue[index] ?? null) : null;
-  const addedUser = index >= 0 ? queue.slice(index + 1).filter((e) => e.tier === 'user') : [];
+  const addedUser = index >= 0 ? queue.slice(index + 1).filter((e) => e.tier === 'user' && e.source !== PARTY_SOURCE) : [];
 
   if (saved && saved.queue.length > 0) {
     const byEntry = current ? saved.queue.findIndex((e) => e.entryId === current.entryId) : -1;
@@ -1901,7 +1908,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   autoplaySeed = seed.videoId;
   refilling ??= (async () => {
     try {
-      const { fetchRadio } = await import('@/data/music/api');
+      const { fetchRadio } = await loadMusicApi();
       const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
       if (!canExtendQueue()) {
         autoplaySeed = null;
@@ -2775,7 +2782,6 @@ export const connectPlayer = {
       before.queue.length === view.queue.length &&
       // GRIFFIN: rows from somewhere else, another phone too, say so: they are made anew.
       before.queue.every((e, i) => e.track.videoId === view.queue[i]?.videoId && e.source?.title === view.source.title);
-    if (!sameQueue) radioToken++;
     usePlayer.setState({
       queue: sameQueue ? before.queue : view.queue.map((t) => asEntry(t, 'context', view.source)),
       index: view.index,

@@ -622,15 +622,26 @@ describe('fetchRadio WEB fallback and parseWebWatchQueue', () => {
     expect(radio.candidates.length).toBeGreaterThan(1);
   });
 
-  it('returns the original seed-only result when WEB fallback fails or is empty', async () => {
+  it('returns the original seed-only result when WEB fallback succeeds with no non-seed tracks', async () => {
     const execute = vi
       .fn()
       .mockResolvedValueOnce({ data: musicSeedOnly })
-      .mockRejectedValueOnce(new Error('network error'));
+      .mockResolvedValueOnce({ data: { contents: {} } });
     mocks.getMusicClient.mockResolvedValue({ session: { logged_in: false }, actions: { execute } });
 
     const radio = await fetchRadio('gPdua5JqBgw');
     expect(execute).toHaveBeenCalledTimes(2);
     expect(radio.candidates.map((c) => c.track.videoId)).toEqual(['gPdua5JqBgw']);
+  });
+
+  it('rejects when WEB fallback fails so AutoPlay backs off instead of cooling down', async () => {
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce({ data: musicSeedOnly })
+      .mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+    mocks.getMusicClient.mockResolvedValue({ session: { logged_in: false }, actions: { execute } });
+
+    await expect(fetchRadio('gPdua5JqBgw')).rejects.toThrow('HTTP 403 Forbidden');
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 });
