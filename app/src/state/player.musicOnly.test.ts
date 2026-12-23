@@ -55,6 +55,38 @@ describe('Prefer Music Only', () => {
     expect(metaOf(entry.track)).toMatchObject({ title: 'Song', artist: 'Catalogue Artist', album: 'Catalogue Album', durationSec: 201 });
   });
 
+  describe('a radio song', () => {
+    const cut = track({
+      videoId: 'radio-cut',
+      title: 'Song',
+      artists: [{ name: 'Singer', id: 'a2' }],
+      album: { name: 'Album', id: 'al2' },
+      thumbnail: 'https://example.test/cover.jpg',
+    });
+    const convert = async (entryId: string, artists: Track['artists'], radioOf: string) => {
+      fetchAudioVersion.mockResolvedValue(cut);
+      const video = track({ videoId: `${entryId}-video`, title: 'Singer - Song M/V', artists, thumbnail: 'https://example.test/video.jpg' });
+      const source = { title: 'Radio', type: 'radio' as const, id: `RDAMVM${radioOf}` };
+      usePlayer.setState({ queue: [{ entryId, track: video, tier: 'context', source }], index: 0, status: 'idle' });
+      usePlayer.getState().setPreferMusicOnly(true);
+      await vi.waitFor(() => expect(usePlayer.getState().queue[0]!.track.videoId).toBe('radio-cut'));
+      return usePlayer.getState().queue[0]!;
+    };
+
+    it('that names only its uploader takes the recording’s credits and cover', async () => {
+      const entry = await convert('web', [{ name: 'Some Label', id: null }], 'seed');
+      expect(entry.track).toEqual(cut);
+      expect(entry.aliasVideoIds).toEqual(['web-video']);
+    });
+
+    it('from YouTube Music, or the one the radio was started from, keeps its own', async () => {
+      const listed = await convert('listed', [{ name: 'Singer', id: 'a1' }], 'seed');
+      expect(listed.track.title).toBe('Singer - Song M/V');
+      const picked = await convert('picked', [{ name: 'Some Label', id: null }], 'picked-video');
+      expect(picked.track.artists[0]!.name).toBe('Some Label');
+    });
+  });
+
   it('leaves the length unknown rather than match the song by the video’s', async () => {
     fetchAudioVersion.mockResolvedValue(track({ videoId: 'audio-no-length', title: 'Song' }));
     usePlayer.setState({

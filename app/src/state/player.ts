@@ -838,7 +838,19 @@ function convertMusicOnly(at: number): Promise<void> {
       // GRIFFIN: upstream BitChord-PC d84c11a3 + 5c1382e9 — the row the listener picked keeps
       // its title, artists, album and artwork; the catalogue cut gives the id and the length
       // (and whatever the row lacks). `matchAs` keeps the cut's credits for source lookups only.
-      const track: Track = {
+      // A radio song from youtube.com's own list (fetchRadio's fallback) names only its uploader, and nobody
+      // picked it: it takes the cut's credits whole.
+      const uploaderOnly =
+        now.source?.type === 'radio' &&
+        now.source.id !== `RDAMVM${videoId}` &&
+        !now.track.album &&
+        now.track.artists.every((a) => !a.id);
+      const track: Track = uploaderOnly ? {
+        ...compatibleCut,
+        index: now.track.index,
+        plays: now.track.plays,
+        thumbnail: compatibleCut.thumbnail ?? now.track.thumbnail,
+      } : {
         ...now.track,
         videoId: compatibleCut.videoId,
         title: now.track.title || compatibleCut.title,
