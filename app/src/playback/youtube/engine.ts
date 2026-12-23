@@ -51,7 +51,6 @@ import {
 } from '@/addons/upgrade';
 import { getInnertube, getSignedInnertube } from './innertube';
 import { premiumRouteActive } from './premium';
-export { resolverSessionEpoch } from './resolver';
 import {
   CLIENT_ATTEMPTS,
   usesWebPo,

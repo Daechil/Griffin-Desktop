@@ -389,8 +389,17 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       if (nowPlaying && status === 'paused') void prefetchRestoredTrack();
     });
 
+    // Retry a startup network failure once the browser comes back online, while the user has not acted yet.
+    const onOnline = () => {
+      if (cancelled || userInteractedRef.current) return;
+      const { nowPlaying, status } = usePlayer.getState();
+      if (nowPlaying && status === 'paused') void prefetchRestoredTrack();
+    };
+    window.addEventListener('online', onOnline);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
       saveNow();
       unsub();
       unsubSeek();
@@ -474,9 +483,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
           .catch(() => undefined);
       }
       const canRadio = Boolean(videoId && !isAddonKey(videoId));
-      const radioActive = Boolean(
-        canRadio && (s.radioActive || s.queue[s.index]?.source?.type === 'radio'),
-      );
+      const radioActive = Boolean(canRadio && s.radioActive);
       playbackApi.updateTray?.({
         hasTrack: s.nowPlaying !== null,
         playing: s.status === 'playing' || s.status === 'buffering',
@@ -557,7 +564,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
         const track = trackFromNowPlaying();
         // GRIFFIN: block YouTube radio seeding for built-in `lossless:` keys too (P2-8)
         if (!track || isAddonKey(track.videoId)) return;
-        const radioOn = player.radioActive || player.queue[player.index]?.source?.type === 'radio';
+        const radioOn = player.radioActive;
         if (radioOn) {
           player.stopRadio();
           return;
@@ -671,7 +678,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
 
     if (authReady) {
       const identity = signedIn ? `in:${activeId ?? 'unknown'}` : 'out';
-      if (lastAuthIdentityRef.current !== null && lastAuthIdentityRef.current !== identity) {
+      if (lastAuthIdentityRef.current !== identity) {
         clearUnplayablePrefetch();
       }
       lastAuthIdentityRef.current = identity;

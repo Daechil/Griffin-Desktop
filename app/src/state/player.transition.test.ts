@@ -19,12 +19,10 @@ const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement;
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
-const sessionState = vi.hoisted(() => ({ epoch: 0 }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
 const lookupLyrics = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null));
 
 vi.mock('@/playback/youtube/engine', () => ({
-  resolverSessionEpoch: () => sessionState.epoch,
   YouTubeEngine: class {
     constructor(readonly audio: HTMLAudioElement) {
       engines.push(this);
@@ -68,7 +66,7 @@ vi.mock('@/playback/automix', () => ({
   },
 }));
 
-const { connectPlayer, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
+const { clearUnplayablePrefetch, connectPlayer, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -1161,7 +1159,7 @@ it('skips repeated prefetchRestoredTrack after UnplayableError, but allows Play,
   expect(loads.length).toBe(0);
   await repeat2;
 
-  sessionState.epoch++;
+  clearUnplayablePrefetch();
   const p2Retry = prefetchRestoredTrack();
   (await loading('badRestored2')).answer();
   await p2Retry;
@@ -1175,6 +1173,65 @@ it('skips repeated prefetchRestoredTrack after UnplayableError, but allows Play,
   const pFlaky2 = prefetchRestoredTrack();
   (await loading('flakyRestored')).answer();
   await pFlaky2;
+
+  // 6. An UnplayableError from an in-flight prefetch whose session was cleared before failure is not remembered (D)
+  restoreLastPlayback({ track: track('raceRestored'), positionSec: 5, source, replace: true });
+  const pRace = prefetchRestoredTrack();
+  const raceLoad = await loading('raceRestored');
+  clearUnplayablePrefetch();
+  raceLoad.fail(unplayableErr());
+  await pRace;
+  const pRaceRetry = prefetchRestoredTrack();
+  (await loading('raceRestored')).answer();
+  await pRaceRetry;
+});
+
+it('C: surfaces error state when Play was pressed during an in-flight prefetch that fails, unless superseded or moved to another song', async () => {
+  queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+
+  // 1. Pressing Play while prefetch runs -> failure sets status:'error' with error.message (same as startAt), and a second Play retries
+  restoreLastPlayback({ track: track('cPrefetch1'), positionSec: 12, source, replace: true });
+  const p1 = prefetchRestoredTrack();
+  const l1 = await loading('cPrefetch1');
+  usePlayer.getState().togglePlay();
+  expect(usePlayer.getState().status).toBe('loading');
+  l1.fail(new Error('network boom'));
+  await p1;
+  expect(usePlayer.getState().status).toBe('error');
+  expect(usePlayer.getState().error).toBe('network boom');
+
+  // Pressing Play again retries via startAt and succeeds
+  usePlayer.getState().togglePlay();
+  (await loading('cPrefetch1')).answer();
+  await settle();
+  expect(usePlayer.getState().error).toBeNull();
+
+  // 2. SupersededError on a startPlay prefetch must NOT overwrite state with error
+  restoreLastPlayback({ track: track('cPrefetch2'), positionSec: 5, source, replace: true });
+  const p2 = prefetchRestoredTrack();
+  const l2 = await loading('cPrefetch2');
+  usePlayer.getState().togglePlay();
+  expect(usePlayer.getState().status).toBe('loading');
+  l2.fail(Object.assign(new Error('superseded'), { name: 'SupersededError' }));
+  await p2;
+  expect(usePlayer.getState().status).not.toBe('error');
+
+  // 3. Moving to another song while prefetch fails must NOT overwrite the new song with error
+  restoreLastPlayback({ track: track('cPrefetch3'), positionSec: 5, source, replace: true });
+  const p3 = prefetchRestoredTrack();
+  const l3 = await loading('cPrefetch3');
+  usePlayer.getState().togglePlay();
+  expect(usePlayer.getState().status).toBe('loading');
+  // User starts playing another song before l3 fails
+  usePlayer.getState().playTrack(track('otherSong3'), source);
+  const otherLoad = await loading('otherSong3');
+  otherLoad.answer();
+  await settle();
+  l3.fail(new Error('late prefetch failure'));
+  await p3;
+  expect(usePlayer.getState().nowPlaying?.videoId).toBe('otherSong3');
+  expect(usePlayer.getState().status).not.toBe('error');
+  expect(usePlayer.getState().error).toBeNull();
 });
 
 it('updates the playing entry source to the radio without reloading, and restores the old playlist source on stop, empty, or error', async () => {

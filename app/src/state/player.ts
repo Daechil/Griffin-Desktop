@@ -223,14 +223,15 @@ export function isRestoredPlayback(): boolean {
 /** Background prefetch state for a restored/synced track before the user clicks Play. */
 let prefetching: { token: number; videoId: string; startPlay: boolean; seekToSec: number | null } | null = null;
 let prefetchedVideoId: string | null = null;
-/** Last restored track that failed prefetch with a lasting UnplayableError, scoped to the resolver session. */
-let unplayablePrefetch: { videoId: string; sessionEpoch: number } | null = null;
-let readResolverSessionEpoch: (() => number) | null = null;
+/** Last restored track that failed prefetch with a lasting UnplayableError in the current prefetch session. */
+let unplayablePrefetch: string | null = null;
+let prefetchSession = 0;
 let applyingPrefetch = false;
 
 /** Clears the cached lasting prefetch failure so a changed session (sign-in/out/account switch) can try again. */
 export function clearUnplayablePrefetch(): void {
   unplayablePrefetch = null;
+  prefetchSession++;
 }
 
 /** Background read-ahead of the next upcoming track onto the spare deck while the front track plays. */
@@ -382,15 +383,7 @@ function getDecks(): Promise<Deck[]> {
   decksPromise ??= (async () => {
     // Shaka, YouTube.js and googlevideo are the heavy part of the app; they
     // load on the first play, not with the page (prompt §3).
-    const engineMod = await import('@/playback/youtube/engine');
-    const { YouTubeEngine } = engineMod;
-    try {
-      if (Object.hasOwn(engineMod, 'resolverSessionEpoch') && typeof engineMod.resolverSessionEpoch === 'function') {
-        readResolverSessionEpoch = engineMod.resolverSessionEpoch;
-      }
-    } catch {
-      // Mocked engine modules without resolverSessionEpoch fall back to clearUnplayablePrefetch().
-    }
+    const { YouTubeEngine } = await import('@/playback/youtube/engine');
     decks = [0, 1].map((n) => {
       const audio = new Audio();
       audio.preload = 'auto';
@@ -2950,11 +2943,11 @@ export async function prefetchRestoredTrack(): Promise<void> {
   if (!nowPlaying || index < 0 || status !== 'paused' || (!extensionReady() && !hasLocalDownload(nowPlaying.videoId))) return;
   let entry = queue[index];
   if (!entry || entry.track.videoId !== nowPlaying.videoId) return;
-  const sessionEpoch = readResolverSessionEpoch?.() ?? 0;
+  const session = prefetchSession;
   if (
     prefetchedVideoId === entry.track.videoId ||
     prefetching?.videoId === entry.track.videoId ||
-    (unplayablePrefetch?.videoId === entry.track.videoId && unplayablePrefetch.sessionEpoch === sessionEpoch)
+    unplayablePrefetch === entry.track.videoId
   ) {
     return;
   }
@@ -3027,9 +3020,20 @@ export async function prefetchRestoredTrack(): Promise<void> {
     convertNextMusicOnly();
     if (shouldPlay && !partyHooks?.shouldDeferPlay()) syncAutomix();
   } catch (error) {
-    if (prefetching === job) prefetching = null;
-    if (error instanceof Error && error.name === 'UnplayableError') {
-      unplayablePrefetch = { videoId: entry.track.videoId, sessionEpoch: readResolverSessionEpoch?.() ?? 0 };
+    const isActiveJob = prefetching === job;
+    if (isActiveJob) prefetching = null;
+    const isSuperseded = token !== loadToken || (error instanceof Error && error.name === 'SupersededError');
+    if (
+      isActiveJob &&
+      job.startPlay &&
+      !isSuperseded &&
+      usePlayer.getState().nowPlaying?.videoId === entry.track.videoId
+    ) {
+      const message = error instanceof Error ? error.message : String(error);
+      usePlayer.setState({ status: 'error', error: message });
+    }
+    if (session === prefetchSession && error instanceof Error && error.name === 'UnplayableError') {
+      unplayablePrefetch = entry.track.videoId;
     }
     if (!(error instanceof Error && error.name === 'SupersededError')) {
       trackLog.d(`prefetch skipped: ${String(error)}`, entry.track.videoId);

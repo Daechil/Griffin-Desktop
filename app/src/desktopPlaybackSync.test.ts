@@ -50,6 +50,46 @@ const navigateSpy = vi.fn();
 const thumbarActionListeners = new Set<
   (action: 'toggleShuffle' | 'previous' | 'togglePlay' | 'next' | 'cycleRepeat') => void
 >();
+const engineLoads: {
+  videoId: string;
+  signed: boolean;
+  fail: (e: Error) => void;
+  ok: () => void;
+}[] = [];
+
+vi.mock('@/playback/youtube/engine', () => ({
+  YouTubeEngine: class {
+    constructor(readonly audio: HTMLAudioElement) {}
+    load(videoId: string) {
+      return new Promise((resolve, reject) => {
+        engineLoads.push({
+          videoId,
+          signed: authStatusMock.state === 'ready' && authStatusMock.auth.signedIn,
+          fail: reject,
+          ok: () =>
+            resolve({
+              videoId,
+              title: videoId,
+              author: 'Test Artist',
+              durationSec: 200,
+              thumbnails: [],
+              client: 'test',
+              format: 'opus',
+              stream: {},
+              loudnessDb: null,
+            }),
+        });
+      });
+    }
+    stop = async () => {};
+    isExclusiveActive = () => false;
+    isPaused = () => true;
+    promotePrefetched = () => {};
+    seekControl = () => {};
+    durationSec = () => 200;
+    currentTimeSec = () => 0;
+  },
+}));
 
 vi.mock('@/desktop', () => ({
   desktopSettingsKey: ['desktop', 'settings'],
@@ -1025,5 +1065,276 @@ describe('useDesktopPlaybackSync', () => {
     unsub();
     expect(spy.mock.calls.length).toBe(callsAfterRestore);
     spy.mockRestore();
+  });
+
+  it('A: tray radio stays off after restarting from a playing-track radio and one press starts radio again', async () => {
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    localPlaybackMock = async () => null;
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    const playlistSource = { title: 'My Playlist', type: 'playlist' as const, id: 'PL_ORIG' };
+    await act(async () => {
+      usePlayer.setState({
+        queue: [{ entryId: 'e-pl-1', track: song, tier: 'context', source: playlistSource }],
+        index: 0,
+        status: 'playing',
+        radioActive: false,
+        nowPlaying: {
+          videoId: song.videoId,
+          title: song.title,
+          artist: 'Test Artist',
+          artworkUrl: null,
+          durationSec: 200,
+          streamInfo: null,
+          stream: null,
+        },
+      });
+    });
+
+    // Start radio from the playing playlist song -> tray lights up.
+    await act(async () => {
+      await usePlayer.getState().startRadio(song);
+    });
+    expect(usePlayer.getState().radioActive).toBe(true);
+    expect(trayUpdates.at(-1)).toMatchObject({ canRadio: true, radioActive: true });
+
+    // Pause so the snapshot with the radio source is persisted, then simulate a full restart.
+    await act(async () => {
+      usePlayer.setState({ status: 'paused' });
+    });
+    const persistedSnap = savedSnapshots.at(-1) as { source: { type: string } };
+    expect(persistedSnap.source?.type).toBe('radio');
+
+    act(() => root.unmount());
+    container.remove();
+    trayUpdates.length = 0;
+    usePlayer.setState({ queue: [], index: -1, nowPlaying: null, status: 'idle', radioActive: false });
+    localPlaybackMock = async () => persistedSnap;
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.videoId).toBe(song.videoId));
+
+    // After restart, radioActive is false even though the saved source has type 'radio'.
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(usePlayer.getState().queue[0]?.source?.type).toBe('radio');
+    expect(trayUpdates.at(-1)).toMatchObject({ canRadio: true, radioActive: false });
+
+    // First tray press starts radio and lights the tray; second press stops it.
+    const calls: Array<'start' | 'stop'> = [];
+    const { startRadio: origStartRadio, stopRadio: origStopRadio } = usePlayer.getState();
+    usePlayer.setState({
+      startRadio: (t) => {
+        calls.push('start');
+        return origStartRadio(t);
+      },
+      stopRadio: () => {
+        calls.push('stop');
+        origStopRadio();
+      },
+    });
+    try {
+      await act(async () => {
+        for (const listener of trayActionListeners) listener('startRadio');
+      });
+      await vi.waitFor(() => expect(usePlayer.getState().radioActive).toBe(true));
+      expect(calls).toEqual(['start']);
+      expect(trayUpdates.at(-1)).toMatchObject({ canRadio: true, radioActive: true });
+
+      await act(async () => {
+        for (const listener of trayActionListeners) listener('startRadio');
+      });
+      expect(calls).toEqual(['start', 'stop']);
+      expect(usePlayer.getState().radioActive).toBe(false);
+      expect(trayUpdates.at(-1)).toMatchObject({ canRadio: true, radioActive: false });
+    } finally {
+      usePlayer.setState({ startRadio: origStartRadio, stopRadio: origStopRadio });
+    }
+  });
+
+  it('B: clears an anonymous UnplayableError prefetch verdict on first signed-in auth resolution and retries', async () => {
+    engineLoads.length = 0;
+    playerModule.clearUnplayablePrefetch();
+    const ageTrack: Track = { ...song, videoId: 'ageGateB001', title: 'Age Gated B' };
+    authStatusMock = { state: 'checking' };
+    queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+    localPlaybackMock = async () => ({
+      accountId: '0:own',
+      track: ageTrack,
+      positionSec: 15,
+      durationSec: 200,
+      source: null,
+      savedAt: 1000,
+    });
+    ytHistoryMock = async () => ageTrack;
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(1));
+    expect(engineLoads[0]!.signed).toBe(false);
+
+    const err = Object.assign(new Error('Sign in to confirm your age'), { name: 'UnplayableError' });
+    await act(async () => {
+      engineLoads[0]!.fail(err);
+      await Promise.resolve();
+    });
+
+    authStatusMock = { state: 'ready', auth: { signedIn: true, active: { id: '0:own' } } };
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 2 }));
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(2));
+    expect(engineLoads[1]!.signed).toBe(true);
+    await act(async () => {
+      engineLoads[1]!.ok();
+      await Promise.resolve();
+    });
+  });
+
+  it('D: ignores an in-flight anonymous UnplayableError when sign-in settles before history answers', async () => {
+    engineLoads.length = 0;
+    playerModule.clearUnplayablePrefetch();
+    const ageTrack: Track = { ...song, videoId: 'ageGateD001', title: 'Age Gated D' };
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+    localPlaybackMock = async () => ({
+      accountId: '0:own',
+      track: ageTrack,
+      positionSec: 15,
+      durationSec: 200,
+      source: null,
+      savedAt: 1000,
+    });
+    let resolveHistory!: (t: Track | null) => void;
+    ytHistoryMock = () =>
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      });
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(1));
+
+    // Sign-in settles while the anonymous prefetch is still in flight.
+    authStatusMock = { state: 'ready', auth: { signedIn: true, active: { id: '0:own' } } };
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 2 }));
+    });
+
+    // The older anonymous attempt fails with UnplayableError before history resolves.
+    const err = Object.assign(new Error('Sign in to confirm your age'), { name: 'UnplayableError' });
+    await act(async () => {
+      engineLoads[0]!.fail(err);
+      await Promise.resolve();
+    });
+
+    // Once history resolves, the new signed-in session must still retry the prefetch.
+    await act(async () => {
+      resolveHistory(ageTrack);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(2));
+    expect(engineLoads[1]!.signed).toBe(true);
+    await act(async () => {
+      engineLoads[1]!.ok();
+      await Promise.resolve();
+    });
+  });
+
+  it('E: retries a startup network failure via the real online event without reloading prefetched, in-flight, unplayable, or post-interaction tracks', async () => {
+    engineLoads.length = 0;
+    playerModule.clearUnplayablePrefetch();
+    const flakyTrack: Track = { ...song, videoId: 'netFailE001', title: 'Network Flaky E' };
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+    localPlaybackMock = async () => ({
+      accountId: null,
+      track: flakyTrack,
+      positionSec: 15,
+      durationSec: 200,
+      source: null,
+      savedAt: 1000,
+    });
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(1));
+
+    // Online event while the initial prefetch is still in flight must NOT trigger a second load.
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(engineLoads.length).toBe(1);
+
+    // Transient network failure at startup.
+    await act(async () => {
+      engineLoads[0]!.fail(new Error('network offline'));
+      await Promise.resolve();
+    });
+
+    // Real browser online event retries automatically while the user has not interacted.
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(2));
+
+    // Succeeding marks the song prefetched -> further online events must NOT reload it.
+    await act(async () => {
+      engineLoads[1]!.ok();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(engineLoads.length).toBe(2);
+
+    // A track remembered as UnplayableError must NOT be reloaded on online.
+    const badTrack: Track = { ...song, videoId: 'unplayE002', title: 'Unplayable E' };
+    await act(async () => {
+      playerModule.restoreLastPlayback({ track: badTrack, positionSec: 10, source: null, replace: true });
+      void playerModule.prefetchRestoredTrack();
+    });
+    await vi.waitFor(() => expect(engineLoads.length).toBe(3));
+    await act(async () => {
+      engineLoads[2]!.fail(Object.assign(new Error('unavailable'), { name: 'UnplayableError' }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(engineLoads.length).toBe(3);
+
+    // After user interacts (e.g. plays/pauses), online must NOT trigger restored-track prefetch.
+    const postInteractTrack: Track = { ...song, videoId: 'afterInteractE003', title: 'After Interact' };
+    await act(async () => {
+      usePlayer.setState({ status: 'playing' });
+      await Promise.resolve();
+      playerModule.restoreLastPlayback({ track: postInteractTrack, positionSec: 5, source: null, replace: true });
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(engineLoads.length).toBe(3);
+
+    // Cleanup removes the online listener (unmount + online triggers nothing).
+    const postUnmountTrack: Track = { ...song, videoId: 'afterUnmountE004', title: 'After Unmount' };
+    act(() => root.unmount());
+    await act(async () => {
+      playerModule.restoreLastPlayback({ track: postUnmountTrack, positionSec: 5, source: null, replace: true });
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(engineLoads.length).toBe(3);
   });
 });
