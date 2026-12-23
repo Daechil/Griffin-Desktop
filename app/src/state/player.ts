@@ -839,8 +839,9 @@ function convertMusicOnly(at: number): Promise<void> {
       // its title, artists, album and artwork; the catalogue cut gives the id and the length
       // (and whatever the row lacks). `matchAs` keeps the cut's credits for source lookups only.
       // A radio song from youtube.com's own list (fetchRadio's fallback) names only its uploader, and nobody
-      // picked it: it takes the cut's credits whole.
+      // picked it: it takes the cut's credits whole. One put next by hand was picked.
       const uploaderOnly =
+        now.tier !== 'user' &&
         now.source?.type === 'radio' &&
         now.source.id !== `RDAMVM${videoId}` &&
         !now.track.album &&

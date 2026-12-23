@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/data/music/types';
+import type { QueueTier } from '@/playback/queue/timeline';
 import { metaOf, usePlayer } from '@/state/player';
 
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
@@ -63,11 +64,11 @@ describe('Prefer Music Only', () => {
       album: { name: 'Album', id: 'al2' },
       thumbnail: 'https://example.test/cover.jpg',
     });
-    const convert = async (entryId: string, artists: Track['artists'], radioOf: string) => {
+    const convert = async (entryId: string, artists: Track['artists'], radioOf: string, tier: QueueTier = 'context') => {
       fetchAudioVersion.mockResolvedValue(cut);
       const video = track({ videoId: `${entryId}-video`, title: 'Singer - Song M/V', artists, thumbnail: 'https://example.test/video.jpg' });
       const source = { title: 'Radio', type: 'radio' as const, id: `RDAMVM${radioOf}` };
-      usePlayer.setState({ queue: [{ entryId, track: video, tier: 'context', source }], index: 0, status: 'idle' });
+      usePlayer.setState({ queue: [{ entryId, track: video, tier, source }], index: 0, status: 'idle' });
       usePlayer.getState().setPreferMusicOnly(true);
       await vi.waitFor(() => expect(usePlayer.getState().queue[0]!.track.videoId).toBe('radio-cut'));
       return usePlayer.getState().queue[0]!;
@@ -84,6 +85,16 @@ describe('Prefer Music Only', () => {
       expect(listed.track.title).toBe('Singer - Song M/V');
       const picked = await convert('picked', [{ name: 'Some Label', id: null }], 'picked-video');
       expect(picked.track.artists[0]!.name).toBe('Some Label');
+    });
+
+    it('put next by hand keeps its own title, artists and cover', async () => {
+      const entry = await convert('next', [{ name: 'Some Label', id: null }], 'seed', 'user');
+      expect(entry.track).toMatchObject({
+        title: 'Singer - Song M/V',
+        artists: [{ name: 'Some Label', id: null }],
+        thumbnail: 'https://example.test/video.jpg',
+        matchAs: { title: 'Song', artists: cut.artists },
+      });
     });
   });
 
