@@ -40,6 +40,11 @@ const NOISE = new RegExp(
     String.raw`|\b(?:official (?:video|audio|music video)|lyrical video|full video|4k video)\b`,
   'giu',
 );
+/** GRIFFIN: a version named in brackets, which NOISE drops along with `[Official Video]`. */
+const BRACKETS = /\[[^\]]*\]/gu;
+const VERSION = /(?<!\p{L})(?:live|remix|acoustic|instrumental|karaoke|cover|demo)(?!\p{L})|라이브|리믹스|어쿠스틱/gu;
+const bracketedVersion = (title: string) =>
+  [...new Set((title.toLowerCase().match(BRACKETS) ?? []).join(' ').match(VERSION))].sort().join();
 const TOPIC = /\s*-\s*topic\b/giu;
 const PUNCTUATION = /[^\p{L}\p{N}]+/gu;
 const SPACES = /\s+/g;
@@ -69,6 +74,7 @@ export function isSameRecording(a: Track, b: Track): boolean {
   if (a.videoId === b.videoId) return true;
   const title = normalisedTitle(a.title);
   if (!title || title !== normalisedTitle(b.title)) return false;
+  if (bracketedVersion(a.title) !== bracketedVersion(b.title)) return false; // GRIFFIN: `Echo [Live]` is not `Echo`.
   // One shared name is enough: the two cuts bill their artists in any order.
   const left = artistSet(artistLine(a));
   const right = artistSet(artistLine(b));

@@ -77,6 +77,15 @@ describe('extendStation (QueueBuilder)', () => {
     // And the singer, not the uploader, is the artist the station is about.
     expect(ids(extendStation([playing], candidates, 10))).toEqual(['One', 'Two', 'Three']);
   });
+  it('keeps a version named in brackets apart from the recording, and still knows its video', () => {
+    const versions = [song('live', 'Echo [Live]'), song('remix', 'Echo [Club Remix]', 'Pritam, Arijit Singh'), song('ko', 'Echo [라이브]', 'Arijit Singh, Shilpa Rao')];
+    const videos = ['Echo [Official Video]', 'Echo [M/V]', 'Echo [4K]', 'Echo [Lyrics]'].map((title) => song(title, title));
+    const credits = { title: 'Echo', artists: [{ name: 'Arijit Singh', id: null }], album: null };
+    for (const playing of [track('cut', 'Echo'), { ...track('cut', 'Arijit Singh - Echo M/V', 'Some Label'), matchAs: credits }]) {
+      expect(ids(extendStation([playing], [...videos, ...versions], 10))).toEqual(['live', 'remix', 'ko']);
+    }
+    expect(isSameRecording(track('aaa', 'Echo [Live]'), track('bbb', 'Echo [Live Video]'))).toBe(true);
+  });
   it('honours the limit', () => {
     const candidates = Array.from({ length: 10 }, (_, i) => song(`v${i}`, `Song ${i}`, `Artist ${i}`));
     expect(extendStation([], candidates, 3)).toHaveLength(3);
