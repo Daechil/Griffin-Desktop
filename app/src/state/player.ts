@@ -1098,8 +1098,12 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     let seedEntryId: string;
     if (alreadyPlaying) {
       // The song plays on; the rest of the queue is about to be its station.
-      seedEntryId = before.queue[before.index]!.entryId;
-      set({ queue: before.queue.slice(0, before.index + 1), radioActive: true });
+      const playing = before.queue[before.index]!;
+      seedEntryId = playing.entryId;
+      set({
+        queue: [...before.queue.slice(0, before.index), { ...playing, source }],
+        radioActive: true,
+      });
     } else {
       canonical = null;
       const seedEntry = asEntry(track, 'context', source);

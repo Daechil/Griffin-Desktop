@@ -1176,3 +1176,80 @@ it('skips repeated prefetchRestoredTrack after UnplayableError, but allows Play,
   (await loading('flakyRestored')).answer();
   await pFlaky2;
 });
+
+it('updates the playing entry source to the radio without reloading, and restores the old playlist source on stop, empty, or error', async () => {
+  const prevLocale = getLocale();
+  setLocale('ko');
+  try {
+    await playList('a', 'b', 'c');
+    const before = usePlayer.getState();
+    const initialEntryId = before.queue[0]!.entryId;
+    const initialDeck = before.deck;
+    const initialLoads = loads.length;
+    expect(before.queue[0]!.source).toEqual(source);
+
+    // 1. Start radio from the already-playing song -> Up Next source becomes the radio, same entryId & deck, no reload
+    const pendingOk = usePlayer.getState().startRadio(track('a'));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    expect(usePlayer.getState().queue[0]!.entryId).toBe(initialEntryId);
+    expect(usePlayer.getState().queue[0]!.source).toEqual({
+      title: '“a” 라디오',
+      type: 'radio',
+      id: 'RDAMVMa',
+    });
+    expect(usePlayer.getState().deck).toBe(initialDeck);
+    expect(loads.length).toBe(initialLoads);
+
+    answerRadio('r1');
+    await pendingOk;
+    expect(queued()).toEqual(['a', 'r1']);
+    expect(usePlayer.getState().queue[0]!.entryId).toBe(initialEntryId);
+    expect(usePlayer.getState().queue[0]!.source).toEqual({
+      title: '“a” 라디오',
+      type: 'radio',
+      id: 'RDAMVMa',
+    });
+    expect(usePlayer.getState().queue[1]!.source).toEqual({
+      title: '“a” 라디오',
+      type: 'radio',
+      id: 'RDAMVMa',
+    });
+    expect(usePlayer.getState().deck).toBe(initialDeck);
+    expect(loads.length).toBe(initialLoads);
+
+    // 2. Leaving the radio via stopRadio (radioRestore) restores the old queue AND old playlist source
+    usePlayer.getState().stopRadio();
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['a', 'b', 'c']);
+    expect(usePlayer.getState().queue[0]!.entryId).toBe(initialEntryId);
+    expect(usePlayer.getState().queue[0]!.source).toEqual(source);
+    expect(usePlayer.getState().deck).toBe(initialDeck);
+    expect(loads.length).toBe(initialLoads);
+
+    // 3. Empty station reverts the queue AND old playlist source without reloading
+    const pendingEmpty = usePlayer.getState().startRadio(track('a'));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    radio.answer!.resolve({ candidates: [], seedIsVideo: false });
+    await expect(pendingEmpty).rejects.toThrow('no radio tracks');
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['a', 'b', 'c']);
+    expect(usePlayer.getState().queue[0]!.entryId).toBe(initialEntryId);
+    expect(usePlayer.getState().queue[0]!.source).toEqual(source);
+    expect(usePlayer.getState().deck).toBe(initialDeck);
+    expect(loads.length).toBe(initialLoads);
+
+    // 4. Failed station reverts the queue AND old playlist source without reloading
+    const pendingFail = usePlayer.getState().startRadio(track('a'));
+    await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+    radio.answer!.reject(new Error('offline'));
+    await expect(pendingFail).rejects.toThrow('offline');
+    expect(usePlayer.getState().radioActive).toBe(false);
+    expect(queued()).toEqual(['a', 'b', 'c']);
+    expect(usePlayer.getState().queue[0]!.entryId).toBe(initialEntryId);
+    expect(usePlayer.getState().queue[0]!.source).toEqual(source);
+    expect(usePlayer.getState().deck).toBe(initialDeck);
+    expect(loads.length).toBe(initialLoads);
+  } finally {
+    setLocale(prevLocale);
+  }
+});
