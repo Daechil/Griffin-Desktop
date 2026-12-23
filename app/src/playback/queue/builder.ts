@@ -1,3 +1,4 @@
+import { lookupCredits } from '@/data/music/credits';
 import type { Track } from '@/data/music/types';
 
 /**
@@ -84,10 +85,11 @@ export function extendStation(
   limit: number,
   preferVideo = false,
 ): Track[] {
-  const taken = [...existing];
+  // GRIFFIN: a Music Only row shows the video's credits, and is its catalogue song all the same.
+  const taken = existing.flatMap((t) => (t.matchAs ? [t, { ...t, ...t.matchAs }] : [t]));
   const perArtist = new Map<string, number>();
   const last = existing.at(-1);
-  const seedArtists = last ? artistSet(artistLine(last)) : new Set<string>();
+  const seedArtists = last ? artistSet(lookupCredits(last).artist) : new Set<string>();
   const out: Track[] = [];
 
   // A mix pairs most tracks with their music-video upload, titled too

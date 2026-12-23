@@ -70,6 +70,13 @@ describe('extendStation (QueueBuilder)', () => {
   it('drops a duplicate that only differs by video cut', () => {
     expect(ids(extendStation([], [song('aaa', 'Channa Mereya'), song('bbb', 'Channa Mereya (Official Video)'), song('ccc', 'Ae Dil Hai Mushkil')], 10))).toEqual(['aaa', 'ccc']);
   });
+  it('knows a Music Only row by its recording as well as by the video it shows', () => {
+    const credits = { title: 'Song', artists: [{ name: 'Singer', id: null }], album: null };
+    const playing = { ...track('cut', 'Singer - Song M/V', 'Some Label'), matchAs: credits };
+    const candidates = [song('single', 'Song', 'Singer'), song('upload', 'Singer - Song M/V', 'Some Label'), ...['One', 'Two', 'Three'].map((title) => song(title, title, 'Singer'))];
+    // And the singer, not the uploader, is the artist the station is about.
+    expect(ids(extendStation([playing], candidates, 10))).toEqual(['One', 'Two', 'Three']);
+  });
   it('honours the limit', () => {
     const candidates = Array.from({ length: 10 }, (_, i) => song(`v${i}`, `Song ${i}`, `Artist ${i}`));
     expect(extendStation([], candidates, 3)).toHaveLength(3);
