@@ -1048,7 +1048,7 @@ it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and
 
     // 5 minutes later, empty seed is still paused: timeupdate / ensureAutoplay must not ask again.
     now += 5 * 60_000;
-    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    front!.dispatchEvent(new Event('timeupdate'));
     await settle();
     expect(radio.calls).toBe(1);
 
@@ -1062,26 +1062,26 @@ it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and
 
     // Before the first 15s backoff elapses, watchdog stays quiet.
     now += 10_000;
-    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    front!.dispatchEvent(new Event('timeupdate'));
     await settle();
     expect(radio.calls).toBe(2);
 
     // At 15s it retries once; fail again -> next backoff grows to 30s.
     now += 5_000;
-    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    front!.dispatchEvent(new Event('timeupdate'));
     await vi.waitFor(() => expect(radio.calls).toBe(3));
     radio.answer!.reject(new Error('offline again'));
     await settle();
 
     // At +20s (< 30s growing pause), watchdog still waits.
     now += 20_000;
-    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    front!.dispatchEvent(new Event('timeupdate'));
     await settle();
     expect(radio.calls).toBe(3);
 
     // At +30s it retries and succeeds.
     now += 10_000;
-    engines[0]!.audio.dispatchEvent(new Event('timeupdate'));
+    front!.dispatchEvent(new Event('timeupdate'));
     await vi.waitFor(() => expect(radio.calls).toBe(4));
     answerRadio('recovered');
     await vi.waitFor(() => expect(queued()).toEqual(['emptySeed', 'recovered']));
