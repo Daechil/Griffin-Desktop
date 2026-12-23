@@ -1427,14 +1427,9 @@ function fitCanonical(
 function restoreQueueFromRadio(saved: RadioSnapshot | null, radioActive: boolean): void {
   const { queue, index, nowPlaying, shuffle } = usePlayer.getState();
   const current = index >= 0 ? (queue[index] ?? null) : null;
-  const upcoming = index >= 0 ? queue.slice(index + 1) : [];
-  const addedUser = upcoming.filter((e) => e.tier === 'user' && e.source !== PARTY_SOURCE);
-  // GRIFFIN: in a party, once partySync has populated the current server list behind the
-  // playing track, keep that live party list (+ listener additions) rather than overwriting
-  // it with the pre-radio snapshot (which would drop rows other members added meanwhile).
-  const usePartyCurrent = inParty() && upcoming.some((e) => e.source === PARTY_SOURCE);
+  const addedUser = index >= 0 ? queue.slice(index + 1).filter((e) => e.tier === 'user' && e.source !== PARTY_SOURCE) : [];
 
-  if (!usePartyCurrent && saved && saved.queue.length > 0) {
+  if (saved && saved.queue.length > 0) {
     const byEntry = current ? saved.queue.findIndex((e) => e.entryId === current.entryId) : -1;
     const matchIdx =
       byEntry >= 0

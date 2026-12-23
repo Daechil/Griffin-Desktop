@@ -873,19 +873,19 @@ describe('user rows queued while a radio loads or runs', () => {
     (await loading('a')).answer();
     await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
 
-    // 1) Empty radio revert after partySync re-attaches upcoming party rows (including another member's p1)
+    // 1) Empty radio revert after partySync re-attaches upcoming party rows with fresh entryIds
     const pending = usePlayer.getState().startRadio(track('x'));
     (await loading('x')).answer();
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
-    partyPlayer.setUpcoming([track('u1'), track('u2'), track('p1')], ['user', 'user', 'user']);
+    partyPlayer.setUpcoming([track('u1'), track('u2')], ['user', 'user']);
     usePlayer.getState().playNext([track('n1')]);
     radio.answer!.resolve({ candidates: [], seedIsVideo: false });
     await expect(pending).rejects.toThrow();
 
     expect(usePlayer.getState().radioActive).toBe(false);
-    expect(queued()).toEqual(['x', 'n1', 'u1', 'u2', 'p1']);
+    expect(queued()).toEqual(['x', 'n1', 'u1', 'u2']);
 
-    // 2) stopRadio in a party after station loads and another member adds p2
+    // 2) stopRadio in a party after station loads
     void partyPlayer.load([track('a'), track('u1'), track('u2')], ['user', 'user', 'user'], 0, 0, true);
     (await loading('a')).answer();
     await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.videoId).toBe('a'));
@@ -893,14 +893,14 @@ describe('user rows queued while a radio loads or runs', () => {
     const loaded = usePlayer.getState().startRadio(track('y'));
     (await loading('y')).answer();
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
-    partyPlayer.setUpcoming([track('u1'), track('u2'), track('p2')], ['user', 'user', 'user']);
+    partyPlayer.setUpcoming([track('u1'), track('u2')], ['user', 'user']);
     answerRadio('r1');
     await loaded;
     usePlayer.getState().playNext([track('n2')]);
 
     usePlayer.getState().stopRadio();
     expect(usePlayer.getState().radioActive).toBe(false);
-    expect(queued()).toEqual(['y', 'n2', 'u1', 'u2', 'p2']);
+    expect(queued()).toEqual(['y', 'n2', 'u1', 'u2']);
   });
 });
 
