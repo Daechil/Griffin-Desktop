@@ -277,6 +277,34 @@ describe('partySync loop prevention', () => {
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  it('leaves the video a Music Only row was swapped from out of the party’s AutoPlay', async () => {
+    const { party } = await import('./listenTogether');
+    vi.mocked(party.queueAdd).mockClear();
+    const me = { memberId: 'm1', userId: 'u1', displayName: 'Me', avatarUrl: null, isHost: true, connected: true, joinedAtMs: 0, lastSeenMs: 0 };
+    const candidate = (videoId: string, title: string) => ({
+      track: { videoId, title, artists: [{ id: null, name: 'Some Label' }], album: null, durationSec: 100, explicit: null, thumbnail: null, index: null, plays: null },
+      isVideo: null,
+    });
+    fetchRadioMock.mockResolvedValue({ candidates: [candidate('swapped-video', 'Artist - Track 1 M/V'), candidate('r-new', 'New')], seedIsVideo: false });
+    const { queue } = mockPlayerStore.getState();
+    mockPlayerStore.setState({ queue: queue.map((e) => ({ ...e, aliasVideoIds: ['swapped-video'] })) });
+    const item = (videoId: string, title: string) => ({ videoId, title, artist: 'Artist', thumbnailUrl: null, durationMs: 200_000, fromAutoplay: false });
+    usePartyStore.setState((s) => ({
+      you: me,
+      members: [me],
+      playback: { ...s.playback, autoplayEnabled: true, track: { ...s.playback.track!, videoId: 'vid-3', title: 'Track 3' } },
+      queue: { seq: s.queue.seq + 1, index: 0, items: [item('vid-3', 'Track 3')] },
+    }));
+
+    stop = startPartySync();
+    await vi.advanceTimersByTimeAsync(700);
+    mockPlayerStore.setState({ queue });
+    expect(vi.mocked(party.queueAdd).mock.calls.map(([added]) => added.map((t) => t.videoId))).toEqual([['r-new']]);
+    // Its echo, so the top-up is over.
+    usePartyStore.setState((s) => ({ queue: { ...s.queue, seq: s.queue.seq + 1, items: [...s.queue.items, item('r-new', 'New')] } }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it('N1: backs off when party queueAdd is refused (landed=false) instead of looping every 700ms', async () => {
     const me = { memberId: 'm1', userId: 'u1', displayName: 'Me', avatarUrl: null, isHost: true, connected: true, joinedAtMs: 0, lastSeenMs: 0 };
     fetchRadioMock.mockResolvedValue({

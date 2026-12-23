@@ -1,5 +1,6 @@
 import { lookupCredits } from '@/data/music/credits';
 import type { Track } from '@/data/music/types';
+import type { QueueEntry } from './timeline';
 
 /**
  * Builds the station that plays on after the queue runs out: a port of
@@ -72,6 +73,11 @@ export function isSameRecording(a: Track, b: Track): boolean {
   const left = artistSet(artistLine(a));
   const right = artistSet(artistLine(b));
   return !left.size || !right.size || [...left].some((name) => right.has(name));
+}
+
+/** GRIFFIN: the queue's tracks as [extendStation] compares them: a row Music Only swapped is also the video it was. */
+export function stationTracks(queue: readonly Pick<QueueEntry, 'track' | 'aliasVideoIds'>[]): Track[] {
+  return queue.flatMap(({ track, aliasVideoIds = [] }) => [track, ...aliasVideoIds.map((videoId) => ({ ...track, videoId }))]);
 }
 
 /**

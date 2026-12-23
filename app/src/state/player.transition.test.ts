@@ -1034,6 +1034,19 @@ it('P3-2: Prefer Music Only converting the seed while startRadio loads still app
   expect(queued()).toEqual(['x_audio', 'r1']);
 });
 
+it.each(['AutoPlay', 'a radio'])('%s leaves out the video a Music Only row was swapped from', async (kind) => {
+  await playList('cut');
+  // The recording's own credits, as a youtube.com radio row takes them: only the old id tells it is that video.
+  usePlayer.setState((s) => ({ queue: s.queue.map((e) => ({ ...e, aliasVideoIds: ['swapped-video'] })) }));
+  const upload = track('swapped-video', { title: 'Singer - Song M/V', artists: [{ name: 'Some Label', id: null }] });
+  if (kind === 'AutoPlay') usePlayer.getState().setAutoplay(true);
+  else void usePlayer.getState().startRadio(track('cut'));
+  await vi.waitFor(() => expect(radio.answer).toBeTruthy());
+  radio.answer!.resolve({ candidates: [{ track: upload, isVideo: null }, { track: track('new'), isVideo: null }], seedIsVideo: false });
+  await vi.waitFor(() => expect(queued()).toContain('new'));
+  expect(queued()).toEqual(['cut', 'new']);
+});
+
 it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and retries after network failures with growing pauses', async () => {
   let now = Date.now() + 60_000;
   const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);

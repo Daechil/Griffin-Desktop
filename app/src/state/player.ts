@@ -5,7 +5,7 @@ import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
-import { autoplayFailureDelayMs, extendStation } from '@/playback/queue/builder';
+import { autoplayFailureDelayMs, extendStation, stationTracks } from '@/playback/queue/builder';
 import {
   applyJump,
   asEntry,
@@ -1106,7 +1106,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       if (!stillWanted()) return;
       const now = get();
       const extra = extendStation(
-        now.queue.map((e) => e.track),
+        stationTracks(now.queue),
         candidates.filter((c) => c.track.videoId !== track.videoId),
         RADIO_LENGTH,
         seedIsVideo && !musicOnlyActive(),
@@ -1966,7 +1966,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       }
       const current = usePlayer.getState();
       const extra = extendStation(
-        current.queue.map((e) => e.track),
+        stationTracks(current.queue),
         candidates,
         needed,
         // Music-only stations stay on catalogue cuts even when a video seeded them.
