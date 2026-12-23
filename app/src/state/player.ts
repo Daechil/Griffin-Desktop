@@ -4,7 +4,7 @@ import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
-import { extendStation } from '@/playback/queue/builder';
+import { autoplayFailureDelayMs, extendStation } from '@/playback/queue/builder';
 import {
   applyJump,
   asEntry,
@@ -775,7 +775,11 @@ export function isMusicOnlyCutCompatible(source: Pick<Track, 'videoId' | 'explic
 }
 
 let musicApiPromise: Promise<typeof import('@/data/music/api')> | null = null;
-const loadMusicApi = () => (musicApiPromise ??= import('@/data/music/api'));
+const loadMusicApi = () =>
+  (musicApiPromise ??= import('@/data/music/api').catch((error: unknown) => {
+    musicApiPromise = null;
+    throw error;
+  }));
 
 /** The catalogue cut of [videoId], through the same cached lookup the player menu uses. */
 function musicOnlyCut(videoId: string, sourceExplicit: boolean | null): Promise<Track | null> {
@@ -1043,7 +1047,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       const now = get();
       const extra = extendStation(
         now.queue.map((e) => e.track),
-        candidates,
+        candidates.filter((c) => c.track.videoId !== track.videoId),
         RADIO_LENGTH,
         seedIsVideo && !musicOnlyActive(),
       );
@@ -1423,9 +1427,14 @@ function fitCanonical(
 function restoreQueueFromRadio(saved: RadioSnapshot | null, radioActive: boolean): void {
   const { queue, index, nowPlaying, shuffle } = usePlayer.getState();
   const current = index >= 0 ? (queue[index] ?? null) : null;
-  const addedUser = index >= 0 ? queue.slice(index + 1).filter((e) => e.tier === 'user' && e.source !== PARTY_SOURCE) : [];
+  const upcoming = index >= 0 ? queue.slice(index + 1) : [];
+  const addedUser = upcoming.filter((e) => e.tier === 'user' && e.source !== PARTY_SOURCE);
+  // GRIFFIN: in a party, once partySync has populated the current server list behind the
+  // playing track, keep that live party list (+ listener additions) rather than overwriting
+  // it with the pre-radio snapshot (which would drop rows other members added meanwhile).
+  const usePartyCurrent = inParty() && upcoming.some((e) => e.source === PARTY_SOURCE);
 
-  if (saved && saved.queue.length > 0) {
+  if (!usePartyCurrent && saved && saved.queue.length > 0) {
     const byEntry = current ? saved.queue.findIndex((e) => e.entryId === current.entryId) : -1;
     const matchIdx =
       byEntry >= 0
@@ -1854,7 +1863,6 @@ const MAX_QUEUED_AUTOPLAY = 10;
 const RADIO_LENGTH = 25;
 /** GRIFFIN: pause an empty seed for 10 minutes instead of dropping it forever or polling every 15s. */
 const EMPTY_SEED_COOLDOWN_MS = 10 * 60_000;
-const AUTOPLAY_FAILURE_MAX_DELAY_MS = 300_000;
 let refilling: Promise<void> | null = null;
 /** The track the last top-up was seeded from, so one track isn't asked about twice. */
 let autoplaySeed: string | null = null;
@@ -1871,11 +1879,6 @@ function isSeedExhausted(id: string, now = Date.now()): boolean {
     return false;
   }
   return true;
-}
-
-function autoplayFailureDelayMs(failures: number): number {
-  const shift = Math.min(Math.max(failures - 1, 0), 5);
-  return Math.min(EMPTY_RETRY_MS * 2 ** shift, AUTOPLAY_FAILURE_MAX_DELAY_MS);
 }
 
 /**

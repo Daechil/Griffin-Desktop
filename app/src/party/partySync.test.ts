@@ -7,6 +7,7 @@ let mockPlayheadSec = 0;
 let mockAudioCurrentTime = 0;
 let mockAudioSeeking = false;
 const seekToMock = vi.fn();
+const fetchRadioMock = vi.hoisted(() => vi.fn());
 let remote = false;
 
 const mockPlayerStore = create(() => ({
@@ -30,6 +31,10 @@ const mockPlayerStore = create(() => ({
   ],
   index: 0,
   status: 'playing' as const,
+}));
+
+vi.mock('@/data/music/api', () => ({
+  fetchRadio: (...args: unknown[]) => fetchRadioMock(...args),
 }));
 
 vi.mock('@/state/player', () => ({
@@ -57,7 +62,7 @@ const partyPositionMsMock = vi.fn(() => 45_000);
 const usePartyStore = create<{
   code: string | null;
   you: { memberId: string; userId: string; displayName: string; avatarUrl: string | null; isHost: boolean; connected: boolean; joinedAtMs: number; lastSeenMs: number } | null;
-  members: never[];
+  members: { memberId: string; userId: string; displayName: string; avatarUrl: string | null; isHost: boolean; connected: boolean; joinedAtMs: number; lastSeenMs: number }[];
   maxMembers: number;
   hostOnlyControl: boolean;
   playback: typeof EMPTY_PLAYBACK;
@@ -108,6 +113,7 @@ describe('partySync loop prevention', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     seekToMock.mockReset();
+    fetchRadioMock.mockReset();
     mockAudioCurrentTime = 0;
     mockAudioSeeking = false;
     mockPlayheadSec = 45;
@@ -188,5 +194,117 @@ describe('partySync loop prevention', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(partyPlayer.load).toHaveBeenCalledTimes(1);
     remote = false;
+  });
+
+  it('N1: backs off failed party AutoPlay requests over 2 minutes and resets on song change, AutoPlay toggle, and success', async () => {
+    const me = { memberId: 'm1', userId: 'u1', displayName: 'Me', avatarUrl: null, isHost: true, connected: true, joinedAtMs: 0, lastSeenMs: 0 };
+    fetchRadioMock.mockRejectedValue(new Error('HTTP 403'));
+    usePartyStore.setState({
+      you: me,
+      members: [me],
+      playback: {
+        ...usePartyStore.getState().playback,
+        autoplayEnabled: true,
+      },
+    });
+
+    stop = startPartySync();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(1);
+
+    // Within first 15s backoff: 700ms ticks must NOT retry.
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(1);
+
+    // After 15s: 2nd try -> fails -> 30s backoff (next at ~45.5s).
+    await vi.advanceTimersByTimeAsync(1_400);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(29_400);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(2);
+
+    // After +30s: 3rd try -> fails -> 60s backoff (next at ~106s).
+    await vi.advanceTimersByTimeAsync(1_400);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(58_800);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(3);
+
+    // After +60s (2 minutes total): 4th try -> fails -> 120s backoff.
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(12_200);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(4);
+
+    // Song change resets backoff immediately.
+    usePartyStore.setState((s) => ({
+      playback: {
+        ...s.playback,
+        seq: s.playback.seq + 1,
+        track: { ...s.playback.track!, videoId: 'vid-2', title: 'Track 2' },
+      },
+      queue: {
+        seq: s.queue.seq + 1,
+        index: 0,
+        items: [{ videoId: 'vid-2', title: 'Track 2', artist: 'Artist', thumbnailUrl: null, durationMs: 200_000, fromAutoplay: false }],
+      },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(5);
+
+    // AutoPlay toggled off -> on resets backoff immediately.
+    usePartyStore.setState((s) => ({ playback: { ...s.playback, seq: s.playback.seq + 1, autoplayEnabled: false } }));
+    await vi.advanceTimersByTimeAsync(0);
+    fetchRadioMock.mockResolvedValueOnce({
+      candidates: [
+        {
+          track: { videoId: 'r-ok', title: 'R OK', artists: [{ id: null, name: 'Artist' }], album: null, durationSec: 100, explicit: null, thumbnail: null, index: null, plays: null },
+          isVideo: false,
+        },
+      ],
+      seedIsVideo: false,
+    });
+    usePartyStore.setState((s) => ({ playback: { ...s.playback, seq: s.playback.seq + 1, autoplayEnabled: true } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(6);
+
+    // Echo 'r-ok' back so landed=true resets failure count.
+    usePartyStore.setState((s) => ({
+      queue: {
+        ...s.queue,
+        seq: s.queue.seq + 1,
+        items: [...s.queue.items, { videoId: 'r-ok', title: 'R OK', artist: 'Artist', thumbnailUrl: null, durationMs: 100_000, fromAutoplay: true }],
+      },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('N1: backs off when party queueAdd is refused (landed=false) instead of looping every 700ms', async () => {
+    const me = { memberId: 'm1', userId: 'u1', displayName: 'Me', avatarUrl: null, isHost: true, connected: true, joinedAtMs: 0, lastSeenMs: 0 };
+    fetchRadioMock.mockResolvedValue({
+      candidates: [
+        {
+          track: { videoId: 'r-refused', title: 'Refused', artists: [{ id: null, name: 'Artist' }], album: null, durationSec: 100, explicit: null, thumbnail: null, index: null, plays: null },
+          isVideo: false,
+        },
+      ],
+      seedIsVideo: false,
+    });
+    usePartyStore.setState({
+      you: me,
+      members: [me],
+      playback: { ...usePartyStore.getState().playback, autoplayEnabled: true },
+    });
+
+    stop = startPartySync();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(1);
+
+    // Echo times out after 5s (landed=false) -> must back off 15s, not retry every 700ms.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(1);
+
+    // After the 15s backoff elapses, it retries once.
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(fetchRadioMock).toHaveBeenCalledTimes(2);
   });
 });

@@ -873,19 +873,19 @@ describe('user rows queued while a radio loads or runs', () => {
     (await loading('a')).answer();
     await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.streamInfo).toBeTruthy());
 
-    // 1) Empty radio revert after partySync re-attaches upcoming party rows with fresh entryIds
+    // 1) Empty radio revert after partySync re-attaches upcoming party rows (including another member's p1)
     const pending = usePlayer.getState().startRadio(track('x'));
     (await loading('x')).answer();
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
-    partyPlayer.setUpcoming([track('u1'), track('u2')], ['user', 'user']);
+    partyPlayer.setUpcoming([track('u1'), track('u2'), track('p1')], ['user', 'user', 'user']);
     usePlayer.getState().playNext([track('n1')]);
     radio.answer!.resolve({ candidates: [], seedIsVideo: false });
     await expect(pending).rejects.toThrow();
 
     expect(usePlayer.getState().radioActive).toBe(false);
-    expect(queued()).toEqual(['x', 'n1', 'u1', 'u2']);
+    expect(queued()).toEqual(['x', 'n1', 'u1', 'u2', 'p1']);
 
-    // 2) stopRadio in a party after station loads
+    // 2) stopRadio in a party after station loads and another member adds p2
     void partyPlayer.load([track('a'), track('u1'), track('u2')], ['user', 'user', 'user'], 0, 0, true);
     (await loading('a')).answer();
     await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.videoId).toBe('a'));
@@ -893,14 +893,14 @@ describe('user rows queued while a radio loads or runs', () => {
     const loaded = usePlayer.getState().startRadio(track('y'));
     (await loading('y')).answer();
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
-    partyPlayer.setUpcoming([track('u1'), track('u2')], ['user', 'user']);
+    partyPlayer.setUpcoming([track('u1'), track('u2'), track('p2')], ['user', 'user', 'user']);
     answerRadio('r1');
     await loaded;
     usePlayer.getState().playNext([track('n2')]);
 
     usePlayer.getState().stopRadio();
     expect(usePlayer.getState().radioActive).toBe(false);
-    expect(queued()).toEqual(['y', 'n2', 'u1', 'u2']);
+    expect(queued()).toEqual(['y', 'n2', 'u1', 'u2', 'p2']);
   });
 });
 
@@ -937,15 +937,21 @@ it('D2: a phone queue change while a remote startRadio loads does not cancel it,
   expect(queued()).toEqual(['p1']);
 });
 
-it('P3-2: Prefer Music Only converting the seed while startRadio loads still appends the station', async () => {
-  fetchAudioVersion.mockResolvedValue(track('x_audio'));
+it('P3-2: Prefer Music Only converting the seed while startRadio loads still appends the station and drops the original video seed', async () => {
+  fetchAudioVersion.mockResolvedValue(track('x_audio', { title: 'Clean Song Title' }));
   await playList('a', 'b');
   usePlayer.setState({ preferMusicOnly: true });
 
-  const pending = usePlayer.getState().startRadio(track('x_video'));
+  const pending = usePlayer.getState().startRadio(track('x_video', { title: 'Artist - Official Video Cut' }));
   (await loading('x_audio')).answer();
   await vi.waitFor(() => expect(radio.answer).toBeTruthy());
-  answerRadio('r1');
+  radio.answer!.resolve({
+    candidates: [
+      { track: track('x_video', { title: 'Artist - Official Video Cut' }), isVideo: false },
+      { track: track('r1'), isVideo: false },
+    ],
+    seedIsVideo: false,
+  });
   await pending;
 
   expect(usePlayer.getState().radioActive).toBe(true);

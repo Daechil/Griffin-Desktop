@@ -15,6 +15,15 @@ import type { Track } from '@/data/music/types';
 export const PER_ARTIST_LIMIT = 2;
 /** The artist the station was seeded on gets more room, but not the run of it. */
 export const SEED_ARTIST_LIMIT = 4;
+/** Base and cap for growing AutoPlay retry pauses after a failed radio request (15s -> 5min). */
+export const AUTOPLAY_FAILURE_BASE_DELAY_MS = 15_000;
+export const AUTOPLAY_FAILURE_MAX_DELAY_MS = 300_000;
+
+/** Growing pause between AutoPlay retries after a failed request: 15s, 30s, 60s, 120s, 240s, 300s. */
+export function autoplayFailureDelayMs(failures: number): number {
+  const shift = Math.min(Math.max(failures - 1, 0), 5);
+  return Math.min(AUTOPLAY_FAILURE_BASE_DELAY_MS * 2 ** shift, AUTOPLAY_FAILURE_MAX_DELAY_MS);
+}
 
 /** A radio candidate: a track, and whether it's a music video rather than the catalogue cut (null when unknown, e.g. youtube.com WEB fallback). */
 export interface Candidate {

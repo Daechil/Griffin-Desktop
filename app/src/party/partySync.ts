@@ -1,4 +1,5 @@
 import type { Track } from '@/data/music/types';
+import { autoplayFailureDelayMs } from '@/playback/queue/builder';
 import type { QueueTier } from '@/playback/queue/timeline';
 import { getAudio, getPlayhead, isRemote, partyPlayer, setPartyHooks, syncPartyMixing, usePlayer } from '@/state/player';
 import { controlsLocked, msUntilStart, party, partyPositionMs, useParty, type PartyState } from './listenTogether';
@@ -402,7 +403,16 @@ function onLeftParty(): void {
 // ---- AutoPlay: one supplier for the whole party ------------------------------------------
 
 let autoplaySeed: string | null = null;
+let autoplayTrackId: string | null = null;
+let autoplayWasEnabled = false;
+let autoplayFailureCount = 0;
+let nextAutoplayRetryAt = 0;
 let topping: Promise<void> | null = null;
+
+function resetAutoplayBackoff(): void {
+  autoplayFailureCount = 0;
+  nextAutoplayRetryAt = 0;
+}
 
 /**
  * Tops the party up to 10 AutoPlay tracks after the playing one, from the
@@ -413,12 +423,25 @@ let topping: Promise<void> | null = null;
 function maybeTopUpAutoplay(): void {
   const state = useParty.getState();
   const playing = state.playback.track;
+  const enabled = Boolean(state.code && state.playback.autoplayEnabled);
+  if (enabled && !autoplayWasEnabled) {
+    autoplaySeed = null;
+    resetAutoplayBackoff();
+  }
+  autoplayWasEnabled = enabled;
+  const trackId = state.code ? (playing?.videoId ?? null) : null;
+  if (trackId !== autoplayTrackId) {
+    autoplayTrackId = trackId;
+    autoplaySeed = null;
+    resetAutoplayBackoff();
+  }
   if (!state.code || !playing || !state.playback.autoplayEnabled) return;
   if (autoplaySupplierId(state.members, state.hostOnlyControl) !== state.you?.memberId) return;
   if (partyQueueIndexOf(state.queue, state.playback, playing.videoId) < 0) return;
   const waiting = partyUpcomingAfter(state.queue, state.playback, playing.videoId);
   const needed = MAX_QUEUED_AUTOPLAY - waiting.filter((t) => t.fromAutoplay).length;
   if (needed <= 0 || autoplaySeed === playing.videoId || topping) return;
+  if (Date.now() < nextAutoplayRetryAt) return;
   autoplaySeed = playing.videoId;
   topping = (async () => {
     try {
@@ -430,7 +453,10 @@ function maybeTopUpAutoplay(): void {
       const extra = extendStation(existing, candidates, needed, seedIsVideo);
       const waitingIds = new Set(partyUpcomingAfter(latest.queue, latest.playback, playing.videoId).map((t) => t.videoId));
       const fresh = extra.filter((t) => !waitingIds.has(t.videoId));
-      if (!fresh.length) return;
+      if (!fresh.length) {
+        resetAutoplayBackoff();
+        return;
+      }
       party.queueAdd(fresh.map((t) => ({ ...toPartyTrack(t, 'autoplay') })));
       const added = fresh[0]!.videoId;
       const landed = await new Promise<boolean>((resolve) => {
@@ -443,10 +469,20 @@ function maybeTopUpAutoplay(): void {
           }
         });
       });
-      // Refused (a full queue, a locked party): free the seed to try again.
-      if (!landed) autoplaySeed = null;
+      if (landed) {
+        resetAutoplayBackoff();
+      } else if (useParty.getState().playback.track?.videoId === playing.videoId) {
+        // Refused (a full queue, a locked party): back off before retrying instead of looping every TICK_MS.
+        autoplaySeed = null;
+        autoplayFailureCount++;
+        nextAutoplayRetryAt = Date.now() + autoplayFailureDelayMs(autoplayFailureCount);
+      }
     } catch {
-      autoplaySeed = null;
+      if (useParty.getState().playback.track?.videoId === playing.videoId) {
+        autoplaySeed = null;
+        autoplayFailureCount++;
+        nextAutoplayRetryAt = Date.now() + autoplayFailureDelayMs(autoplayFailureCount);
+      }
     } finally {
       topping = null;
     }
@@ -489,6 +525,10 @@ export function startPartySync(): () => void {
     clearInterval(tick);
     clearTimeout(publishTimer);
     clearTimeout(startTimer);
+    autoplaySeed = null;
+    autoplayTrackId = null;
+    autoplayWasEnabled = false;
+    resetAutoplayBackoff();
     setPartyHooks(null);
   };
 }
