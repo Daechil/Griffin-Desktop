@@ -19,10 +19,12 @@ const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement;
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
+const sessionState = vi.hoisted(() => ({ epoch: 0 }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
 const lookupLyrics = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null));
 
 vi.mock('@/playback/youtube/engine', () => ({
+  resolverSessionEpoch: () => sessionState.epoch,
   YouTubeEngine: class {
     constructor(readonly audio: HTMLAudioElement) {
       engines.push(this);
@@ -96,7 +98,7 @@ async function loading(videoId: string) {
   return {
     audio: load!.audio,
     answer: () => load!.done.resolve(track as never),
-    fail: () => load!.done.reject(new Error('gone')),
+    fail: (error: Error = new Error('gone')) => load!.done.reject(error),
   };
 }
 
@@ -1114,4 +1116,63 @@ it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and
   } finally {
     nowSpy.mockRestore();
   }
+});
+
+it('skips repeated prefetchRestoredTrack after UnplayableError, but allows Play, other songs, session change, and network recovery', async () => {
+  queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+  const unplayableErr = () => {
+    const e = new Error('This track is unavailable');
+    e.name = 'UnplayableError';
+    return e;
+  };
+
+  // 1. Lasting UnplayableError suppresses repeated prefetchRestoredTrack calls for the same song
+  restoreLastPlayback({ track: track('badRestored'), positionSec: 10, source, replace: true });
+  const p1 = prefetchRestoredTrack();
+  (await loading('badRestored')).fail(unplayableErr());
+  await p1;
+  expect(loads.length).toBe(0);
+
+  const repeat = prefetchRestoredTrack();
+  await settle();
+  expect(loads.length).toBe(0);
+  await repeat;
+
+  // 2. Pressing Play still tries the restored track
+  usePlayer.getState().togglePlay();
+  const playAttempt = await loading('badRestored');
+  playAttempt.fail(unplayableErr());
+  await settle();
+  usePlayer.setState({ status: 'paused' });
+
+  // 3. Another restored song is NOT blocked
+  restoreLastPlayback({ track: track('otherRestored'), positionSec: 5, source, replace: true });
+  const pOther = prefetchRestoredTrack();
+  (await loading('otherRestored')).answer();
+  await pOther;
+
+  // 4. Session change (sign-in/out clearing resolver verdicts) allows a new prefetch try
+  restoreLastPlayback({ track: track('badRestored2'), positionSec: 10, source, replace: true });
+  const p2 = prefetchRestoredTrack();
+  (await loading('badRestored2')).fail(unplayableErr());
+  await p2;
+  const repeat2 = prefetchRestoredTrack();
+  await settle();
+  expect(loads.length).toBe(0);
+  await repeat2;
+
+  sessionState.epoch++;
+  const p2Retry = prefetchRestoredTrack();
+  (await loading('badRestored2')).answer();
+  await p2Retry;
+
+  // 5. Temporary network failure is NOT suppressed and recovers on the next prefetch trigger
+  restoreLastPlayback({ track: track('flakyRestored'), positionSec: 8, source, replace: true });
+  const pFlaky1 = prefetchRestoredTrack();
+  (await loading('flakyRestored')).fail(new Error('network blip'));
+  await pFlaky1;
+
+  const pFlaky2 = prefetchRestoredTrack();
+  (await loading('flakyRestored')).answer();
+  await pFlaky2;
 });

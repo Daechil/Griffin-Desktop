@@ -21,6 +21,7 @@ import type { QueueSource } from '@/playback/queue/timeline';
 import { trackLog } from '@/playback/trackLog';
 import { artistPageFor, resolveAlbumHref } from '@/shell/nowPlayingLinks';
 import {
+  clearUnplayablePrefetch,
   getAudio,
   getPlayhead,
   isApplyingPrefetch,
@@ -370,12 +371,20 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     window.addEventListener('pagehide', saveNow);
     document.addEventListener('visibilitychange', onHide);
 
-    // If local/synced restore landed before the extension ping settled, pre-fetch as soon as it becomes ready.
+    // If local/synced restore landed before the extension ping settled, pre-fetch once when readiness flips true.
+    let extensionWasReady = Boolean(
+      queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey)?.info.capabilities.includes('yt'),
+    );
     const unsubQuery = queryClient.getQueryCache().subscribe((event) => {
       if (cancelled || userInteractedRef.current) return;
-      if (event?.query.queryKey[0] !== extensionQueryKey[0]) return;
-      const detected = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey);
-      if (!detected?.info.capabilities.includes('yt')) return;
+      if (event?.type !== 'updated') return;
+      if (event.query.queryKey[0] !== extensionQueryKey[0] || event.query.queryKey[1] !== extensionQueryKey[1]) return;
+      const ready = Boolean(
+        queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey)?.info.capabilities.includes('yt'),
+      );
+      const becameReady = ready && !extensionWasReady;
+      extensionWasReady = ready;
+      if (!becameReady) return;
       const { nowPlaying, status } = usePlayer.getState();
       if (nowPlaying && status === 'paused') void prefetchRestoredTrack();
     });
@@ -653,10 +662,20 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     };
   }, [signedIn]);
 
+  const lastAuthIdentityRef = useRef<string | null>(null);
+
   // Fast YouTube track sync + background audio prefetch when auth/extension is ready and Sync Song is on.
   useEffect(() => {
     const playbackApi = desktop?.playback;
     if (!playbackApi) return;
+
+    if (authReady) {
+      const identity = signedIn ? `in:${activeId ?? 'unknown'}` : 'out';
+      if (lastAuthIdentityRef.current !== null && lastAuthIdentityRef.current !== identity) {
+        clearUnplayablePrefetch();
+      }
+      lastAuthIdentityRef.current = identity;
+    }
 
     if (!syncSong) {
       syncedKeyRef.current = null;

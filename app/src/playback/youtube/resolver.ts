@@ -142,8 +142,16 @@ export function clientsFor(videoId: string, signed = false): PlayerClientName[] 
   });
 }
 
+let sessionEpoch = 0;
+
+/** Monotonic counter incremented when sign-in/out or channel switch clears verdicts. */
+export function resolverSessionEpoch(): number {
+  return sessionEpoch;
+}
+
 /** Signing in or out changes what YouTube will serve; old verdicts don't apply (StreamResolver.onSessionChanged). */
 export function onSessionChanged() {
+  sessionEpoch++;
   unplayable.clear();
   excluded.clear();
 }

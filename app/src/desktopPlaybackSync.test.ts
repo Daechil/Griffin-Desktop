@@ -937,4 +937,93 @@ describe('useDesktopPlaybackSync', () => {
     radioFails = false;
     setLocale('ko');
   });
+
+  it('ignores extension query observer churn while still prefetching when the extension settles or recovers', async () => {
+    const { QueryObserver } = await import('@tanstack/react-query');
+    const ytReady = { info: { version: '1.0', capabilities: ['yt'] } };
+
+    // Order 1: restore settles before extension ping
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    localPlaybackMock = async () => ({
+      accountId: null,
+      track: song,
+      positionSec: 15,
+      durationSec: 200,
+      source: null,
+      savedAt: 1000,
+    });
+    queryClient.removeQueries({ queryKey: extensionQueryKey });
+    const spy = vi.spyOn(playerModule, 'prefetchRestoredTrack').mockResolvedValue();
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.videoId).toBe(song.videoId));
+    const afterRestoreCalls = spy.mock.calls.length;
+
+    // Extension ping settles -> triggers one prefetch
+    await act(async () => {
+      queryClient.setQueryData(extensionQueryKey, ytReady);
+    });
+    expect(spy.mock.calls.length).toBe(afterRestoreCalls + 1);
+
+    // Simulating route mounts/unmounts adding & removing observers on extensionQueryKey must NOT re-trigger prefetch
+    for (let i = 0; i < 4; i++) {
+      const obs = new QueryObserver(queryClient, { queryKey: extensionQueryKey, enabled: false });
+      const unsub = obs.subscribe(() => {});
+      unsub();
+    }
+    // Redundant re-ping while already ready must also NOT re-trigger prefetch
+    await act(async () => {
+      queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+    });
+    expect(spy.mock.calls.length).toBe(afterRestoreCalls + 1);
+
+    // Extension disappears then becomes ready later -> triggers prefetch again
+    await act(async () => {
+      queryClient.setQueryData(extensionQueryKey, null);
+    });
+    expect(spy.mock.calls.length).toBe(afterRestoreCalls + 1);
+    await act(async () => {
+      queryClient.setQueryData(extensionQueryKey, ytReady);
+    });
+    expect(spy.mock.calls.length).toBe(afterRestoreCalls + 2);
+    spy.mockRestore();
+  });
+
+  it('prefetches once when extension ping settles before restore and ignores later observer churn', async () => {
+    const { QueryObserver } = await import('@tanstack/react-query');
+    const ytReady = { info: { version: '1.0', capabilities: ['yt'] } };
+
+    // Order 2: extension ping already settled before mount/restore
+    queryClient.setQueryData(extensionQueryKey, ytReady);
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    let resolveLocal!: (v: unknown) => void;
+    localPlaybackMock = () => new Promise((r) => { resolveLocal = r; });
+    const spy = vi.spyOn(playerModule, 'prefetchRestoredTrack').mockResolvedValue();
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    await act(async () => {
+      resolveLocal({
+        accountId: null,
+        track: song,
+        positionSec: 12,
+        durationSec: 200,
+        source: null,
+        savedAt: 1000,
+      });
+    });
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying?.videoId).toBe(song.videoId));
+    const callsAfterRestore = spy.mock.calls.length;
+    expect(callsAfterRestore).toBeGreaterThanOrEqual(1);
+
+    // Observer add/remove must not re-trigger prefetch
+    const obs = new QueryObserver(queryClient, { queryKey: extensionQueryKey, enabled: false });
+    const unsub = obs.subscribe(() => {});
+    unsub();
+    expect(spy.mock.calls.length).toBe(callsAfterRestore);
+    spy.mockRestore();
+  });
 });
