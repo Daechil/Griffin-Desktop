@@ -5,15 +5,17 @@ import type { QueueSource } from '@/playback/queue/timeline';
 import { canExtendQueue, queueGeneration, usePlayer } from '@/state/player';
 
 // GRIFFIN: upstream BitChord-PC ed2a212b + 51ab086b (a long playlist plays past its loaded pages)
-let playlistFill: { id: string; run: () => void } | null = null;
+let playlistFill: { id: string; run: () => void; end: () => void } | null = null;
 
 /**
  * Feeds the queue the pages the list didn't have yet. Only for the whole loaded
  * list, in its own order unless shuffled: a sorted or filtered one is left as it
- * is. Ends for good once something else plays, a radio starts, the account changes, or the
- * list itself does: its next page then no longer follows what is queued.
+ * is. Ends for good once something else plays, a radio is stopped, the account changes, or the
+ * list itself does: its next page then no longer follows what is queued. Waits while a
+ * radio is on: one that fails puts the playlist's queue back.
  */
 function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered: boolean): void {
+  playlistFill?.end();
   playlistFill = null;
   const { source } = context;
   const { id } = source;
@@ -23,8 +25,8 @@ function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered:
   if (ordered && cached.some((t, i) => tracks[i]?.videoId !== t.videoId)) return;
 
   const holdsSource = () => {
-    const { queue, index } = usePlayer.getState();
-    return index >= 0 && queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === id);
+    const { queue, index, radioActive } = usePlayer.getState();
+    return !radioActive && index >= 0 && queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === id);
   };
   const generation = queueGeneration();
   const epoch = musicCacheEpoch();
@@ -36,8 +38,15 @@ function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered:
     if (!wanted() || all.length <= fed.length) return;
     if (usePlayer.getState().appendContextTracks(prepareTracks(all.slice(fed.length), context), source, fed.length)) fed = all;
   };
-  playlistFill = { id, run: () => void loadWholePlaylist(id, wanted, feed) };
-  playlistFill.run();
+  const run = () => void loadWholePlaylist(id, wanted, feed);
+  const unsubscribe = usePlayer.subscribe((now, before) => {
+    if (!before.radioActive || now.radioActive) return;
+    // Pages that came while the radio loaded, then the rest.
+    feed(playlistCachedTracks(id));
+    run();
+  });
+  playlistFill = { id, run, end: unsubscribe };
+  run();
 }
 
 /** A failed page of playlist [id] is asked for again: the queue playing it goes on from the last page it got. */

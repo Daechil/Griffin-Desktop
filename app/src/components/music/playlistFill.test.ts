@@ -231,6 +231,53 @@ describe('a long playlist', () => {
     expect(queued()).toEqual(ids('R', 1));
   });
 
+  it.each([
+    ['of the playing song', 'L-0a', ['L-0a']],
+    ['of another song', 'other', ['other']],
+  ])('goes on after a radio %s that failed, with the page that came meanwhile', async (_, seedId, head) => {
+    const station = deferred<never>();
+    fetchRadio.mockReturnValue(station.promise);
+    const pl = seed('L', 4);
+    playList(pl.first, 0, context('L'));
+    await vi.waitFor(() => expect(pl.calls).toEqual([1]));
+    const radio = usePlayer.getState().startRadio(track(seedId)).catch(() => 'failed');
+    await pl.answer(1);
+    expect(queued()).toEqual(head);
+    station.reject(new Error('offline'));
+    expect(await radio).toBe('failed');
+    expect(queued()).toEqual([...head, ...ids('L', 2).slice(1)]);
+    await pl.answer(2);
+    await pl.answer(3);
+    expect(queued()).toEqual([...head, ...ids('L', 4).slice(1)]);
+    expect(pl.calls).toEqual([1, 2, 3]);
+  });
+
+  it('gets the last page too when it came while a radio that failed was loading', async () => {
+    const station = deferred<never>();
+    fetchRadio.mockReturnValue(station.promise);
+    const pl = seed('M', 2);
+    playList(pl.first, 0, context('M'));
+    await vi.waitFor(() => expect(pl.calls).toEqual([1]));
+    const radio = usePlayer.getState().startRadio(pl.first[0]!).catch(() => 'failed');
+    await pl.answer(1);
+    station.reject(new Error('offline'));
+    expect(await radio).toBe('failed');
+    expect(queued()).toEqual(ids('M', 2));
+  });
+
+  it('ends for good once the station is in', async () => {
+    fetchRadio.mockResolvedValue({ candidates: [{ track: track('station'), isVideo: false }], seedIsVideo: false });
+    const pl = seed('N', 4);
+    playList(pl.first, 0, context('N'));
+    await vi.waitFor(() => expect(pl.calls).toEqual([1]));
+    await usePlayer.getState().startRadio(pl.first[0]!);
+    await pl.answer(1);
+    usePlayer.getState().stopRadio();
+    await flush();
+    expect(pl.calls).toEqual([1]);
+    expect(queued()).toEqual(ids('N', 1));
+  });
+
   it('never starts Shuffle on the row already playing under its Music Only id', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0);
     usePlayer.setState({ nowPlaying: { videoId: 'audio-cut', aliasVideoIds: ['S-0a'] } as never });

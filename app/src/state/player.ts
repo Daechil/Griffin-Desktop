@@ -955,12 +955,14 @@ type RadioSnapshot = { queue: QueueEntry[]; index: number; canonical: Map<string
 /** Snapshot of the queue before Start Radio replaced it, so cancelling radio restores the normal queue. */
 let radioRestore: RadioSnapshot | null = null;
 let radioToken = 0;
-/** GRIFFIN: moves on when something new plays or a radio starts or stops; a playlist's fill ends with it. */
-export const queueGeneration = () => radioToken;
+let generation = 0;
+/** GRIFFIN: moves on when something new plays or a radio is stopped; a playlist's fill ends with it. */
+export const queueGeneration = () => generation;
 /** GRIFFIN: entry ids the listener dragged somewhere since the last shuffle: later pages don't push them down. */
 const movedRows = new Set<string>();
 function nextGeneration(): number {
   movedRows.clear();
+  generation++;
   return ++radioToken;
 }
 
@@ -1039,7 +1041,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   async startRadio(track) {
     const source: QueueSource = { title: i18nT('upNext.radioTitle', { title: track.title }), type: 'radio', id: `RDAMVM${track.videoId}` };
     const before = get();
-    const myRadioToken = nextGeneration();
+    // Not a new generation: a station that fails puts the queue back, and its playlist goes on.
+    const myRadioToken = ++radioToken;
     const r = remote();
     if (r) {
       // GRIFFIN: the phone plays it: sent once the whole station is known, as a queue there is only ever replaced.
