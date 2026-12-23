@@ -3132,7 +3132,7 @@ export class ClaudeProxy {
             input,
             schema: BACKGROUND_SCHEMA,
             effort: 'medium',
-            maxTokens: 4_000,
+            maxTokens: 8_000,
             tools: this.buildSearchTools(domains),
             claudeEnabled: enabled,
             snapshot: snap,

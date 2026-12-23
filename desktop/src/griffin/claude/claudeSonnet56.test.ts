@@ -352,6 +352,65 @@ describe('Claude Sonnet 5.6 migration & compatibility', () => {
       expect(item.body.model).toBe('claude-sonnet-5-6');
       assertValidClaude56Body(item.body, expectedEfforts[i]!);
     });
+    // Claude background research raises max_tokens to 8_000 (while Gemini keeps 4_000)
+    expect(captured[3]!.body.max_tokens).toBe(8_000);
+  });
+
+  it('keeps Gemini background research maxOutputTokens at 4000 while Claude uses 8000', async () => {
+    let geminiBody: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      geminiBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      found: true,
+                      background: 'Gemini 배경',
+                      notes: [],
+                      confidence: 'medium',
+                      sources: [],
+                      title: '',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40 },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const { store, proxy } = setup(fetchMock);
+    const saved = store.saveApiKey(['AIza', 'SyTestGeminiKey12345678901234567890'].join(''), 'gemini');
+    expect(saved.ok).toBe(true);
+    proxy.setActiveConfig({
+      enabled: true,
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      freeTier: false,
+      settingsGeneration: 1,
+    });
+
+    await proxy.ensureBackground({
+      title: 'Gemini Song',
+      artist: 'Artist',
+      targetLanguage: 'ko',
+      lyrics: ['hello'],
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const genCfg = (geminiBody as { generationConfig?: { maxOutputTokens?: number } } | null)?.generationConfig;
+    // Gemini keeps base 4_000 (+ 1_024 LOW thinking headroom = 5_024), not Claude's 8_000
+    expect(genCfg?.maxOutputTokens).toBe(4_000 + 1_024);
   });
 
   it('discards HTTP 200 schema_enforcement_failed without showing, caching, or resending while still counting usage', async () => {
