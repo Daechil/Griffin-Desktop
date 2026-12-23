@@ -1056,19 +1056,32 @@ it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and
     await playList('emptySeed');
     await vi.waitFor(() => expect(radio.answer).toBeTruthy());
     expect(radio.calls).toBe(1);
-    radio.answer!.resolve({ candidates: [{ track: track('emptySeed'), isVideo: false }], seedIsVideo: false });
-    await settle();
+    const answerEmpty = async () => {
+      radio.answer!.resolve({ candidates: [{ track: track('emptySeed'), isVideo: false }], seedIsVideo: false });
+      await settle();
+    };
+    await answerEmpty();
 
-    // 5 minutes later, empty seed is still paused: timeupdate / ensureAutoplay must not ask again.
-    now += 5 * 60_000;
+    // Just before the 10 minutes are up the seed is still paused: timeupdate / ensureAutoplay must not ask again.
+    now += 10 * 60_000 - 1;
     front!.dispatchEvent(new Event('timeupdate'));
     await settle();
     expect(radio.calls).toBe(1);
 
+    // Just after, it is asked for again; still empty, it rests another 10.
+    now += 2;
+    front!.dispatchEvent(new Event('timeupdate'));
+    await vi.waitFor(() => expect(radio.calls).toBe(2));
+    await answerEmpty();
+    now += 5 * 60_000;
+    front!.dispatchEvent(new Event('timeupdate'));
+    await settle();
+    expect(radio.calls).toBe(2);
+
     // Turning AutoPlay off and on clears the 10-minute pause and asks right away.
     usePlayer.getState().setAutoplay(false);
     usePlayer.getState().setAutoplay(true);
-    await vi.waitFor(() => expect(radio.calls).toBe(2));
+    await vi.waitFor(() => expect(radio.calls).toBe(3));
     // Simulate a network failure — must NOT exhaust the seed permanently.
     radio.answer!.reject(new Error('offline'));
     await settle();
@@ -1077,12 +1090,12 @@ it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and
     now += 10_000;
     front!.dispatchEvent(new Event('timeupdate'));
     await settle();
-    expect(radio.calls).toBe(2);
+    expect(radio.calls).toBe(3);
 
     // At 15s it retries once; fail again -> next backoff grows to 30s.
     now += 5_000;
     front!.dispatchEvent(new Event('timeupdate'));
-    await vi.waitFor(() => expect(radio.calls).toBe(3));
+    await vi.waitFor(() => expect(radio.calls).toBe(4));
     radio.answer!.reject(new Error('offline again'));
     await settle();
 
@@ -1090,12 +1103,12 @@ it('AutoPlay pauses an empty seed for 10 minutes, resets on AutoPlay toggle, and
     now += 20_000;
     front!.dispatchEvent(new Event('timeupdate'));
     await settle();
-    expect(radio.calls).toBe(3);
+    expect(radio.calls).toBe(4);
 
     // At +30s it retries and succeeds.
     now += 10_000;
     front!.dispatchEvent(new Event('timeupdate'));
-    await vi.waitFor(() => expect(radio.calls).toBe(4));
+    await vi.waitFor(() => expect(radio.calls).toBe(5));
     answerRadio('recovered');
     await vi.waitFor(() => expect(queued()).toEqual(['emptySeed', 'recovered']));
   } finally {
