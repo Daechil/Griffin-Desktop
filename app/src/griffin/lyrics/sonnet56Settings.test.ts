@@ -1,0 +1,32 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest';
+import { en } from '@/i18n/en';
+import { ko } from '@/i18n/ko';
+import { sanitizeClaudeModelSetting } from './translationSettings';
+import { CLAUDE_HAIKU, CLAUDE_SONNET, CLAUDE_SONNET_LEGACY } from './types';
+
+describe('Claude Sonnet 5.6 renderer settings & copy', () => {
+  it('migrates stored claude-sonnet-5-5 to claude-sonnet-5-6 and never falls back to Haiku', async () => {
+    expect(CLAUDE_SONNET).toBe('claude-sonnet-5-6');
+    expect(CLAUDE_SONNET_LEGACY).toBe('claude-sonnet-5-5');
+    expect(sanitizeClaudeModelSetting('claude-sonnet-5-5')).toBe('claude-sonnet-5-6');
+    expect(sanitizeClaudeModelSetting('claude-sonnet-5-6')).toBe('claude-sonnet-5-6');
+    expect(sanitizeClaudeModelSetting('claude-haiku-5-5')).toBe(CLAUDE_HAIKU);
+    expect(sanitizeClaudeModelSetting('unknown-model')).toBe(CLAUDE_HAIKU);
+
+    localStorage.setItem(
+      'griffin:lyrics-ai:v1',
+      JSON.stringify({ claudeEnabled: true, aiProvider: 'claude', claudeModel: 'claude-sonnet-5-5' }),
+    );
+    vi.resetModules();
+    const { useGriffinTranslationSettings } = await import('./translationSettings');
+    expect(useGriffinTranslationSettings.getState().claudeModel).toBe('claude-sonnet-5-6');
+    const persisted = JSON.parse(localStorage.getItem('griffin:lyrics-ai:v1') ?? '{}') as { claudeModel?: string };
+    expect(persisted.claudeModel).toBe('claude-sonnet-5-6');
+  });
+
+  it('displays Sonnet 5.6 in both Korean and English strings', () => {
+    expect(ko['aiLyrics.modelSonnet']).toContain('Sonnet 5.6');
+    expect(en['aiLyrics.modelSonnet']).toContain('Sonnet 5.6');
+  });
+});

@@ -17,7 +17,13 @@ import { dirname } from 'node:path';
 import type { AiProviderId } from '@bitchord/shared/griffin/aiKey';
 
 export const CLAUDE_HAIKU = 'claude-haiku-5-5';
-export const CLAUDE_SONNET = 'claude-sonnet-5-5';
+export const CLAUDE_SONNET = 'claude-sonnet-5-6';
+/** Previous Sonnet model ID preserved for historical pricing, usage, diagnostics and cache compatibility. */
+export const CLAUDE_SONNET_LEGACY = 'claude-sonnet-5-5';
+
+export function isClaudeSonnetModel(model: string): boolean {
+  return model === CLAUDE_SONNET || model === CLAUDE_SONNET_LEGACY;
+}
 /** Default Gemini model (Google auto-routed `gemini-2.5-flash` here from 2026-12-01). */
 export const GEMINI_35_FLASH_LITE = 'gemini-3.5-flash-lite';
 /** Secondary lightweight Gemini 2.5 model. */
@@ -104,7 +110,7 @@ export function stripSuffix(value: string, suffix: string): string {
   return value.endsWith(suffix) ? value.slice(0, -suffix.length) : value;
 }
 
-/** Keeps `:batch` last, e.g. `claude-sonnet-5-5:cache_read:batch`. */
+/** Keeps `:batch` last, e.g. `claude-sonnet-5-6:cache_read:batch`. */
 export function cacheModel(model: string, suffix: string): string {
   if (model.endsWith(BATCH_MODEL_SUFFIX)) {
     return stripSuffix(model, BATCH_MODEL_SUFFIX) + suffix + BATCH_MODEL_SUFFIX;
@@ -147,14 +153,14 @@ export function pricePerMillion(model: string): readonly [number, number] {
     if (base === GEMINI_35_FLASH_LITE) return [0.03, 0.0];
     if (base === GEMINI_FLASH_LITE) return [0.01, 0.0];
     if (base === GEMINI_LEGACY_25_FLASH) return [0.03, 0.0];
-    const factor = base === CLAUDE_SONNET ? 0.05 : 0.1;
+    const factor = isClaudeSonnetModel(base) ? 0.05 : 0.1;
     return [pricePerMillion(base)[0] * factor, 0.0];
   }
   if (model.endsWith(CACHE_WRITE_SUFFIX)) {
     const base = stripSuffix(model, CACHE_WRITE_SUFFIX);
     return [pricePerMillion(base)[0] * 1.25, 0.0];
   }
-  if (model === CLAUDE_SONNET) return [2.0, 10.0];
+  if (isClaudeSonnetModel(model)) return [2.0, 10.0];
   if (model === GEMINI_35_FLASH_LITE) return [0.30, 2.50];
   if (model === GEMINI_FLASH_LITE) return [0.10, 0.40];
   // Historical Gemini 2.5 Flash pricing preserved for past ledger records.

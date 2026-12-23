@@ -641,7 +641,7 @@ export const ko: Record<I18nKey, string> = {
   'aiLyrics.modelTitle': 'Claude 모델',
   'aiLyrics.modelAria': 'Claude 모델',
   'aiLyrics.modelHaiku': 'Claude Haiku 5.5 (빠르고 저렴함)',
-  'aiLyrics.modelSonnet': 'Claude Sonnet 5.5 (더 높은 품질)',
+  'aiLyrics.modelSonnet': 'Claude Sonnet 5.6 (더 높은 품질)',
   'aiLyrics.geminiModelTitle': 'Gemini 모델',
   'aiLyrics.geminiModelAria': 'Gemini 모델',
   'aiLyrics.modelGeminiFlash': 'Gemini 3.5 Flash-Lite (기본 · 균형)',

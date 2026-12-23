@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import {
   CACHE_WRITE_SUFFIX,
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
+  CLAUDE_SONNET_LEGACY,
   ClaudeUsageTracker,
   DEFAULT_LIMIT_USD,
   GEMINI_35_FLASH_LITE,
@@ -308,6 +309,56 @@ describe('ClaudeUsageTracker (port of DesktopClaudeUsageTest.kt)', () => {
     expect(afterClaudeReset.estimatedUsd).toBe(0);
     expect(afterClaudeReset.geminiEstimatedUsd).toBeCloseTo(0.3, 6);
     expect(afterClaudeReset.geminiRequestsToday).toBe(1);
+  });
+
+  it('prices and counts historical claude-sonnet-5-5 records identically across update without changing month total', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-sonnet55-usage-'));
+    dirs.push(dir);
+    const filePath = join(dir, 'usage.json');
+
+    // Exact pricing parity for 5.5 and 5.6 across plain, :batch, :cache_read, :cache_write
+    expect(pricePerMillion(CLAUDE_SONNET_LEGACY)).toEqual([2.0, 10.0]);
+    expect(pricePerMillion(CLAUDE_SONNET_LEGACY + BATCH_MODEL_SUFFIX)).toEqual([1.0, 5.0]);
+    expect(pricePerMillion(CLAUDE_SONNET_LEGACY + CACHE_READ_SUFFIX)[0]).toBeCloseTo(0.1, 9);
+    expect(pricePerMillion(CLAUDE_SONNET_LEGACY + CACHE_WRITE_SUFFIX)[0]).toBeCloseTo(2.5, 9);
+    expect(pricePerMillion(CLAUDE_SONNET_LEGACY + CACHE_READ_SUFFIX + BATCH_MODEL_SUFFIX)[0]).toBeCloseTo(0.05, 9);
+    expect(pricePerMillion(CLAUDE_SONNET_LEGACY + CACHE_WRITE_SUFFIX + BATCH_MODEL_SUFFIX)[0]).toBeCloseTo(1.25, 9);
+
+    // Pre-update usage file containing 5.5 tallies (plain, batch, cache_read, cache_write)
+    writeFileSync(
+      filePath,
+      JSON.stringify({
+        version: 3,
+        monthlyLimitUsd: 5.0,
+        usage: {
+          month: '2026-12',
+          inputByModel: {
+            'claude-sonnet-5-5': 100_000, // $0.20
+            'claude-sonnet-5-5:batch': 200_000, // $0.20
+            'claude-sonnet-5-5:cache_read': 1_000_000, // $0.10
+            'claude-sonnet-5-5:cache_write': 200_000, // $0.50
+          },
+          outputByModel: {
+            'claude-sonnet-5-5': 50_000, // $0.50
+            'claude-sonnet-5-5:batch': 100_000, // $0.50
+          },
+          previousMonthUsd: null,
+        },
+      }),
+    );
+
+    const loaded = new ClaudeUsageTracker({ filePath, monthProvider: () => '2026-12' });
+    const beforeNew = loaded.snapshot();
+    expect(beforeNew.estimatedUsd).toBeCloseTo(2.0, 9);
+    expect(beforeNew.inputTokens).toBe(300_000);
+    expect(beforeNew.outputTokens).toBe(150_000);
+
+    // Adding new 5.6 usage accumulates cleanly alongside historical 5.5 tallies
+    loaded.record(CLAUDE_SONNET, 100_000, 50_000); // +$0.70
+    const afterNew = loaded.snapshot();
+    expect(afterNew.estimatedUsd).toBeCloseTo(2.7, 9);
+    expect(afterNew.inputTokens).toBe(400_000);
+    expect(afterNew.outputTokens).toBe(200_000);
   });
 
   it('computes daily Gemini RPD date key at America/Los_Angeles PT midnight across PST and PDT (P2-01)', () => {

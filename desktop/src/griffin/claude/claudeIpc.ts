@@ -7,8 +7,9 @@ import {
   MAX_API_KEY_CHARS,
   MAX_META_TEXT_CHARS,
   defaultModelForProvider,
-  isAllowedAiModel,
-  isAllowedModelForProvider,
+  isAllowedGeminiModel,
+  normalizeClaudeModel,
+  normalizeModelForProvider,
   parseRequestProvider,
   resolveWidenWhenMissing,
   validateActiveConfig,
@@ -115,9 +116,7 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
     const safeModel =
       model === undefined || model === null
         ? undefined
-        : isAllowedModelForProvider(resolved, model)
-          ? model
-          : undefined;
+        : normalizeModelForProvider(resolved, model) ?? undefined;
     return store.getStatus(resolved, safeModel);
   });
 
@@ -301,18 +300,18 @@ export function serveClaude(_getWindow: () => BrowserWindow | null, fromPage: Fr
       if (resolvedProvider) {
         if (model === undefined || model === null) {
           safeModel = defaultModelForProvider(resolvedProvider);
-        } else if (isAllowedModelForProvider(resolvedProvider, model)) {
-          safeModel = model;
         } else {
-          return null;
+          const normalized = normalizeModelForProvider(resolvedProvider, model);
+          if (!normalized) return null;
+          safeModel = normalized;
         }
       } else {
         if (model === undefined || model === null) {
           safeModel = CLAUDE_HAIKU;
-        } else if (isAllowedAiModel(model)) {
-          safeModel = model;
         } else {
-          return null;
+          const normalized = normalizeClaudeModel(model) ?? (isAllowedGeminiModel(model) ? model : null);
+          if (!normalized) return null;
+          safeModel = normalized;
         }
       }
 

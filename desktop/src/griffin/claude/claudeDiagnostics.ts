@@ -93,6 +93,7 @@ const ALLOWED_STOP_REASONS: ReadonlySet<string> = new Set([
   'tool_use',
   'pause_turn',
   'refusal',
+  'schema_enforcement_failed',
   'model_context_window_exceeded',
   // Gemini finishReason & promptFeedback.blockReason values
   'STOP',
@@ -111,6 +112,8 @@ const ALLOWED_STOP_REASONS: ReadonlySet<string> = new Set([
 
 const ALLOWED_MODELS: ReadonlySet<string> = new Set([
   'claude-haiku-5-5',
+  'claude-sonnet-5-6',
+  // Historical Sonnet 5.5 entries preserved verbatim on disk load (never overwritten).
   'claude-sonnet-5-5',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
@@ -159,6 +162,8 @@ const ALLOWED_DETAIL_LITERALS: ReadonlySet<string> = new Set([
   'safety',
   'copyright',
   'policy',
+  'cryptanalysis',
+  'schema_enforcement_failed',
   // Gemini gRPC error status & refusal literals
   'RESOURCE_EXHAUSTED',
   'PERMISSION_DENIED',

@@ -639,7 +639,7 @@ export const en = {
   'aiLyrics.modelTitle': 'Claude Model',
   'aiLyrics.modelAria': 'Claude model',
   'aiLyrics.modelHaiku': 'Claude Haiku 5.5 (Fast & low cost)',
-  'aiLyrics.modelSonnet': 'Claude Sonnet 5.5 (Higher quality)',
+  'aiLyrics.modelSonnet': 'Claude Sonnet 5.6 (Higher quality)',
   'aiLyrics.geminiModelTitle': 'Gemini Model',
   'aiLyrics.geminiModelAria': 'Gemini model',
   'aiLyrics.modelGeminiFlash': 'Gemini 3.5 Flash-Lite (Default · balanced)',

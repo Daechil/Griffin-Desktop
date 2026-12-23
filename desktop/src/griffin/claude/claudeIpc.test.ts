@@ -518,4 +518,61 @@ describe('claudeIpc authorization & background lookup args (P2-1, P2-5)', () => 
     // Claude ledger untouched!
     expect(afterGeminiReset.inputTokens).toBe(beforeReset.inputTokens);
   });
+
+  it('accepts legacy claude-sonnet-5-5 in set-active-config and get-status and normalizes to claude-sonnet-5-6', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-ipc-sonnet56-'));
+    dirs.push(dir);
+    state.userDataDir = dir;
+
+    const authorizedEvent = { sender: { id: 1 } };
+    const { net } = await import('electron');
+    vi.mocked(net.fetch).mockResolvedValue(
+      new Response('{"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-5-6"}}', {
+        status: 404,
+      }),
+    );
+
+    serveClaude(
+      () => null,
+      (ev) => (ev as { sender: { id: number } }).sender.id === 1,
+    );
+
+    const setKey = state.handlers.get('griffin-claude:set-api-key')!;
+    const setActiveConfig = state.handlers.get('griffin-claude:set-active-config')!;
+    const getStatus = state.handlers.get('griffin-claude:get-status')!;
+    const translate = state.handlers.get('griffin-claude:translate')!;
+
+    await setKey(authorizedEvent, ['sk', 'ant', 'test', 'ipc-sonnet56-key-1234'].join('-'));
+    const synced = (await setActiveConfig(authorizedEvent, {
+      enabled: true,
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      freeTier: false,
+      settingsGeneration: 2,
+    })) as { model: string } | null;
+    expect(synced?.model).toBe('claude-sonnet-5-6');
+
+    const res = (await translate(authorizedEvent, {
+      trackId: 'tr-ipc-55',
+      slots: [{ lineIndex: 0, background: false, text: 'Hello', sectionHeader: false }],
+      targetLanguage: 'ko',
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      speech: 'auto',
+      mode: 'natural',
+      sonnetStandIn: false,
+      claudeEnabled: true,
+      settingsGeneration: 2,
+    })) as { ok: boolean; failure?: string };
+    expect(res.ok).toBe(false);
+    expect(res.failure).toBe('MODEL_GONE');
+
+    // Both 5.6 and legacy 5.5 status queries see modelGone for Sonnet
+    const status56 = (await getStatus(authorizedEvent, 'claude', 'claude-sonnet-5-6')) as { modelGone: boolean };
+    const status55 = (await getStatus(authorizedEvent, 'claude', 'claude-sonnet-5-5')) as { modelGone: boolean };
+    const statusHaiku = (await getStatus(authorizedEvent, 'claude', 'claude-haiku-5-5')) as { modelGone: boolean };
+    expect(status56.modelGone).toBe(true);
+    expect(status55.modelGone).toBe(true);
+    expect(statusHaiku.modelGone).toBe(false);
+  });
 });

@@ -4,7 +4,8 @@ import type { LyricLine } from '@/lyrics/model';
 export type { AiProviderId };
 
 export const CLAUDE_HAIKU = 'claude-haiku-5-5';
-export const CLAUDE_SONNET = 'claude-sonnet-5-5';
+export const CLAUDE_SONNET = 'claude-sonnet-5-6';
+export const CLAUDE_SONNET_LEGACY = 'claude-sonnet-5-5';
 export const GEMINI_35_FLASH_LITE = 'gemini-3.5-flash-lite';
 export const GEMINI_FLASH_LITE = 'gemini-2.5-flash-lite';
 export const GEMINI_LEGACY_25_FLASH = 'gemini-2.5-flash';

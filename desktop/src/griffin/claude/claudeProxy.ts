@@ -31,6 +31,7 @@ import {
   CACHE_WRITE_SUFFIX,
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
+  CLAUDE_SONNET_LEGACY,
   ClaudeUsageTracker,
   GEMINI_35_FLASH_LITE,
   GEMINI_FLASH_LITE,
@@ -256,7 +257,7 @@ export const CLAUDE_TIMEOUT_MS = 90_000;
 export const CLAUDE_COOLDOWN_MS = 60_000;
 export const WIKI_DOMAINS = ['namu.wiki', 'wikipedia.org', 'vocadb.net'] as const;
 
-export const ALLOWED_CLAUDE_MODELS = new Set<ClaudeModelId>([CLAUDE_HAIKU, CLAUDE_SONNET]);
+export const ALLOWED_CLAUDE_MODELS = new Set<string>([CLAUDE_HAIKU, CLAUDE_SONNET, CLAUDE_SONNET_LEGACY]);
 export const MAX_TRACK_ID_CHARS = 256;
 export const MAX_META_TEXT_CHARS = 300;
 export const MAX_TARGET_LANG_CHARS = 32;
@@ -278,7 +279,7 @@ const ALLOWED_API_ERROR_TYPES = new Set([
   'overloaded_error',
   'billing_error',
 ]);
-const ALLOWED_REFUSAL_CATEGORIES = new Set(['cyber', 'bio', 'safety', 'copyright', 'policy']);
+const ALLOWED_REFUSAL_CATEGORIES = new Set(['cyber', 'bio', 'safety', 'copyright', 'policy', 'cryptanalysis']);
 
 const MAX_MEANING_LYRIC_CHARS = 6_000;
 const RETRY_SOON_FAILURES = new Set<ClaudeFailure>([
@@ -299,11 +300,17 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
-export function isAllowedClaudeModel(value: unknown): value is ClaudeModelId {
-  return typeof value === 'string' && ALLOWED_CLAUDE_MODELS.has(value as ClaudeModelId);
+export function normalizeClaudeModel(value: unknown): ClaudeModelId | null {
+  if (value === CLAUDE_SONNET || value === CLAUDE_SONNET_LEGACY) return CLAUDE_SONNET;
+  if (value === CLAUDE_HAIKU) return CLAUDE_HAIKU;
+  return null;
 }
 
-export function isAllowedAiModel(value: unknown): value is AiModelId {
+export function isAllowedClaudeModel(value: unknown): value is ClaudeModelId | typeof CLAUDE_SONNET_LEGACY {
+  return typeof value === 'string' && ALLOWED_CLAUDE_MODELS.has(value);
+}
+
+export function isAllowedAiModel(value: unknown): value is AiModelId | typeof CLAUDE_SONNET_LEGACY {
   return isAllowedClaudeModel(value) || isAllowedGeminiModel(value);
 }
 
@@ -313,8 +320,20 @@ export function parseRequestProvider(raw: unknown): AiProviderId | null {
   return null;
 }
 
-export function isAllowedModelForProvider(provider: AiProviderId, value: unknown): value is AiModelId {
+export function isAllowedModelForProvider(
+  provider: AiProviderId,
+  value: unknown,
+): value is AiModelId | typeof CLAUDE_SONNET_LEGACY {
   return provider === 'gemini' ? isAllowedGeminiModel(value) : isAllowedClaudeModel(value);
+}
+
+export function normalizeModelForProvider(provider: AiProviderId, value: unknown): AiModelId | null {
+  if (provider === 'gemini') return isAllowedGeminiModel(value) ? value : null;
+  return normalizeClaudeModel(value);
+}
+
+function candidateCacheModels(model: AiModelId): readonly string[] {
+  return model === CLAUDE_SONNET ? [CLAUDE_SONNET, CLAUDE_SONNET_LEGACY] : [model];
 }
 
 export function defaultModelForProvider(provider: AiProviderId): AiModelId {
@@ -335,14 +354,15 @@ export function validateActiveConfig(raw: unknown): AiActiveConfig | null {
   if (!provider) return null;
   if (typeof raw.enabled !== 'boolean') return null;
   if (typeof raw.freeTier !== 'boolean') return null;
-  if (!isAllowedModelForProvider(provider, raw.model)) return null;
+  const model = normalizeModelForProvider(provider, raw.model);
+  if (!model) return null;
   if (typeof raw.settingsGeneration !== 'number' || !Number.isSafeInteger(raw.settingsGeneration) || raw.settingsGeneration < 0) {
     return null;
   }
   return {
     enabled: raw.enabled,
     provider,
-    model: raw.model,
+    model,
     freeTier: raw.freeTier,
     settingsGeneration: raw.settingsGeneration,
   };
@@ -441,7 +461,8 @@ export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest |
   const slots = validateSlots(raw.slots);
   if (!slots) return null;
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
-  if (!isAllowedModelForProvider(provider, raw.model)) return null;
+  const model = normalizeModelForProvider(provider, raw.model);
+  if (!model) return null;
   if (raw.speech !== 'auto' && raw.speech !== 'casual' && raw.speech !== 'polite') return null;
   if (raw.mode !== 'natural' && raw.mode !== 'literal') return null;
   if (typeof raw.sonnetStandIn !== 'boolean') return null;
@@ -464,7 +485,7 @@ export function validateTranslateRequest(raw: unknown): ClaudeTranslateRequest |
     slots,
     targetLanguage: raw.targetLanguage.trim(),
     provider,
-    model: raw.model,
+    model,
     speech: raw.speech,
     mode: raw.mode,
     sonnetStandIn: raw.sonnetStandIn,
@@ -488,7 +509,8 @@ export function validateReadingRequest(raw: unknown): ClaudeReadingRequest | nul
   const slots = validateSlots(raw.slots);
   if (!slots) return null;
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
-  if (!isAllowedModelForProvider(provider, raw.model)) return null;
+  const model = normalizeModelForProvider(provider, raw.model);
+  if (!model) return null;
   if (typeof raw.sonnetStandIn !== 'boolean') return null;
   if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
     return null;
@@ -507,7 +529,7 @@ export function validateReadingRequest(raw: unknown): ClaudeReadingRequest | nul
     slots,
     targetLanguage: raw.targetLanguage.trim(),
     provider,
-    model: raw.model,
+    model,
     sonnetStandIn: raw.sonnetStandIn,
     listenerInstructions: raw.listenerInstructions,
     fresh: raw.fresh,
@@ -527,7 +549,8 @@ export function validateFuriganaRequest(raw: unknown): ClaudeFuriganaRequest | n
   const slots = validateSlots(raw.slots);
   if (!slots) return null;
   if (raw.script !== 'hiragana' && raw.script !== 'hangul') return null;
-  if (!isAllowedModelForProvider(provider, raw.model)) return null;
+  const model = normalizeModelForProvider(provider, raw.model);
+  if (!model) return null;
   if (typeof raw.sonnetStandIn !== 'boolean') return null;
   if (
     !isOptionalBoolean(raw.fresh) ||
@@ -543,7 +566,7 @@ export function validateFuriganaRequest(raw: unknown): ClaudeFuriganaRequest | n
     slots,
     script: raw.script,
     provider,
-    model: raw.model,
+    model,
     sonnetStandIn: raw.sonnetStandIn,
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
@@ -568,7 +591,12 @@ export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
   const lyrics = validateLinesArray(raw.lyrics, true);
   if (!lyrics) return null;
-  if (raw.model !== undefined && !isAllowedModelForProvider(provider, raw.model)) return null;
+  let model: AiModelId | undefined;
+  if (raw.model !== undefined) {
+    const normalized = normalizeModelForProvider(provider, raw.model);
+    if (!normalized) return null;
+    model = normalized;
+  }
   if (
     !isOptionalBoolean(raw.widenWhenMissing) ||
     !isOptionalBoolean(raw.fresh) ||
@@ -585,7 +613,7 @@ export function validateBackgroundRequest(raw: unknown): ClaudeBackgroundRequest
     targetLanguage: raw.targetLanguage.trim(),
     lyrics,
     provider,
-    model: raw.model,
+    model,
     widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
     fresh: raw.fresh,
     cacheOnly: raw.cacheOnly,
@@ -611,7 +639,8 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
   const lines = validateLinesArray(raw.lines, false);
   if (!lines) return null;
   if (!isValidTargetLanguage(raw.targetLanguage)) return null;
-  if (!isAllowedModelForProvider(provider, raw.model)) return null;
+  const model = normalizeModelForProvider(provider, raw.model);
+  if (!model) return null;
   if (raw.listenerInstructions !== undefined && !isBoundedString(raw.listenerInstructions, MAX_INSTRUCTIONS_CHARS)) {
     return null;
   }
@@ -633,7 +662,7 @@ export function validateExplainSongRequest(raw: unknown): ClaudeExplainSongReque
     lines,
     targetLanguage: raw.targetLanguage.trim(),
     provider,
-    model: raw.model,
+    model,
     songBackground: raw.songBackground,
     widenWhenMissing: resolveWidenWhenMissing(raw.widenWhenMissing),
     listenerInstructions: raw.listenerInstructions,
@@ -654,13 +683,18 @@ export function validateNativeNameRequest(raw: unknown): ClaudeNativeNameRequest
   ) {
     return null;
   }
-  if (raw.model !== undefined && !isAllowedModelForProvider(provider, raw.model)) return null;
+  let model: AiModelId | undefined;
+  if (raw.model !== undefined) {
+    const normalized = normalizeModelForProvider(provider, raw.model);
+    if (!normalized) return null;
+    model = normalized;
+  }
   if (!isOptionalBoolean(raw.claudeEnabled) || !isOptionalGeneration(raw.settingsGeneration)) return null;
   return {
     title: raw.title,
     artist: raw.artist,
     provider,
-    model: raw.model,
+    model,
     claudeEnabled: raw.claudeEnabled,
     settingsGeneration: raw.settingsGeneration,
   };
@@ -1469,7 +1503,7 @@ function extractClaudeText(bodyText: string): string | null {
   try {
     const root = JSON.parse(bodyText) as Record<string, unknown>;
     const stop = typeof root.stop_reason === 'string' ? root.stop_reason : null;
-    if (stop === 'refusal' || stop === 'max_tokens') return null;
+    if (stop === 'refusal' || stop === 'max_tokens' || stop === 'schema_enforcement_failed') return null;
     if (!Array.isArray(root.content)) return null;
     const texts = root.content
       .filter((block): block is Record<string, unknown> => Boolean(block && typeof block === 'object'))
@@ -1930,15 +1964,16 @@ export class ClaudeProxy {
     snapshot?: RequestSnapshot;
     parse: (text: string, meta: ResponseMeta) => ParsedOutcome<T>;
   }): Promise<{ value: T | null; failure: ClaudeFailure | null; meta: ResponseMeta | null }> {
+    const effectiveModel = normalizeClaudeModel(opts.model);
     const snap =
       opts.snapshot ??
-      this.captureSnapshot('claude', (isAllowedClaudeModel(opts.model) ? opts.model : CLAUDE_HAIKU), opts.claudeEnabled);
+      this.captureSnapshot('claude', effectiveModel ?? CLAUDE_HAIKU, opts.claudeEnabled);
 
     return this.enqueueOutbound('claude', async () => {
       if (!this.isRequestEnabled(opts.claudeEnabled)) {
         return { value: null, failure: null, meta: null };
       }
-      if (!isAllowedClaudeModel(opts.model)) {
+      if (!effectiveModel) {
         return { value: null, failure: 'BAD_REQUEST', meta: null };
       }
       // P1-07: Abort queued call if provider/model/settingsGeneration/enabled changed while waiting.
@@ -1966,7 +2001,7 @@ export class ClaudeProxy {
         this.diagnostics.record({
           at: this.now(),
           purpose: opts.purpose,
-          model: opts.model,
+          model: effectiveModel,
           failure,
           httpCode: extra.httpCode ?? null,
           stopReason: extra.stopReason ?? answeredMeta?.stopReason ?? null,
@@ -2010,7 +2045,7 @@ export class ClaudeProxy {
       try {
         const body = JSON.stringify(
           this.buildBody({
-            model: opts.model,
+            model: effectiveModel,
             system: opts.system,
             input: opts.input,
             schema: opts.schema,
@@ -2046,10 +2081,10 @@ export class ClaudeProxy {
 
         const code = response.status;
         if (code >= 200 && code < 300) {
-          this.store.setModelGone(false, 'claude', opts.model);
+          this.store.setModelGone(false, 'claude', effectiveModel);
           const meta = extractResponseMeta(bodyText);
           answeredMeta = meta;
-          this.recordUsageFromMeta(opts.model, meta);
+          this.recordUsageFromMeta(effectiveModel, meta);
 
           if (meta.stopReason === 'refusal') {
             return finish('REFUSAL', null, {
@@ -2060,6 +2095,13 @@ export class ClaudeProxy {
           }
           if (meta.stopReason === 'max_tokens') {
             return finish('CUT_OFF', null, { httpCode: code, stopReason: meta.stopReason });
+          }
+          if (meta.stopReason === 'schema_enforcement_failed') {
+            return finish('BAD_ANSWER', null, {
+              httpCode: code,
+              stopReason: meta.stopReason,
+              detail: 'schema_enforcement_failed',
+            });
           }
           const answerText = extractClaudeText(bodyText);
           if (!answerText) {
@@ -2100,7 +2142,7 @@ export class ClaudeProxy {
         } else if (code >= 500) {
           failure = 'SERVER_ERROR';
         } else if (isModelGoneResponse(code, bodyText)) {
-          this.store.setModelGone(true, 'claude', opts.model);
+          this.store.setModelGone(true, 'claude', effectiveModel);
           failure = 'MODEL_GONE';
         } else if (code >= 400 && code < 500) {
           failure = 'BAD_REQUEST';
@@ -2372,6 +2414,31 @@ export class ClaudeProxy {
     });
   }
 
+  private readBackgroundEntry(
+    title: string,
+    artist: string,
+    targetLanguage: string,
+    model: AiModelId,
+    widenWhenMissing: boolean,
+    album?: string | null,
+    sungBy?: string | null,
+  ): StoredSongBackground | null {
+    for (const candidateModel of candidateCacheModels(model)) {
+      const key = backgroundKeyMain(
+        title,
+        artist,
+        targetLanguage,
+        candidateModel as AiModelId,
+        widenWhenMissing,
+        album,
+        sungBy,
+      );
+      const stored = this.cache.readBackground(key, this.now());
+      if (stored) return stored;
+    }
+    return null;
+  }
+
   private songContextJson(
     song: SongMetaInput | undefined,
     targetLanguage: string,
@@ -2387,7 +2454,7 @@ export class ClaudeProxy {
       artist: named.artist,
     };
     if (includeBackground) {
-      const key = backgroundKeyMain(
+      const rawBg = this.readBackgroundEntry(
         named.title,
         named.artist,
         targetLanguage,
@@ -2396,7 +2463,6 @@ export class ClaudeProxy {
         named.album,
         named.sungBy,
       );
-      const rawBg = this.cache.readBackground(key, this.now());
       const bg = rawBg ? sanitizeStoredBackground(rawBg, model, lyrics) : null;
       if (bg && bg.found) {
         if (bg.title) out.title_in_language = bg.title;
@@ -2452,17 +2518,28 @@ export class ClaudeProxy {
     const widenFlag = widenWhenMissing ? 1 : 0;
     // GRIFFIN: keep Claude cache key byte-for-byte unchanged; isolate Gemini under `gemini\0...`.
     const cachePrefix = provider === 'gemini' ? 'gemini' : 'claude';
-    const cacheKey = translationCacheKey(
-      `${cachePrefix}\u0000${req.model}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${roleHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
-      normalizeTargetTag(target),
-      texts,
-    );
+    const keyFor = (modelId: string) =>
+      translationCacheKey(
+        `${cachePrefix}\u0000${modelId}\u0000${req.speech}\u0000${req.mode}\u0000${instrHash}\u0000${roleHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
+        normalizeTargetTag(target),
+        texts,
+      );
+    const cacheKey = keyFor(req.model);
+    const readCached = () => {
+      for (const candidateModel of candidateCacheModels(req.model)) {
+        const hit = this.cache.readTranslation(keyFor(candidateModel));
+        if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+          return hit;
+        }
+      }
+      return null;
+    };
     const enabled = this.isRequestEnabled(req.claudeEnabled);
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
     if (!allowFresh) {
-      const hit = this.cache.readTranslation(cacheKey);
-      if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+      const hit = readCached();
+      if (hit) {
         return {
           ok: true,
           texts: hit.entry.texts,
@@ -2482,8 +2559,8 @@ export class ClaudeProxy {
     const dedupeKey = `translate:${provider}:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
-        const hit = this.cache.readTranslation(cacheKey);
-        if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+        const hit = readCached();
+        if (hit) {
           return {
             ok: true,
             texts: hit.entry.texts,
@@ -2623,17 +2700,28 @@ export class ClaudeProxy {
     const roleHash = slotRolesFingerprint(req.slots);
     const songHash = songContextFingerprint(req.song);
     const readingPrefix = provider === 'gemini' ? 'gemini_reading' : 'reading';
-    const cacheKey = translationCacheKey(
-      `${readingPrefix}\u0000${req.model}\u0000${instrHash}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
-      normalizeTargetTag(target),
-      texts,
-    );
+    const keyFor = (modelId: string) =>
+      translationCacheKey(
+        `${readingPrefix}\u0000${modelId}\u0000${instrHash}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
+        normalizeTargetTag(target),
+        texts,
+      );
+    const cacheKey = keyFor(req.model);
+    const readCached = () => {
+      for (const candidateModel of candidateCacheModels(req.model)) {
+        const hit = this.cache.readTranslation(keyFor(candidateModel));
+        if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+          return hit;
+        }
+      }
+      return null;
+    };
     const enabled = this.isRequestEnabled(req.claudeEnabled);
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
     if (!allowFresh) {
-      const hit = this.cache.readTranslation(cacheKey);
-      if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+      const hit = readCached();
+      if (hit) {
         return {
           ok: true,
           texts: hit.entry.texts,
@@ -2651,8 +2739,8 @@ export class ClaudeProxy {
     const dedupeKey = `reading:${provider}:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
-        const hit = this.cache.readTranslation(cacheKey);
-        if (hit && hit.entry.texts.length === req.slots.length && repeatedAcrossLines(hit.entry.texts, texts) === null) {
+        const hit = readCached();
+        if (hit) {
           return {
             ok: true,
             texts: hit.entry.texts,
@@ -2747,17 +2835,26 @@ export class ClaudeProxy {
     const roleHash = slotRolesFingerprint(req.slots);
     const songHash = songContextFingerprint(req.song);
     const furiganaPrefix = provider === 'gemini' ? 'gemini_furigana' : 'furigana';
-    const cacheKey = translationCacheKey(
-      `${furiganaPrefix}\u0000${req.model}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
-      tag,
-      texts,
-    );
+    const keyFor = (modelId: string) =>
+      translationCacheKey(
+        `${furiganaPrefix}\u0000${modelId}\u0000${roleHash}\u0000song=${songHash}\u0000${req.trackId}`,
+        tag,
+        texts,
+      );
+    const cacheKey = keyFor(req.model);
+    const readCached = () => {
+      for (const candidateModel of candidateCacheModels(req.model)) {
+        const hit = this.cache.readTranslation(keyFor(candidateModel));
+        if (hit && hit.entry.texts.length === req.slots.length) return hit;
+      }
+      return null;
+    };
     const enabled = this.isRequestEnabled(req.claudeEnabled);
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
     if (!allowFresh) {
-      const hit = this.cache.readTranslation(cacheKey);
-      if (hit && hit.entry.texts.length === req.slots.length) {
+      const hit = readCached();
+      if (hit) {
         const rechecked = hit.entry.texts.map((t, idx) => checkedFuriganaMain(texts[idx]!, t, req.script) ?? texts[idx]!);
         return {
           ok: true,
@@ -2776,8 +2873,8 @@ export class ClaudeProxy {
     const dedupeKey = `furigana:${provider}:${cacheKey}:${req.sonnetStandIn ? 1 : 0}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
-        const hit = this.cache.readTranslation(cacheKey);
-        if (hit && hit.entry.texts.length === req.slots.length) {
+        const hit = readCached();
+        if (hit) {
           const rechecked = hit.entry.texts.map((t, idx) => checkedFuriganaMain(texts[idx]!, t, req.script) ?? texts[idx]!);
           return {
             ok: true,
@@ -2885,23 +2982,23 @@ export class ClaudeProxy {
       if (provider !== 'claude' && provider !== 'gemini') return null;
       if (model === undefined) {
         resolvedModel = defaultModelForProvider(provider);
-      } else if (isAllowedModelForProvider(provider, model)) {
-        resolvedModel = model;
       } else {
-        return null;
+        const normalized = normalizeModelForProvider(provider, model);
+        if (!normalized) return null;
+        resolvedModel = normalized;
       }
     } else {
       if (model === undefined) {
         resolvedModel = CLAUDE_HAIKU;
-      } else if (isAllowedAiModel(model)) {
-        resolvedModel = model;
       } else {
-        return null;
+        const normalized = normalizeClaudeModel(model) ?? (isAllowedGeminiModel(model) ? model : null);
+        if (!normalized) return null;
+        resolvedModel = normalized;
       }
     }
 
     const named = nameForBackgroundMain(title, artist, album);
-    const key = backgroundKeyMain(
+    const rawStored = this.readBackgroundEntry(
       named.title,
       named.artist,
       targetLanguage,
@@ -2910,7 +3007,6 @@ export class ClaudeProxy {
       named.album,
       named.sungBy,
     );
-    const rawStored = this.cache.readBackground(key, this.now());
     if (!rawStored) return null;
     const sanitized = sanitizeStoredBackground(rawStored, resolvedModel, lyrics);
     return sanitized.found ? sanitized : null;
@@ -2938,7 +3034,15 @@ export class ClaudeProxy {
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
     if (!allowFresh) {
-      const rawStored = this.cache.readBackground(key, this.now());
+      const rawStored = this.readBackgroundEntry(
+        named.title,
+        named.artist,
+        target,
+        model,
+        widen,
+        named.album,
+        named.sungBy,
+      );
       if (rawStored) {
         const sanitized = sanitizeStoredBackground(rawStored, model, req.lyrics);
         return sanitized.found ? sanitized : null;
@@ -2959,7 +3063,15 @@ export class ClaudeProxy {
     const dedupeKey = `bg:${provider}:${key}:${widen ? 1 : 0}:${lyricsHash}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
-        const rawStored = this.cache.readBackground(key, this.now());
+        const rawStored = this.readBackgroundEntry(
+          named.title,
+          named.artist,
+          target,
+          model,
+          widen,
+          named.album,
+          named.sungBy,
+        );
         if (rawStored) {
           const sanitized = sanitizeStoredBackground(rawStored, model, req.lyrics);
           return sanitized.found ? sanitized : null;
@@ -3071,11 +3183,20 @@ export class ClaudeProxy {
     const widenWhenMissing = resolveWidenWhenMissing(req.widenWhenMissing);
     const widenFlag = widenWhenMissing ? 1 : 0;
     const meaningPrefix = provider === 'gemini' ? 'gemini_meaning' : 'meaning';
-    const key = translationCacheKey(
-      `${meaningPrefix}\u0000${req.model}\u0000${instrHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
-      normalizeTargetTag(target),
-      normalizedLines,
-    );
+    const keyFor = (modelId: string) =>
+      translationCacheKey(
+        `${meaningPrefix}\u0000${modelId}\u0000${instrHash}\u0000bg=${bgFlag}\u0000widen=${widenFlag}\u0000song=${songHash}\u0000${req.trackId}`,
+        normalizeTargetTag(target),
+        normalizedLines,
+      );
+    const key = keyFor(req.model);
+    const readCachedMeaning = () => {
+      for (const candidateModel of candidateCacheModels(req.model)) {
+        const hit = this.cache.readMeaning(keyFor(candidateModel));
+        if (hit) return hit;
+      }
+      return null;
+    };
     const enabled = this.isRequestEnabled(req.claudeEnabled);
     const allowFresh = enabled && !req.cacheOnly && Boolean(req.fresh);
 
@@ -3102,7 +3223,7 @@ export class ClaudeProxy {
     };
 
     if (!allowFresh) {
-      const cached = this.cache.readMeaning(key);
+      const cached = readCachedMeaning();
       if (cached) {
         const { meaning, bg } = attachBackground(cached);
         return { kind: 'ready', meaning, background: bg, provider };
@@ -3118,7 +3239,7 @@ export class ClaudeProxy {
     const dedupeKey = `meaning:${provider}:${key}:${allowFresh ? 1 : 0}:${snap.expectedMainGen}`;
     return this.dedupe(dedupeKey, async () => {
       if (!allowFresh) {
-        const cached = this.cache.readMeaning(key);
+        const cached = readCachedMeaning();
         if (cached) {
           const { meaning, bg } = attachBackground(cached);
           return { kind: 'ready', meaning, background: bg, provider };

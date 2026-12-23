@@ -4,6 +4,7 @@ import { getLocale } from '@/i18n';
 import {
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
+  CLAUDE_SONNET_LEGACY,
   GEMINI_35_FLASH_LITE,
   GEMINI_FLASH_LITE,
   GEMINI_LEGACY_25_FLASH,
@@ -87,6 +88,15 @@ export function activeAiModel(
 }
 
 /**
+ * Sanitizes persisted Claude model setting:
+ * saved `claude-sonnet-5-5` migrates cleanly to `claude-sonnet-5-6` and never falls back to Haiku.
+ */
+export function sanitizeClaudeModelSetting(rawModel: unknown): ClaudeModelId {
+  if (rawModel === CLAUDE_SONNET || rawModel === CLAUDE_SONNET_LEGACY) return CLAUDE_SONNET;
+  return CLAUDE_HAIKU;
+}
+
+/**
  * Sanitizes persisted settings.
  * P1-02 migration: saved `gemini-2.5-flash` migrates safely to `gemini-3.5-flash-lite`;
  * `gemini-2.5-flash-lite` is preserved as the secondary model.
@@ -99,7 +109,7 @@ export function sanitizeGeminiModelSetting(rawModel: unknown): GeminiModelId {
 
 function sanitize(raw: Partial<Record<keyof GriffinTranslationSettingsData, unknown>>): GriffinTranslationSettingsData {
   const aiProvider: AiProviderId = raw.aiProvider === 'gemini' ? 'gemini' : 'claude';
-  const claudeModel: ClaudeModelId = raw.claudeModel === CLAUDE_SONNET ? CLAUDE_SONNET : CLAUDE_HAIKU;
+  const claudeModel: ClaudeModelId = sanitizeClaudeModelSetting(raw.claudeModel);
   const geminiModel: GeminiModelId = sanitizeGeminiModelSetting(raw.geminiModel);
   const speech: TranslationSpeech =
     raw.translationSpeech === 'casual' || raw.translationSpeech === 'polite' ? raw.translationSpeech : 'auto';
@@ -136,8 +146,8 @@ function loadSettings(): GriffinTranslationSettingsData {
     if (!raw) return DEFAULT_GRIFFIN_LYRICS_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Record<keyof GriffinTranslationSettingsData, unknown>>;
     const sanitized = sanitize(parsed);
-    // Persist migrated `gemini-2.5-flash` -> `gemini-3.5-flash-lite` cleanly on load.
-    if (parsed.geminiModel === GEMINI_LEGACY_25_FLASH) {
+    // Persist migrated legacy model IDs cleanly on load.
+    if (parsed.geminiModel === GEMINI_LEGACY_25_FLASH || parsed.claudeModel === CLAUDE_SONNET_LEGACY) {
       persistSettings(sanitized);
     }
     return sanitized;
