@@ -122,8 +122,8 @@ interface PlayerState extends Settings {
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
   /** GRIFFIN: [rows]: where each is in the source's own list, when [tracks] is that list sorted or filtered. */
   playTracks: (tracks: Track[], startIndex: number, source: QueueSource, rows?: number[]) => void;
-  /** GRIFFIN: a later page of the playlist that is playing joins its queue; [firstRow]: where in the playlist it starts. */
-  appendContextTracks: (tracks: Track[], source: QueueSource, firstRow: number) => boolean;
+  /** GRIFFIN: a later page of the playlist that is playing joins its queue; [firstRow]: where in the playlist it starts; [after]: the entry it may follow when none of the playlist's are left. */
+  appendContextTracks: (tracks: Track[], source: QueueSource, firstRow: number, after?: string | null) => boolean;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
@@ -1014,11 +1014,11 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   // GRIFFIN: upstream BitChord-PC ed2a212b
-  appendContextTracks(tracks, source, firstRow) {
+  appendContextTracks(tracks, source, firstRow, after = null) {
     if (!tracks.length || !canExtendQueue()) return false;
     const { queue, index, shuffle, radioActive } = get();
     const ofSource = (e: QueueEntry) => e.tier === 'context' && e.source?.type === source.type && e.source.id === source.id;
-    if (index < 0 || radioActive || !queue.slice(index).some(ofSource)) return false;
+    if (index < 0 || radioActive || !(queue[index]?.entryId === after || queue.slice(index).some(ofSource))) return false;
 
     const added = tracks.map((t, i) => ({ ...asEntry(t, 'context', source), row: firstRow + i }));
     if (canonical) {

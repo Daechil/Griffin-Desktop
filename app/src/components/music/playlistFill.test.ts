@@ -5,7 +5,7 @@ import type { Track } from '@/data/music/types';
 import { noteMusicIdentity } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import { asEntry } from '@/playback/queue/timeline';
-import { connectPlayer, setRemoteHooks, usePlayer } from '@/state/player';
+import { connectPlayer, setPartyHooks, setRemoteHooks, usePlayer } from '@/state/player';
 import { deferred, type Deferred } from '@/testing/deferred';
 import { playList, playTrack, resumePlaylistFill, shuffleList } from './play';
 
@@ -75,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   setRemoteHooks(null);
+  setPartyHooks(null);
 });
 
 describe('a long playlist', () => {
@@ -250,6 +251,70 @@ describe('a long playlist', () => {
     await pl.answer(3);
     expect(queued()).toEqual([...head, ...ids('L', 4).slice(1)]);
     expect(pl.calls).toEqual([1, 2, 3]);
+  });
+
+  describe('played from its last loaded song', () => {
+    /** Song B of [A, B] plays, and a radio from a song outside the list fails; the next page came meanwhile or not. */
+    const failRadio = async (id: string, meanwhile: boolean) => {
+      const station = deferred<never>();
+      fetchRadio.mockReturnValue(station.promise);
+      const pl = seed(id, 4);
+      playList(pl.first, 1, context(id));
+      await vi.waitFor(() => expect(pl.calls).toEqual([1]));
+      const radio = usePlayer.getState().startRadio(track('other')).catch(() => 'failed');
+      if (meanwhile) await pl.answer(1);
+      station.reject(new Error('offline'));
+      expect(await radio).toBe('failed');
+      return pl;
+    };
+
+    it.each([true, false])('goes on after a radio of another song that failed (next page in by then: %s)', async (meanwhile) => {
+      const pl = await failRadio(`T${meanwhile}`, meanwhile);
+      if (!meanwhile) await pl.answer(1);
+      await pl.answer(2);
+      await pl.answer(3);
+      expect(queued()).toEqual(['other', ...ids(`T${meanwhile}`, 4).slice(2)]);
+    });
+
+    it('goes on after two such radios in a row', async () => {
+      const pl = await failRadio('U', false);
+      fetchRadio.mockRejectedValue(new Error('offline'));
+      await expect(usePlayer.getState().startRadio(track('another'))).rejects.toThrow();
+      await expect(usePlayer.getState().startRadio(track('another'))).rejects.toThrow();
+      await pl.answer(1);
+      expect(queued()).toEqual(['another', ...ids('U', 2).slice(2)]);
+    });
+
+    it('adds nothing once that song has given way to another, or the list had already ended', async () => {
+      const pl = await failRadio('V', false);
+      const { queue } = usePlayer.getState();
+      const next = asEntry(track('auto'), 'autoplay', null);
+      usePlayer.setState({ queue: [...queue, next], index: 1 });
+      await pl.answer(1);
+      expect(queued()).toEqual(['other', 'auto']);
+
+      // AutoPlay was past the list when this radio was started.
+      fetchRadio.mockRejectedValue(new Error('offline'));
+      await expect(usePlayer.getState().startRadio(track('late'))).rejects.toThrow();
+      await flush();
+      expect(queued()).toEqual(['late']);
+      expect(pl.calls).toEqual([1]);
+    });
+
+    it('adds nothing to what a party leaves behind', async () => {
+      const station = deferred<never>();
+      fetchRadio.mockReturnValue(station.promise);
+      const pl = seed('W', 3);
+      playList(pl.first, 1, context('W'));
+      await vi.waitFor(() => expect(pl.calls).toEqual([1]));
+      const radio = usePlayer.getState().startRadio(track('other')).catch(() => 'failed');
+      setPartyHooks({ onIntent: () => {}, shouldDeferPlay: () => false, onLockedTransport: () => false, inParty: () => true });
+      station.reject(new Error('offline'));
+      expect(await radio).toBe('failed');
+      setPartyHooks(null);
+      await pl.answer(1);
+      expect(queued()).toEqual(['other']);
+    });
   });
 
   it('gets the last page too when it came while a radio that failed was loading', async () => {

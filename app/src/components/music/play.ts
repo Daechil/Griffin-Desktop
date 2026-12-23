@@ -24,10 +24,12 @@ function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered:
   if (!cached.length || tracks.length !== cached.length) return;
   if (ordered && cached.some((t, i) => tracks[i]?.videoId !== t.videoId)) return;
 
-  const holdsSource = () => {
-    const { queue, index, radioActive } = usePlayer.getState();
-    return !radioActive && index >= 0 && queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === id);
-  };
+  // The song a failed radio left playing in the place of the list's last loaded one: the list goes on after it.
+  let after: string | null = null;
+  let held = false;
+  const holds = ({ queue, index }: ReturnType<typeof usePlayer.getState>) =>
+    index >= 0 && (queue[index]?.entryId === after || queue.slice(index).some((e) => e.tier === 'context' && e.source?.type === source.type && e.source.id === id));
+  const holdsSource = () => !usePlayer.getState().radioActive && holds(usePlayer.getState());
   const generation = queueGeneration();
   const epoch = musicCacheEpoch();
   let edited = false;
@@ -36,11 +38,13 @@ function keepPlaylistQueueFilled(context: ListContext, tracks: Track[], ordered:
   const feed = (all: Track[]) => {
     edited ||= fed.some((t, i) => all[i]?.videoId !== t.videoId);
     if (!wanted() || all.length <= fed.length) return;
-    if (usePlayer.getState().appendContextTracks(prepareTracks(all.slice(fed.length), context), source, fed.length)) fed = all;
+    if (usePlayer.getState().appendContextTracks(prepareTracks(all.slice(fed.length), context), source, fed.length, after)) fed = all;
   };
   const run = () => void loadWholePlaylist(id, wanted, feed);
   const unsubscribe = usePlayer.subscribe((now, before) => {
+    if (!before.radioActive && now.radioActive) held = holds(before);
     if (!before.radioActive || now.radioActive) return;
+    if (held && !holds(now) && canExtendQueue()) after = now.queue[now.index]?.entryId ?? null;
     // Pages that came while the radio loaded, then the rest.
     feed(playlistCachedTracks(id));
     run();
