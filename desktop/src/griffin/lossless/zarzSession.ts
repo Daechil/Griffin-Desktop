@@ -14,6 +14,7 @@ import {
   parseRetryAfterMs,
   randomHex,
   rejectsSession,
+  sanitizeErrorAction,
   sanitizeErrorCode,
   sanitizeErrorOrigin,
   sharedBrokerThrottle,
@@ -50,6 +51,7 @@ export type ZarzExtraHeaders =
 
 interface CallAttemptContext {
   rateLimitState: { retries: number };
+  regrantState: { done: boolean };
   headerDepth: number;
   ticketSessionId?: string;
 }
@@ -84,6 +86,15 @@ const REFRESH_WINDOW_MS = 60 * 60 * 1_000;
 const MAX_PROVIDER_RETRIES = 2;
 const MAX_CONCURRENT_CRED_RETRIES = 2;
 const MAX_AMBIGUOUS_BOOTSTRAP_FAILURES = 3;
+const BOOTSTRAP_REJECTION_CODES = new Set<string>([
+  'SESSION_INVALID',
+  'REQUEST_AUTH_INVALID',
+  'VERIFY_REQUIRED',
+  'CHALLENGE_REQUIRED',
+  'CHALLENGE_EXPIRED',
+  'GRANT_INVALID',
+]);
+const RETRY_ACTIONS = new Set<string>(['retry', 'wait', 'retry_later', 'backoff', 'cooldown']);
 
 type RefreshOutcome =
   | { kind: 'renewed' }
@@ -144,10 +155,27 @@ function parseExpiryMs(expiresAt: string): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+function isHeld(record: ZarzSessionRecord): boolean {
+  return Boolean(record.session_id.trim() && record.session_secret.trim());
+}
+
 function isUsable(record: ZarzSessionRecord, nowMs: number): boolean {
-  if (!record.session_id.trim() || !record.session_secret.trim()) return false;
+  if (!isHeld(record)) return false;
   const expiry = parseExpiryMs(record.expires_at);
   return expiry === null || nowMs < expiry;
+}
+
+function isBootstrapSessionRejection(
+  statusCode: number,
+  safeCode: string,
+  safeOrigin: string,
+  safeAction: string,
+): boolean {
+  if (statusCode < 400 || statusCode > 499) return false;
+  if (safeOrigin !== '' && safeOrigin !== 'gateway' && safeOrigin !== 'broker') return false;
+  if (rejectsSession(statusCode, safeCode, safeOrigin === 'broker' ? '' : safeOrigin)) return true;
+  if (BOOTSTRAP_REJECTION_CODES.has(safeCode)) return true;
+  return safeAction === 'reverify' && (safeOrigin === 'gateway' || safeOrigin === 'broker');
 }
 
 function sameCredentials(a: ZarzSessionRecord, b: ZarzSessionRecord): boolean {
@@ -255,6 +283,7 @@ export class ZarzSession {
   private consecutiveRefusals = 0;
   private _refusedUntilMs: number | null = null;
   private refreshInFlight: Promise<RefreshOutcome> | null = null;
+  private regrantInFlight: Promise<RecoveryOutcome> | null = null;
   private readonly activeAborts = new Set<AbortController>();
 
   private lockTail: Promise<void> = Promise.resolve();
@@ -283,8 +312,8 @@ export class ZarzSession {
     this.canPersist = options.canPersist;
 
     this.record = parseRecord(this.storage.read(this.storageKey), this.randomHexImpl) ?? defaultRecord(this.randomHexImpl);
-    this._verified = isUsable(this.record, this.now());
-    this._expiresAtMs = this._verified ? parseExpiryMs(this.record.expires_at) : null;
+    this._verified = isHeld(this.record);
+    this._expiresAtMs = isUsable(this.record, this.now()) ? parseExpiryMs(this.record.expires_at) : null;
   }
 
   get currentGeneration(): number {
@@ -344,26 +373,41 @@ export class ZarzSession {
     return () => this.changeListeners.delete(listener);
   }
 
-  /** Reports an expired session as lost immediately without waiting for the next request. */
-  check(): void {
-    if (!isUsable(this.record, this.now())) {
-      this.lose(this.record);
+  /**
+   * Tries to silently re-grant a held session past its `expires_at` without waiting for the next request.
+   * Respects the refusal window, shared throttle, and `canPersist`; transient failures keep the session intact.
+   */
+  async check(opts?: { foreground?: boolean; signal?: AbortSignal; allowWhileRefused?: boolean }): Promise<boolean> {
+    if (this.canPersist && !this.canPersist()) return false;
+    const nowMs = this.now();
+    if (!isHeld(this.record) || isUsable(this.record, nowMs)) return false;
+    this.clearExpiredTimestampIfPastEnd(nowMs);
+    try {
+      const outcome = await this.runSingleFlightRegrant({
+        foreground: opts?.foreground ?? false,
+        callerSignal: opts?.signal,
+        allowWhileRefused: opts?.allowWhileRefused ?? false,
+      });
+      return outcome.kind === 'recovered';
+    } catch (error) {
+      if (isAbortError(error) && opts?.signal?.aborted) throw error;
+      return false;
     }
   }
 
-  /** Renews in the last hour without captcha, then checks expiry. */
+  /** Renews in the last hour without captcha, then checks expiry (silently re-granting if past end). */
   async renewOrCheck(signal?: AbortSignal): Promise<void> {
     if (this.canPersist && !this.canPersist()) return;
     if (!this.isRefused()) await this.refresh(true, { foreground: false, signal });
-    this.check();
+    await this.check({ foreground: false, signal, allowWhileRefused: false });
   }
 
   /** Renews immediately regardless of time remaining; returns new expiry epoch ms or null. */
   async renewNow(signal?: AbortSignal, allowWhileRefused = true): Promise<number | null> {
     if (this.canPersist && !this.canPersist()) return null;
     const renewed = await this.refresh(false, { foreground: false, signal }, allowWhileRefused);
-    this.check();
-    return renewed ? this._expiresAtMs : null;
+    const regranted = await this.check({ foreground: false, signal, allowWhileRefused });
+    return renewed || regranted ? this._expiresAtMs : null;
   }
 
   /**
@@ -388,19 +432,22 @@ export class ZarzSession {
     }
   }
 
-  /** Re-reads the store (e.g. on startup after storage is wired) and detects expired sessions. */
+  /** Re-reads the store (e.g. on startup after storage is wired) and kicks off background re-grant if past end. */
   reload(): void {
     const loaded = parseRecord(this.storage.read(this.storageKey), this.randomHexImpl);
     if (loaded) this.record = loaded;
-    const usable = isUsable(this.record, this.now());
+    const nowMs = this.now();
+    const held = isHeld(this.record);
+    const usable = isUsable(this.record, nowMs);
     const nextExpiry = usable ? parseExpiryMs(this.record.expires_at) : null;
-    const changed = this._verified !== usable || this._expiresAtMs !== nextExpiry;
-    this._verified = usable;
+    const changed = this._verified !== held || this._expiresAtMs !== nextExpiry;
+    this._verified = held;
     this._expiresAtMs = nextExpiry;
-    if (!usable) {
-      this.lose(this.record);
-    } else if (changed) {
+    if (changed) {
       this.emitChange();
+    }
+    if (held && !usable && (!this.canPersist || this.canPersist())) {
+      void this.check({ foreground: false, allowWhileRefused: false }).catch(() => {});
     }
   }
 
@@ -425,6 +472,7 @@ export class ZarzSession {
   /** Drops the session by hand (user turned provider off): no `lost` event and `expired = false`. */
   forget(): void {
     this.abortInFlight();
+    this.regrantInFlight = null;
     this._expired = false;
     this.lastEarlyRenewAttemptMs = null;
     this.lastBootstrapFailureMs = null;
@@ -593,6 +641,7 @@ export class ZarzSession {
     const signal = opts?.signal;
     const inheritedCtx = opts ? callAttemptContexts.get(opts) : undefined;
     const rateLimitState = inheritedCtx?.rateLimitState ?? { retries: 0 };
+    const regrantState = inheritedCtx?.regrantState ?? { done: false };
     const headerDepth = inheritedCtx?.headerDepth ?? 0;
 
     if (typeof extraHeaders === 'function' && headerDepth > 0) {
@@ -609,11 +658,21 @@ export class ZarzSession {
 
     for (;;) {
       if (signal?.aborted) throw makeAbortError();
-      if (this.isRefused()) throw new ZarzError('Provider temporarily refusing requests', { status: 403, code: 'FORBIDDEN' });
       const preCurrent = this.record;
-      if (!isUsable(preCurrent, this.now())) {
-        await this.withLock(async () => this.lose(preCurrent));
+      if (!isHeld(preCurrent)) {
         throw new VerificationRequiredError();
+      }
+      this.clearExpiredTimestampIfPastEnd();
+      if (this.isRefused()) throw new ZarzError('Provider temporarily refusing requests', { status: 403, code: 'FORBIDDEN' });
+      if (!isUsable(preCurrent, this.now())) {
+        if (recoveredOnce || regrantState.done) {
+          await this.withLock(async () => this.lose(preCurrent));
+          throw new VerificationRequiredError();
+        }
+        await this.regrantPastEndOrThrow(foreground, signal);
+        recoveredOnce = true;
+        regrantState.done = true;
+        continue;
       }
       await this.throttle.beforeRequest({ foreground, signal });
 
@@ -623,6 +682,7 @@ export class ZarzSession {
         const attemptOpts: ZarzCallOptions = { foreground, signal };
         attemptCtx = {
           rateLimitState,
+          regrantState,
           headerDepth: headerDepth + 1,
         };
         callAttemptContexts.set(attemptOpts, attemptCtx);
@@ -638,9 +698,18 @@ export class ZarzSession {
 
       const opGen = this.generation;
       const current = this.record;
-      if (!isUsable(current, this.now())) {
-        await this.withLock(async () => this.lose(current));
+      if (!isHeld(current)) {
         throw new VerificationRequiredError();
+      }
+      if (!isUsable(current, this.now())) {
+        if (recoveredOnce || regrantState.done) {
+          await this.withLock(async () => this.lose(current));
+          throw new VerificationRequiredError();
+        }
+        await this.regrantPastEndOrThrow(foreground, signal);
+        recoveredOnce = true;
+        regrantState.done = true;
+        continue;
       }
       // P3-1: if credentials rotated between ticket issuance and signing, re-mint so ticket and HMAC share the same session.
       if (
@@ -728,7 +797,7 @@ export class ZarzSession {
         }
 
         // Confirmed 2nd rejection after recovery -> drop session now.
-        if (recoveredOnce) {
+        if (recoveredOnce || regrantState.done) {
           await this.withLock(async () => this.lose(current));
           throw new VerificationRequiredError();
         }
@@ -790,11 +859,89 @@ export class ZarzSession {
     return this.trySilentBootstrap(used, opGen, foreground, signal);
   }
 
+  private async regrantPastEndOrThrow(foreground: boolean, signal?: AbortSignal): Promise<void> {
+    const outcome = await this.runSingleFlightRegrant({
+      foreground,
+      callerSignal: signal,
+      allowWhileRefused: false,
+    });
+    if (outcome.kind === 'recovered') return;
+    if (outcome.kind === 'challenge') throw new VerificationRequiredError(outcome.url);
+    if (outcome.kind === 'transient') throw outcome.error;
+    throw new VerificationRequiredError();
+  }
+
+  /**
+   * Detached single-flight silent re-grant for a held session past its `expires_at`.
+   * Caller `AbortSignal` unsubscribes the caller without aborting an in-flight bootstrap/save,
+   * while `forget()` / `dispose()` (`generation`) and `canPersist` still win.
+   */
+  private runSingleFlightRegrant(opts: {
+    foreground: boolean;
+    callerSignal?: AbortSignal;
+    allowWhileRefused?: boolean;
+  }): Promise<RecoveryOutcome> {
+    if (opts.callerSignal?.aborted) {
+      return Promise.reject(makeAbortError());
+    }
+    let run = this.regrantInFlight;
+    if (!run) {
+      if (this.canPersist && !this.canPersist()) {
+        return Promise.resolve({ kind: 'forgotten' });
+      }
+      const nowMs = this.now();
+      if (!isHeld(this.record)) {
+        return Promise.resolve({ kind: 'forgotten' });
+      }
+      if (isUsable(this.record, nowMs)) {
+        return Promise.resolve({ kind: 'recovered' });
+      }
+      this.clearExpiredTimestampIfPastEnd(nowMs);
+      if (!opts.allowWhileRefused && this.isRefused()) {
+        return Promise.resolve({
+          kind: 'transient',
+          error: new ZarzError('Provider temporarily refusing requests', { status: 403, code: 'FORBIDDEN' }),
+        });
+      }
+      const opGen = this.generation;
+      const used = this.record;
+      const created = this.performRegrantPastEnd(used, opGen, opts.foreground, Boolean(opts.allowWhileRefused)).finally(() => {
+        if (this.regrantInFlight === created) {
+          this.regrantInFlight = null;
+        }
+      });
+      this.regrantInFlight = created;
+      run = created;
+    }
+    return awaitWithSignal(run, opts.callerSignal);
+  }
+
+  private async performRegrantPastEnd(
+    used: ZarzSessionRecord,
+    opGen: number,
+    foreground: boolean,
+    allowWhileRefused: boolean,
+  ): Promise<RecoveryOutcome> {
+    const res = await this.trySilentBootstrap(used, opGen, foreground, undefined, {
+      forExpired: true,
+      allowWhileRefused,
+    });
+    if (res.kind === 'challenge' || res.kind === 'rejected') {
+      await this.withLock(async () => {
+        if (opGen === this.generation && (!this.canPersist || this.canPersist())) {
+          this.lose(used);
+        }
+      });
+    }
+    return res;
+  }
+
   private async trySilentBootstrap(
     used: ZarzSessionRecord,
     opGen: number,
     foreground: boolean,
     signal?: AbortSignal,
+    opts?: { forExpired?: boolean; allowWhileRefused?: boolean },
   ): Promise<RecoveryOutcome> {
     return this.withLock(async (): Promise<RecoveryOutcome> => {
       if (opGen !== this.generation || (this.canPersist && !this.canPersist())) {
@@ -803,8 +950,17 @@ export class ZarzSession {
       if (signal?.aborted) throw makeAbortError();
 
       const nowMs = this.now();
-      if (!sameCredentials(this.record, used) && isUsable(this.record, nowMs)) {
+      if (opts?.forExpired && isUsable(this.record, nowMs)) {
         return { kind: 'recovered' };
+      }
+      if (!opts?.forExpired && !sameCredentials(this.record, used) && isUsable(this.record, nowMs)) {
+        return { kind: 'recovered' };
+      }
+      if (!opts?.allowWhileRefused && this.isRefused()) {
+        return {
+          kind: 'transient',
+          error: new ZarzError('Provider temporarily refusing requests', { status: 403, code: 'FORBIDDEN' }),
+        };
       }
       if (this.lastBootstrapFailureMs !== null && nowMs - this.lastBootstrapFailureMs < BOOTSTRAP_COOLDOWN_MS) {
         return {
@@ -854,7 +1010,7 @@ export class ZarzSession {
           }),
         };
       }
-      if (response.status >= 500 && response.status <= 599) {
+      if (response.status === 408 || response.status === 425 || (response.status >= 500 && response.status <= 599)) {
         this.lastBootstrapFailureMs = this.now();
         const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
         return {
@@ -870,14 +1026,20 @@ export class ZarzSession {
         if (challenge) return { kind: 'challenge', url: challenge };
         const safeCode = sanitizeErrorCode(strField(parsed, 'code'));
         const safeOrigin = sanitizeErrorOrigin(strField(parsed, 'origin'));
+        const safeAction = sanitizeErrorAction(strField(parsed, 'action'));
+        const rawAction = strField(parsed, 'action').trim().toLowerCase();
         // P2-4: only explicit broker session-rejection codes drop the session immediately.
-        if (rejectsSession(response.status, safeCode, safeOrigin)) {
+        if (isBootstrapSessionRejection(response.status, safeCode, safeOrigin, safeAction)) {
           return { kind: 'rejected' };
         }
         const err = new ZarzError(formatZarzHttpError(response.status, '/bootstrap', parsed), {
           status: response.status,
           code: safeCode || undefined,
         });
+        if (parsed?.retryable === true || RETRY_ACTIONS.has(rawAction)) {
+          this.lastBootstrapFailureMs = this.now();
+          return { kind: 'transient', error: err };
+        }
         // R-3: JSON 4xx replies count toward the 3-strike verification threshold; 3xx and HTML never count.
         if (response.status >= 400 && response.status <= 499 && !isHtmlReply(response) && parsed !== null) {
           return this.recordAmbiguousBootstrapFailure(err);
@@ -897,15 +1059,16 @@ export class ZarzSession {
       const sessionId = strField(parsed, 'session_id');
       const sessionSecret = strField(parsed, 'session_secret');
       if (sessionId.trim() && sessionSecret.trim()) {
-        const saved = this.saveIfCurrent(
-          {
-            ...this.record,
-            session_id: sessionId,
-            session_secret: sessionSecret,
-            expires_at: strField(parsed, 'expires_at'),
-          },
-          opGen,
-        );
+        const next: ZarzSessionRecord = {
+          ...this.record,
+          session_id: sessionId,
+          session_secret: sessionSecret,
+          expires_at: strField(parsed, 'expires_at'),
+        };
+        if (!isUsable(next, this.now())) {
+          return { kind: 'rejected' };
+        }
+        const saved = this.saveIfCurrent(next, opGen);
         return saved ? { kind: 'recovered' } : { kind: 'forgotten' };
       }
 
@@ -1164,11 +1327,20 @@ export class ZarzSession {
     }
   }
 
+  private clearExpiredTimestampIfPastEnd(nowMs = this.now()): void {
+    if (this._expiresAtMs !== null && isHeld(this.record) && !isUsable(this.record, nowMs)) {
+      this._expiresAtMs = null;
+      this.emitChange();
+    }
+  }
+
   private saveUnchecked(next: ZarzSessionRecord): void {
     this.record = next;
     this.storage.write(this.storageKey, JSON.stringify(next));
-    const usable = isUsable(next, this.now());
-    this._verified = usable;
+    const nowMs = this.now();
+    const held = isHeld(next);
+    const usable = isUsable(next, nowMs);
+    this._verified = held;
     this._expiresAtMs = usable ? parseExpiryMs(next.expires_at) : null;
     this.consecutiveRefusals = 0;
     this._refusedUntilMs = null;

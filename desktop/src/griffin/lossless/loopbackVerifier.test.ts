@@ -399,8 +399,13 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
       decryptString: (b) => b.toString('utf8'),
     };
     const store = new LosslessConfigStore({ filePath: join(dir, 'griffin-lossless.json'), crypto });
-    const tidalSession = new ZarzSession({ appVersion: 'tidal-web@1.2.5', storage: store });
-    const qobuzSession = new ZarzSession({ appVersion: 'qobuz-web@1.2.21', storage: store });
+    const fakeFetch = async (url: string) =>
+      new Response(
+        JSON.stringify(url.includes('/bootstrap') ? { code: 'VERIFY_REQUIRED' } : {}),
+        { status: url.includes('/bootstrap') ? 403 : 404, headers: { 'Content-Type': 'application/json' } },
+      );
+    const tidalSession = new ZarzSession({ appVersion: 'tidal-web@1.2.5', storage: store, fetchImpl: fakeFetch });
+    const qobuzSession = new ZarzSession({ appVersion: 'qobuz-web@1.2.21', storage: store, fetchImpl: fakeFetch });
     const tidal = new TidalProvider({ session: tidalSession });
     const qobuz = new QobuzProvider({ session: qobuzSession });
 
@@ -493,7 +498,7 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
     }
   });
 
-  it('auto-disables provider and emits expiry notice on session loss when autoVerify is false', () => {
+  it('auto-disables provider and emits expiry notice on session loss when autoVerify is false', async () => {
     const h = createHarness();
     try {
       const notices: LosslessNotice[] = [];
@@ -524,7 +529,9 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
       );
       h.qobuz.session.reload();
 
-      expect(h.manager.snapshot().providers.qobuz.enabled).toBe(false);
+      await vi.waitFor(() => {
+        expect(h.manager.snapshot().providers.qobuz.enabled).toBe(false);
+      });
       expect(notices.some((n) => n.kind === 'expired' && n.providerId === 'qobuz')).toBe(true);
     } finally {
       h.cleanup();

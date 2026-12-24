@@ -213,11 +213,14 @@ describe('ZarzSession', () => {
     expect(session.installId).toBe('inst_hand');
   });
 
-  it('detects an expired persisted session on startup reload once and rejects calls before hitting the network', async () => {
+  it('detects an expired persisted session on startup reload, tries silent bootstrap once, and drops on rejection', async () => {
     const storage = memoryStorage({
       'zarz_session_qobuz-web': makeRecord('2000-01-01T00:00:00.000Z', 'inst_past'),
     });
-    const fetchSpy = vi.fn<ZarzFetch>();
+    const fetchSpy = vi.fn<ZarzFetch>(async (url) => {
+      if (url.includes('/bootstrap')) return jsonResponse({ code: 'VERIFY_REQUIRED' }, 403);
+      return jsonResponse({}, 404);
+    });
     const session = new ZarzSession({
       appVersion: 'qobuz-web@1.2.21',
       storage,
@@ -228,14 +231,18 @@ describe('ZarzSession', () => {
     session.onLost(lostSpy);
 
     session.reload();
+    expect(session.expiresAtMs).toBeNull();
+    await vi.waitFor(() => expect(lostSpy).toHaveBeenCalledTimes(1));
     session.reload(); // second reload must not emit lost again
     expect(lostSpy).toHaveBeenCalledTimes(1);
     expect(session.verified).toBe(false);
     expect(session.expired).toBe(true);
     expect(session.expiresAtMs).toBeNull();
 
+    const callsAfterReload = fetchSpy.mock.calls.length;
+    expect(callsAfterReload).toBe(1);
     await expect(session.get('/qbz/track/search?query=x')).rejects.toBeInstanceOf(VerificationRequiredError);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(callsAfterReload);
   });
 
   it('LosslessConfigStore preserves existing sealed session and sets lastPersistError when safeStorage fails', () => {
@@ -1118,6 +1125,7 @@ describe('ZarzSession', () => {
             expires_at: new Date(nowMs + 6 * 3_600_000).toISOString(),
           });
         }
+        if (url.includes('/bootstrap')) return jsonResponse({ code: 'VERIFY_REQUIRED' }, 403);
         return jsonResponse({}, 404);
       });
 
@@ -1198,7 +1206,7 @@ describe('ZarzSession', () => {
       expect(qobuzSession.isRefused()).toBe(false);
       expect(mgr.snapshot().providers.qobuz.refusedUntilMs).toBeNull();
 
-      // Re-enable + seed short expiry + enter refusal -> real expiry still triggers today's expired flow (Rule 4)
+      // Re-enable + seed short expiry + enter refusal -> refusal window is respected first; once elapsed, rejected re-grant runs expired flow
       store.setProviderEnabled('qobuz', true);
       const shortExpiry = nowMs + 10 * 60_000;
       store.write('zarz_session_qobuz-web', makeRecord(new Date(shortExpiry).toISOString()));
@@ -1208,7 +1216,15 @@ describe('ZarzSession', () => {
       expect(qobuzSession.isRefused()).toBe(true);
 
       notices.length = 0;
+      const callsWhileRefused = fetchCalls;
       nowMs = shortExpiry + 1_000;
+      await qobuzSession.renewOrCheck();
+      expect(fetchCalls).toBe(callsWhileRefused);
+      expect(qobuzSession.verified).toBe(true);
+      expect(qobuzSession.expired).toBe(false);
+      expect(qobuzSession.expiresAtMs).toBeNull();
+
+      nowMs += REFUSAL_COOLDOWN_MS;
       await qobuzSession.renewOrCheck();
       expect(qobuzSession.verified).toBe(false);
       expect(qobuzSession.expired).toBe(true);
