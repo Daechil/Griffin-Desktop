@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { findLyricsBrowseId, timedYoutubeLyrics } from './youtube';
+import { isGap } from './model';
+import { findLyricsBrowseId, plainYoutubeLyrics, timedYoutubeLyrics } from './youtube';
 
 const timed = {
   contents: {
@@ -47,6 +48,42 @@ describe('YouTube Music timed lyrics', () => {
 
   it('is not lyrics when the page has no timed data', () => {
     expect(timedYoutubeLyrics({ contents: {} })).toBeNull();
+  });
+
+  it('reads a line of just a music note as an instrumental break', () => {
+    const lines = timedYoutubeLyrics({
+      timedLyricsData: [
+        { lyricLine: '♪', cueRange: { startTimeMilliseconds: '0', endTimeMilliseconds: '9000' } },
+        { lyricLine: 'sung', cueRange: { startTimeMilliseconds: '9000', endTimeMilliseconds: '12000' } },
+        { lyricLine: ' ♪ ♫ ', cueRange: { startTimeMilliseconds: '12000', endTimeMilliseconds: '20000' } },
+        { lyricLine: '🎶', cueRange: { startTimeMilliseconds: '14000', endTimeMilliseconds: '20000' } },
+        { lyricLine: '♪ la la ♪', cueRange: { startTimeMilliseconds: '20000', endTimeMilliseconds: '24000' } },
+      ],
+    })!;
+    expect(lines.map((l) => l.text)).toEqual(['', 'sung', '', '♪ la la ♪']);
+    expect(lines.map(isGap)).toEqual([true, false, true, false]);
+    expect(lines[2]!.timeMs).toBe(12000);
+  });
+
+  it('returns no lyrics for a song of only notes', () => {
+    const lines = timedYoutubeLyrics({
+      timedLyricsData: [
+        { lyricLine: '♪', cueRange: { startTimeMilliseconds: '0', endTimeMilliseconds: '9000' } },
+      ],
+    });
+    expect(lines).toBeNull();
+  });
+});
+
+describe('YouTube Music untimed lyrics', () => {
+  it('turns note-only lines into collapsed breaks and trims leading/trailing breaks', () => {
+    const lines = plainYoutubeLyrics('♪\nfirst\n ♪ ♫ \n🎶\n♪ la la ♪\n🎵\uFE0F')!;
+    expect(lines.map((l) => l.text)).toEqual(['first', '', '♪ la la ♪']);
+    expect(lines.map(isGap)).toEqual([false, true, false]);
+  });
+
+  it('returns null when untimed text has only notes', () => {
+    expect(plainYoutubeLyrics('♪\n♫\n🎶')).toBeNull();
   });
 });
 

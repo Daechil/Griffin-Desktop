@@ -145,6 +145,33 @@ export function withInstrumentalGaps(lines: LyricLine[]): LyricLine[] {
   return out;
 }
 
+// GRIFFIN: upstream BitChord 76209e78 — note-only lyric lines as instrumental breaks.
+/** The music notes a source writes in place of words over an instrumental stretch. */
+const INSTRUMENTAL_MARKS = new Set([0x266a, 0x266b, 0x266c, 0x2669, 0x1f3b5, 0x1f3b6]);
+
+/**
+ * True for a line that is only music notes, like YouTube Music's "♪": the
+ * source's own way of saying "no singing here". Read as a break, it gets the
+ * dots and the instrumental one-liner instead of a lone note sung as a word.
+ */
+export function isInstrumentalMark(text: string): boolean {
+  let any = false;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (INSTRUMENTAL_MARKS.has(cp)) {
+      any = true;
+    } else if (!/\s/.test(ch) && cp !== 0xfe0f && cp !== 0xfe0e) {
+      return false;
+    }
+  }
+  return any;
+}
+
+/** Drops a break that follows another one, which would only repeat it. */
+export function withoutDoubledGaps(lines: LyricLine[]): LyricLine[] {
+  return lines.filter((l, index) => !isGap(l) || !lines[index - 1] || !isGap(lines[index - 1]!));
+}
+
 // ---- BackgroundVocals.kt ----------------------------------------------------------------
 
 function bracketStart(text: string): number | null {

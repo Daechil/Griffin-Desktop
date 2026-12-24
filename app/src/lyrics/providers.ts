@@ -1,6 +1,6 @@
 import { INSTRUMENTAL_NOTICE, line, lineAlignments, withInstrumentalGaps, wordsFromRuns, type LyricLine } from './model';
 import { decodeEntities, parseEnhancedLrc, parseLrc, parseProvider, parseTtml, plainLines, type Parsed } from './parse';
-import { findLyricsBrowseId, timedYoutubeLyrics } from './youtube';
+import { findLyricsBrowseId, plainYoutubeLyrics, timedYoutubeLyrics } from './youtube';
 import { lyricsGet, urlWith } from './http';
 
 /**
@@ -272,7 +272,8 @@ export async function youtubeMusicLyrics(q: LyricsQuery): Promise<Parsed | null>
     }
     const shelf = await yt.music.getLyrics(q.videoId);
     const text = shelf?.description?.toString().trim();
-    return text ? fromLines(plainLines(text)) : null;
+    // GRIFFIN: upstream BitChord 76209e78 — untimed YouTube shelf also treats note-only lines as breaks.
+    return text ? fromLines(plainYoutubeLyrics(text)) : null;
   } catch {
     return null;
   }

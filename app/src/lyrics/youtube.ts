@@ -1,4 +1,4 @@
-import { line, type LyricLine } from './model';
+import { isGap, isInstrumentalMark, line, withoutDoubledGaps, type LyricLine } from './model';
 
 type Obj = Record<string, unknown>;
 
@@ -47,9 +47,29 @@ export function timedYoutubeLyrics(data: unknown): LyricLine[] | null {
     const cue = object.cueRange && typeof object.cueRange === 'object' ? (object.cueRange as Obj) : {};
     const start = milliseconds(cue.startTimeMilliseconds);
     if (start === null) return [];
-    return [line(start, text, { sungUntilMs: milliseconds(cue.endTimeMilliseconds) })];
+    // GRIFFIN: upstream BitChord 76209e78 — a line of just "♪" is the break YouTube Music marks for itself.
+    return [line(start, isInstrumentalMark(text) ? '' : text, { sungUntilMs: milliseconds(cue.endTimeMilliseconds) })];
   });
   lines.sort((a, b) => a.timeMs - b.timeMs);
+  const collapsed = withoutDoubledGaps(lines);
+  return collapsed.some((l) => !isGap(l)) ? collapsed : null;
+}
+
+/**
+ * YouTube Music's untimed description shelf, turning note-only lines into
+ * instrumental breaks while collapsing doubled breaks and trimming ends.
+ */
+export function plainYoutubeLyrics(text: string): LyricLine[] | null {
+  // GRIFFIN: upstream BitChord 76209e78 — mirror plainLyrics note-only break handling.
+  const lines = withoutDoubledGaps(
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => line(0, isInstrumentalMark(l) ? '' : l)),
+  );
+  while (lines.length && isGap(lines[0]!)) lines.shift();
+  while (lines.length && isGap(lines.at(-1)!)) lines.pop();
   return lines.length ? lines : null;
 }
 
