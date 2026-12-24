@@ -391,7 +391,7 @@ describe('loopbackVerifier', () => {
 });
 
 describe('LosslessManager VerifierQueue & expiry handling', () => {
-  function createHarness() {
+  function createHarness(opts?: { isWindowFocused?: () => boolean; fetchImpl?: (url: string) => Promise<Response> }) {
     const dir = mkdtempSync(join(tmpdir(), 'griffin-manager-'));
     const crypto: SafeStorageLike = {
       isEncryptionAvailable: () => true,
@@ -399,11 +399,13 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
       decryptString: (b) => b.toString('utf8'),
     };
     const store = new LosslessConfigStore({ filePath: join(dir, 'griffin-lossless.json'), crypto });
-    const fakeFetch = async (url: string) =>
-      new Response(
-        JSON.stringify(url.includes('/bootstrap') ? { code: 'VERIFY_REQUIRED' } : {}),
-        { status: url.includes('/bootstrap') ? 403 : 404, headers: { 'Content-Type': 'application/json' } },
-      );
+    const fakeFetch =
+      opts?.fetchImpl ??
+      (async (url: string) =>
+        new Response(
+          JSON.stringify(url.includes('/bootstrap') ? { code: 'VERIFY_REQUIRED' } : {}),
+          { status: url.includes('/bootstrap') ? 403 : 404, headers: { 'Content-Type': 'application/json' } },
+        ));
     const tidalSession = new ZarzSession({ appVersion: 'tidal-web@1.2.5', storage: store, fetchImpl: fakeFetch });
     const qobuzSession = new ZarzSession({ appVersion: 'qobuz-web@1.2.21', storage: store, fetchImpl: fakeFetch });
     const tidal = new TidalProvider({ session: tidalSession });
@@ -427,6 +429,7 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
         }),
       openExternal: async () => {},
       copyText: () => true,
+      isWindowFocused: opts?.isWindowFocused,
       checkIntervalMs: 60 * 60_000,
     });
     manager.start();
@@ -533,6 +536,100 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
         expect(h.manager.snapshot().providers.qobuz.enabled).toBe(false);
       });
       expect(notices.some((n) => n.kind === 'expired' && n.providerId === 'qobuz')).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('P2-2: starts auto-verify on session loss only when focused, nothing pending, and not suppressed', async () => {
+    let focused = true;
+    let releaseBootstrap!: () => void;
+    const bootstrapGate = new Promise<void>((r) => {
+      releaseBootstrap = r;
+    });
+    const h = createHarness({
+      isWindowFocused: () => focused,
+      fetchImpl: async (url) => {
+        if (url.includes('/bootstrap')) {
+          await bootstrapGate;
+          return new Response(JSON.stringify({ challenge_id: 'ch_1' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      },
+    });
+    try {
+      h.manager.setAutoVerify(true);
+      h.store.write(
+        'zarz_session_qobuz-web',
+        JSON.stringify({ install_id: 'i1', session_id: 's1', session_secret: 'k1', expires_at: '2000-01-01T00:00:00.000Z' }),
+      );
+      h.store.setProviderEnabled('qobuz', true);
+      h.qobuz.session.reload();
+      // Window focus arrives BEFORE async /bootstrap finishes -> still verified, skipped
+      h.manager.onWindowFocus();
+      expect(h.runners).toHaveLength(0);
+
+      // Now /bootstrap returns challenge -> handleSessionLost triggers verification once while focused
+      releaseBootstrap();
+      await vi.waitFor(() => expect(h.runners).toHaveLength(1));
+      expect(h.runners[0]!.id).toBe('qobuz');
+      expect(h.manager.snapshot().pending?.providerId).toBe('qobuz');
+
+      // User cancels -> suppressed; subsequent loss must not re-open
+      h.manager.cancelVerify(true);
+      expect(h.manager.isSuppressed('qobuz')).toBe(true);
+      h.store.write(
+        'zarz_session_qobuz-web',
+        JSON.stringify({ install_id: 'i1', session_id: 's2', session_secret: 'k2', expires_at: '2000-01-01T00:00:00.000Z' }),
+      );
+      h.qobuz.session.reload();
+      await vi.waitFor(() => expect(h.qobuz.session.verified).toBe(false));
+      expect(h.runners).toHaveLength(1);
+
+      // Unfocused window must NOT start verification on loss
+      focused = false;
+      h.store.write(
+        'zarz_session_tidal-web',
+        JSON.stringify({ install_id: 'i2', session_id: 't1', session_secret: 'tk1', expires_at: '2000-01-01T00:00:00.000Z' }),
+      );
+      h.store.setProviderEnabled('tidal', true);
+      h.tidal.session.reload();
+      await vi.waitFor(() => expect(h.tidal.session.verified).toBe(false));
+      expect(h.runners).toHaveLength(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('P3-5: allows manual verification when a held session is pastEnd (e.g. HTML 403), while blocking auto-verify', async () => {
+    const h = createHarness({
+      isWindowFocused: () => true,
+      fetchImpl: async () => new Response('<html>403</html>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+    });
+    try {
+      h.manager.setAutoVerify(true);
+      h.store.setProviderEnabled('qobuz', true);
+      h.store.write(
+        'zarz_session_qobuz-web',
+        JSON.stringify({ install_id: 'i1', session_id: 's1', session_secret: 'k1', expires_at: '2000-01-01T00:00:00.000Z' }),
+      );
+      h.qobuz.session.reload();
+      await new Promise((r) => setTimeout(r, 20));
+      const snap = h.manager.snapshot();
+      expect(snap.providers.qobuz.verified).toBe(true);
+      expect(snap.providers.qobuz.pastEnd).toBe(true);
+
+      // Auto-verify must NOT start while held session is awaiting silent re-grant
+      h.manager.request('qobuz', false);
+      expect(h.runners).toHaveLength(0);
+
+      // Manual verify MUST start so user can recover from stuck HTML 403 / 3xx
+      h.manager.request('qobuz', true);
+      expect(h.runners).toHaveLength(1);
+      expect(h.runners[0]!.id).toBe('qobuz');
     } finally {
       h.cleanup();
     }

@@ -275,6 +275,7 @@ export class ZarzSession {
   private record: ZarzSessionRecord;
   private _verified = false;
   private _expiresAtMs: number | null = null;
+  private _pastEnd = false;
   private _expired = false;
   private generation = 0;
   private lastEarlyRenewAttemptMs: number | null = null;
@@ -312,8 +313,11 @@ export class ZarzSession {
     this.canPersist = options.canPersist;
 
     this.record = parseRecord(this.storage.read(this.storageKey), this.randomHexImpl) ?? defaultRecord(this.randomHexImpl);
+    const initNow = this.now();
     this._verified = isHeld(this.record);
-    this._expiresAtMs = isUsable(this.record, this.now()) ? parseExpiryMs(this.record.expires_at) : null;
+    const initUsable = isUsable(this.record, initNow);
+    this._expiresAtMs = initUsable ? parseExpiryMs(this.record.expires_at) : null;
+    this._pastEnd = this._verified && !initUsable;
   }
 
   get currentGeneration(): number {
@@ -326,6 +330,11 @@ export class ZarzSession {
 
   get expiresAtMs(): number | null {
     return this._expiresAtMs;
+  }
+
+  /** True when a session is held in storage but its `expires_at` has already passed. */
+  get pastEnd(): boolean {
+    return isHeld(this.record) && !isUsable(this.record, this.now());
   }
 
   get expired(): boolean {
@@ -411,20 +420,23 @@ export class ZarzSession {
   }
 
   /**
-   * Proactively renews an active session on startup or window focus, throttled to at most once
-   * per hour (`EARLY_RENEW_INTERVAL_MS`) per provider. Swallows transient errors and preserves
-   * the stored session intact.
+   * Proactively renews an active session (or silently re-grants a held past-end session)
+   * on startup or window focus, throttled to at most once per hour (`EARLY_RENEW_INTERVAL_MS`)
+   * per provider. Swallows transient errors and preserves the stored session intact.
    */
   async renewEarly(): Promise<boolean> {
     if (this.canPersist && !this.canPersist()) return false;
     if (this.isRefused()) return false;
     const nowMs = this.now();
-    if (!isUsable(this.record, nowMs)) return false;
+    if (!isHeld(this.record)) return false;
     if (this.lastEarlyRenewAttemptMs !== null && nowMs - this.lastEarlyRenewAttemptMs < EARLY_RENEW_INTERVAL_MS) {
       return false;
     }
     this.lastEarlyRenewAttemptMs = nowMs;
     try {
+      if (!isUsable(this.record, nowMs)) {
+        return await this.check({ foreground: false, allowWhileRefused: false });
+      }
       const outcome = await this.runSingleFlightRefresh({ onlyIfDue: false, foreground: false });
       return outcome.kind === 'renewed';
     } catch {
@@ -440,13 +452,15 @@ export class ZarzSession {
     const held = isHeld(this.record);
     const usable = isUsable(this.record, nowMs);
     const nextExpiry = usable ? parseExpiryMs(this.record.expires_at) : null;
-    const changed = this._verified !== held || this._expiresAtMs !== nextExpiry;
+    const nextPastEnd = held && !usable;
+    const changed = this._verified !== held || this._expiresAtMs !== nextExpiry || this._pastEnd !== nextPastEnd;
     this._verified = held;
     this._expiresAtMs = nextExpiry;
+    this._pastEnd = nextPastEnd;
     if (changed) {
       this.emitChange();
     }
-    if (held && !usable && (!this.canPersist || this.canPersist())) {
+    if (nextPastEnd && (!this.canPersist || this.canPersist())) {
       void this.check({ foreground: false, allowWhileRefused: false }).catch(() => {});
     }
   }
@@ -509,16 +523,16 @@ export class ZarzSession {
       const sessionId = strField(body, 'session_id');
       const sessionSecret = strField(body, 'session_secret');
       if (sessionId.trim() && sessionSecret.trim()) {
-        const saved = this.saveIfCurrent(
-          {
-            ...this.record,
-            session_id: sessionId,
-            session_secret: sessionSecret,
-            expires_at: strField(body, 'expires_at'),
-          },
-          opGen,
-          signal,
-        );
+        const next: ZarzSessionRecord = {
+          ...this.record,
+          session_id: sessionId,
+          session_secret: sessionSecret,
+          expires_at: strField(body, 'expires_at'),
+        };
+        if (!isUsable(next, this.now())) {
+          throw new ZarzError('Verification returned an already-expired session; check device clock');
+        }
+        const saved = this.saveIfCurrent(next, opGen, signal);
         if (!saved) throw makeAbortError();
         return '';
       }
@@ -571,16 +585,16 @@ export class ZarzSession {
       if (!sessionId.trim() || !sessionSecret.trim()) {
         throw new ZarzError('Verification response held no session');
       }
-      const saved = this.saveIfCurrent(
-        {
-          ...this.record,
-          session_id: sessionId,
-          session_secret: sessionSecret,
-          expires_at: strField(fields, 'expires_at'),
-        },
-        opGen,
-        signal,
-      );
+      const next: ZarzSessionRecord = {
+        ...this.record,
+        session_id: sessionId,
+        session_secret: sessionSecret,
+        expires_at: strField(fields, 'expires_at'),
+      };
+      if (!isUsable(next, this.now())) {
+        throw new ZarzError('Verification returned an already-expired session; check device clock');
+      }
+      const saved = this.saveIfCurrent(next, opGen, signal);
       if (!saved) throw makeAbortError();
     });
   }
@@ -1183,15 +1197,19 @@ export class ZarzSession {
         const fields = parseJsonObject(response.text);
         if (response.status >= 200 && response.status <= 299) {
           if (!fields) return { kind: 'transient', error: new ZarzError('Invalid JSON from /session/refresh') };
-          const saved = this.saveIfCurrent(
-            {
-              ...snap,
-              session_id: strField(fields, 'session_id').trim() || snap.session_id,
-              session_secret: strField(fields, 'session_secret').trim() || snap.session_secret,
-              expires_at: strField(fields, 'expires_at').trim() || snap.expires_at,
-            },
-            opGen,
-          );
+          const next: ZarzSessionRecord = {
+            ...snap,
+            session_id: strField(fields, 'session_id').trim() || snap.session_id,
+            session_secret: strField(fields, 'session_secret').trim() || snap.session_secret,
+            expires_at: strField(fields, 'expires_at').trim() || snap.expires_at,
+          };
+          if (!isUsable(next, this.now())) {
+            return {
+              kind: 'transient',
+              error: new ZarzError('Session refresh returned an already-expired session; check device clock'),
+            };
+          }
+          const saved = this.saveIfCurrent(next, opGen);
           if (!saved) {
             return opGen !== this.generation ? { kind: 'forgotten' } : { kind: 'skipped' };
           }
@@ -1328,8 +1346,10 @@ export class ZarzSession {
   }
 
   private clearExpiredTimestampIfPastEnd(nowMs = this.now()): void {
-    if (this._expiresAtMs !== null && isHeld(this.record) && !isUsable(this.record, nowMs)) {
+    const pastEndNow = isHeld(this.record) && !isUsable(this.record, nowMs);
+    if (pastEndNow && (this._expiresAtMs !== null || !this._pastEnd)) {
       this._expiresAtMs = null;
+      this._pastEnd = true;
       this.emitChange();
     }
   }
@@ -1342,6 +1362,7 @@ export class ZarzSession {
     const usable = isUsable(next, nowMs);
     this._verified = held;
     this._expiresAtMs = usable ? parseExpiryMs(next.expires_at) : null;
+    this._pastEnd = held && !usable;
     this.consecutiveRefusals = 0;
     this._refusedUntilMs = null;
     if (usable) {
@@ -1358,6 +1379,7 @@ export class ZarzSession {
     this.storage.write(this.storageKey, JSON.stringify(this.record));
     this._verified = false;
     this._expiresAtMs = null;
+    this._pastEnd = false;
     this._expired = true;
     this.consecutiveRefusals = 0;
     this._refusedUntilMs = null;

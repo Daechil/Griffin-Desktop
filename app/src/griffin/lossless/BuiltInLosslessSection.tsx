@@ -73,7 +73,7 @@ export function BuiltInLosslessSection() {
   };
 
   const providers = [snapshot.providers.tidal, snapshot.providers.qobuz];
-  const bothVerified = providers.every((p) => p.verified);
+  const bothVerified = providers.every((p) => p.verified && !p.pastEnd);
   const verifying = snapshot.pending !== null;
 
   const handleRenew = async (id: LosslessProviderId) => {
@@ -112,7 +112,7 @@ export function BuiltInLosslessSection() {
                     {isRenewing ? t('lossless.renewing') : t('lossless.renewNow')}
                   </button>
                 )}
-                {!provider.verified && provider.enabled && (
+                {(!provider.verified || provider.pastEnd) && provider.enabled && (
                   <button
                     type="button"
                     className={settingsUi.inlineButton}

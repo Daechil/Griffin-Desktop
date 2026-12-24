@@ -21,6 +21,7 @@ export interface LosslessProviderSnapshot {
   verified: boolean;
   expired: boolean;
   expiresAtMs: number | null;
+  pastEnd?: boolean;
   suppressed: boolean;
   refusedUntilMs?: number | null;
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BOOTSTRAP_COOLDOWN_MS,
   BrokerThrottle,
+  EARLY_RENEW_INTERVAL_MS,
   REFUSAL_COOLDOWN_MS,
   ZarzSession,
   type ZarzFetch,
@@ -537,5 +538,119 @@ describe('ZarzSession past-end silent re-grant (Laya bc18d78d)', () => {
 
     // Unused import sanity check for REFUSAL_COOLDOWN_MS
     expect(REFUSAL_COOLDOWN_MS).toBeGreaterThan(0);
+  });
+
+  it('P3-1: refuses to store a granted session already past its end on verificationUrl() and completeGrant()', async () => {
+    const nowMs = endMs;
+    const pastIso = startIso;
+    const storage = memoryStorage();
+
+    // Silent bootstrap grant already expired (skewed device clock)
+    const s1 = new ZarzSession({
+      appVersion: 'skew-boot@1',
+      storage,
+      fetchImpl: vi.fn<ZarzFetch>(async () => jsonResponse(grantBody(pastIso, 'expired-s', 'expired-k'))),
+      now: () => nowMs,
+      sleep: async () => {},
+      throttle: new BrokerThrottle({ nowMs: () => nowMs, sleepMs: async () => {} }),
+    });
+    await expect(s1.verificationUrl()).rejects.toBeInstanceOf(ZarzError);
+    expect(s1.verified).toBe(false);
+    expect(s1.expiresAtMs).toBeNull();
+    expect(storage.data['zarz_session_skew-boot']).toBeUndefined();
+
+    // completeGrant returning an already-expired session
+    const s2 = new ZarzSession({
+      appVersion: 'skew-exchange@1',
+      storage,
+      fetchImpl: vi.fn<ZarzFetch>(async () => jsonResponse(grantBody(pastIso, 'expired-s2', 'expired-k2'))),
+      now: () => nowMs,
+      sleep: async () => {},
+      throttle: new BrokerThrottle({ nowMs: () => nowMs, sleepMs: async () => {} }),
+    });
+    await expect(s2.completeGrant('gr_skew')).rejects.toBeInstanceOf(ZarzError);
+    expect(s2.verified).toBe(false);
+    expect(s2.expiresAtMs).toBeNull();
+    expect(storage.data['zarz_session_skew-exchange']).toBeUndefined();
+  });
+
+  it('P3-4: renewEarly() re-grants a held past-end session on window return within 1h throttle and refusal window', async () => {
+    let nowMs = startMs;
+    let bootstraps = 0;
+    let nextOk = false;
+    const session = new ZarzSession({
+      appVersion: 'past-end-early@1',
+      storage: memoryStorage(),
+      fetchImpl: vi.fn<ZarzFetch>(async (url) => {
+        if (url.includes('/bootstrap')) {
+          bootstraps++;
+          if (bootstraps === 1) return jsonResponse(grantBody(endIso));
+          if (!nextOk) return jsonResponse({ error: 'busy' }, 503);
+          return jsonResponse(grantBody(newEndIso, 'early-regranted', 'sec2'));
+        }
+        return jsonResponse({}, 404);
+      }),
+      now: () => nowMs,
+      sleep: async () => {},
+      throttle: new BrokerThrottle({ nowMs: () => nowMs, sleepMs: async () => {} }),
+    });
+    await session.verificationUrl();
+    nowMs = endMs;
+
+    // 1st renewEarly tries silent re-grant (503 -> transient, returns false, keeps session)
+    expect(await session.renewEarly()).toBe(false);
+    expect(bootstraps).toBe(2);
+    expect(session.verified).toBe(true);
+    expect(session.pastEnd).toBe(true);
+
+    // Within 1-hour EARLY_RENEW_INTERVAL_MS: throttled (0 broker calls)
+    nextOk = true;
+    nowMs += 10 * 60_000;
+    expect(await session.renewEarly()).toBe(false);
+    expect(bootstraps).toBe(2);
+
+    // After 1 hour: re-grants silently and clears pastEnd
+    nowMs += EARLY_RENEW_INTERVAL_MS;
+    expect(await session.renewEarly()).toBe(true);
+    expect(bootstraps).toBe(3);
+    expect(session.verified).toBe(true);
+    expect(session.pastEnd).toBe(false);
+    expect(session.expiresAtMs).toBe(newEndMs);
+  });
+
+  it('P3-5: repeated HTML 403 and 3xx replies do not count as strikes and keep pastEnd true for manual verify', async () => {
+    for (const makeReply of [
+      () => new Response('<html><body>Cloudflare</body></html>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+      () => new Response('', { status: 302, headers: { Location: 'https://portal.example/' } }),
+    ]) {
+      let nowMs = startMs;
+      let bootstraps = 0;
+      const session = new ZarzSession({
+        appVersion: 'past-end-html3xx@1',
+        storage: memoryStorage(),
+        fetchImpl: vi.fn<ZarzFetch>(async () => {
+          if (++bootstraps === 1) return jsonResponse(grantBody(endIso));
+          return makeReply();
+        }),
+        now: () => nowMs,
+        sleep: async () => {},
+        throttle: new BrokerThrottle({ nowMs: () => nowMs, sleepMs: async () => {} }),
+      });
+      await session.verificationUrl();
+      const lostSpy = vi.fn();
+      session.onLost(lostSpy);
+
+      nowMs = endMs;
+      // 4 attempts past cooldown must NEVER trip the 3-strike drop
+      for (let i = 0; i < 4; i++) {
+        await expect(session.get('/stream')).rejects.toBeInstanceOf(ZarzError);
+        nowMs += BOOTSTRAP_COOLDOWN_MS + 1_000;
+      }
+      expect(bootstraps).toBe(5);
+      expect(session.verified).toBe(true);
+      expect(session.pastEnd).toBe(true);
+      expect(session.expired).toBe(false);
+      expect(lostSpy).not.toHaveBeenCalled();
+    }
   });
 });

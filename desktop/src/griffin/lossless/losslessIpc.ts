@@ -211,6 +211,10 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
       win.show();
       win.focus();
     },
+    isWindowFocused: () => {
+      const win = getWindow();
+      return Boolean(win && !win.isDestroyed() && win.isFocused());
+    },
     getLocale: () => settingsNow().language,
   });
 

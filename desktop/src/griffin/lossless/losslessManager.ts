@@ -18,6 +18,7 @@ export interface LosslessProviderSnapshot {
   verified: boolean;
   expired: boolean;
   expiresAtMs: number | null;
+  pastEnd?: boolean;
   suppressed: boolean;
   refusedUntilMs: number | null;
 }
@@ -66,6 +67,7 @@ export interface LosslessManagerOptions {
   openExternal: (url: string) => Promise<void>;
   copyText: (text: string) => boolean;
   bringToFront?: () => void;
+  isWindowFocused?: () => boolean;
   getLocale?: () => Locale;
   now?: () => number;
   checkIntervalMs?: number;
@@ -90,6 +92,7 @@ export class LosslessManager {
   private readonly openExternal: (url: string) => Promise<void>;
   private readonly copyText: (text: string) => boolean;
   private readonly bringToFront?: () => void;
+  private readonly isWindowFocused: () => boolean;
   private readonly getLocale: () => Locale;
   private readonly now: () => number;
   private readonly checkIntervalMs: number;
@@ -121,6 +124,7 @@ export class LosslessManager {
     this.openExternal = options.openExternal;
     this.copyText = options.copyText;
     this.bringToFront = options.bringToFront;
+    this.isWindowFocused = options.isWindowFocused ?? (() => false);
     this.getLocale = options.getLocale ?? (() => DEFAULT_LOCALE);
     this.now = options.now ?? (() => Date.now());
     this.checkIntervalMs = options.checkIntervalMs ?? CHECK_INTERVAL_MS;
@@ -208,6 +212,7 @@ export class LosslessManager {
         verified: p.session.verified,
         expired: p.session.expired,
         expiresAtMs: p.session.expiresAtMs,
+        pastEnd: p.session.pastEnd,
         suppressed: this.suppressedInSession.has(id),
         refusedUntilMs: p.session.refusedUntilMs,
       };
@@ -266,11 +271,12 @@ export class LosslessManager {
     return this.snapshot();
   }
 
-  /** Enqueues [id] unless disabled, already verified, active, or suppressed for auto-verify. */
+  /** Enqueues [id] unless disabled, already verified (unless manual on past-end), active, or suppressed for auto-verify. */
   request(id: LosslessProviderId, userInitiated = true): void {
     if (this.disposed) return;
     if (!this.store.providerConfig(id).enabled) return;
-    if (this.providers[id].session.verified) return;
+    const session = this.providers[id].session;
+    if (session.verified && !(userInitiated && session.pastEnd)) return;
 
     if (userInitiated) {
       this.suppressedInSession.delete(id);
@@ -313,7 +319,9 @@ export class LosslessManager {
       this.store.setProviderEnabled(id, true);
       this.suppressedInSession.delete(id);
     }
-    const unverified = ALL_IDS.filter((id) => !this.providers[id].session.verified);
+    const unverified = ALL_IDS.filter(
+      (id) => !this.providers[id].session.verified || this.providers[id].session.pastEnd,
+    );
     for (const id of unverified) {
       this.request(id, true);
     }
@@ -598,6 +606,10 @@ export class LosslessManager {
       return;
     }
     if (this.store.autoVerify) {
+      if (this.isWindowFocused() && this.pending === null && !this.suppressedInSession.has(id)) {
+        this.request(id, false);
+        return;
+      }
       this.emitChange();
       return;
     }
