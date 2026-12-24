@@ -3,7 +3,13 @@
 
 import type { TrackAnalysis } from '../analysis/types';
 import type { Deck } from './deck';
-import { gridOf, phraseAtOrBefore, phraseAtOrAfter, downbeatAtOrAfter, BEATS_PER_BAR } from './grid';
+import { gridOf, phraseAtOrAfter, downbeatAtOrAfter, BEATS_PER_BAR } from './grid';
+import {
+  FALLBACK_CROSSFADE_SEC,
+  outgoingEndLimit,
+  planOutgoingCrossfadeWindow,
+  planOutgoingGridWindow,
+} from './mixWindow';
 
 export interface TransitionRequest {
   from: Deck;
@@ -114,32 +120,51 @@ export function scheduleTransition(req: TransitionRequest): TransitionPlan {
   }
   // blend length measured in output seconds at the outgoing tempo
   const effBars = effectiveBlendBars(bars, fromAnalysis.gridConfidence, toAnalysis.gridConfidence);
-  const durationSec = effBars * BEATS_PER_BAR * (60 / effectiveFromBpm);
+  const barInputSec = BEATS_PER_BAR * (60 / fromGrid.bpm);
+  const outDur = fromAnalysis.durationSec > 0 ? fromAnalysis.durationSec : from.durationSec;
+  const endLimit = outgoingEndLimit(outDur);
 
   // --- outgoing mix-out point (track time) ---
+  // GRIFFIN: upstream BitChord-PC 131a06fc — automatic blends start in the outgoing track's last quarter.
   let mixOutTrackTime: number;
+  let chosenBars = effBars;
+  let blendInputSec = chosenBars * barInputSec;
   const fromPos = from.expectedTrackTime ?? 0;
+  const earliestTrack = from.timeline.trackTimeAt(earliest) ?? fromPos;
   if (forceNow) {
-    const earliestTrack = from.timeline.trackTimeAt(earliest) ?? fromPos;
     mixOutTrackTime = downbeatAtOrAfter(fromGrid, earliestTrack);
   } else {
-    const outro = fromAnalysis.outroStartSec ?? fromAnalysis.durationSec;
-    const blendInputSec = durationSec * outRate;
-    mixOutTrackTime = phraseAtOrBefore(fromGrid, outro - blendInputSec);
-    const latestStart = fromAnalysis.durationSec - blendInputSec - fromGrid.barSec;
-    mixOutTrackTime = Math.min(mixOutTrackTime, phraseAtOrBefore(fromGrid, latestStart));
+    const planned = planOutgoingGridWindow(fromGrid, fromAnalysis.outroStartSec, outDur, effBars);
+    mixOutTrackTime = planned.startSec;
+    blendInputSec = planned.blendInputSec;
+    chosenBars = planned.bars;
     if (mixOutTrackTime < fromPos) {
-      // too late for the natural point — go at the next phrase instead
-      mixOutTrackTime = phraseAtOrAfter(fromGrid, from.timeline.trackTimeAt(earliest) ?? fromPos);
+      // too late for the natural point — go at the next phrase (or downbeat if past end) instead
+      const nextPhrase = phraseAtOrAfter(fromGrid, earliestTrack);
+      mixOutTrackTime = nextPhrase < endLimit ? nextPhrase : downbeatAtOrAfter(fromGrid, earliestTrack);
     }
   }
 
   let t0 = from.timeline.ctxTimeAt(mixOutTrackTime, now);
   if (t0 === null || t0 < earliest) {
-    mixOutTrackTime = downbeatAtOrAfter(fromGrid, from.timeline.trackTimeAt(earliest) ?? fromPos);
+    mixOutTrackTime = downbeatAtOrAfter(fromGrid, earliestTrack);
     t0 = from.timeline.ctxTimeAt(mixOutTrackTime, now);
     if (t0 === null) return scheduleFallback(req, earliest);
   }
+
+  // never run past the outgoing track's end (e.g. late seek or forceNow near the tail)
+  if (outDur > 0 && mixOutTrackTime + blendInputSec > endLimit) {
+    const room = Math.max(0, endLimit - mixOutTrackTime);
+    const fitBars = Math.floor(room / barInputSec);
+    if (fitBars >= 1) {
+      chosenBars = fitBars;
+      blendInputSec = fitBars * barInputSec;
+    } else {
+      chosenBars = 0;
+      blendInputSec = Math.max(0.5, room);
+    }
+  }
+  const durationSec = Math.max(0.5, blendInputSec / outRate);
 
   // --- incoming mix-in point (track time) ---
   const introEnd = toAnalysis.introEndSec ?? 0;
@@ -155,7 +180,7 @@ export function scheduleTransition(req: TransitionRequest): TransitionPlan {
   applyEqualPowerCross(from.gain.gain, to.gain.gain, t0, durationSec);
 
   // --- EQ: bass swap at midpoint over 1 bar, highs cross the whole window ---
-  const swapDb = effBars >= FULL_SWAP_MIN_BARS ? KILL_DB : SHORT_BLEND_KILL_DB;
+  const swapDb = chosenBars >= FULL_SWAP_MIN_BARS ? KILL_DB : SHORT_BLEND_KILL_DB;
   const mid = t0 + durationSec / 2;
   const barOutSec = fromGrid.barSec / outRate;
   to.eq.setGainAt('low', swapDb, t0 - 0.02);
@@ -233,35 +258,49 @@ function scheduleFilterMix(
   const ctx = from.ctx;
   const now = ctx.currentTime;
   const outRate = from.timeline.rateAt(now) || 1;
-  const barOutSec = fromGrid.barSec / outRate;
+  const barInputSec = BEATS_PER_BAR * (60 / fromGrid.bpm);
+  const barOutSec = barInputSec / outRate;
+  const outDur = fromAnalysis.durationSec > 0 ? fromAnalysis.durationSec : from.durationSec;
+  const endLimit = outgoingEndLimit(outDur);
   let bars = Math.min(req.bars, FILTER_MAX_BARS);
-  let durationSec = bars * barOutSec;
-  let blendInputSec = durationSec * outRate;
+  let blendInputSec = bars * barInputSec;
 
   const fromPos = from.expectedTrackTime ?? 0;
+  const earliestTrack = from.timeline.trackTimeAt(earliest) ?? fromPos;
   let mixOutTrackTime: number;
   if (forceNow) {
-    mixOutTrackTime = downbeatAtOrAfter(fromGrid, from.timeline.trackTimeAt(earliest) ?? fromPos);
+    mixOutTrackTime = downbeatAtOrAfter(fromGrid, earliestTrack);
   } else {
-    const outro = fromAnalysis.outroStartSec ?? fromAnalysis.durationSec;
-    mixOutTrackTime = phraseAtOrBefore(fromGrid, outro - blendInputSec);
-    mixOutTrackTime = Math.min(mixOutTrackTime, phraseAtOrBefore(fromGrid, fromAnalysis.durationSec - blendInputSec - fromGrid.barSec));
-    if (mixOutTrackTime < fromPos) mixOutTrackTime = phraseAtOrAfter(fromGrid, from.timeline.trackTimeAt(earliest) ?? fromPos);
+    // GRIFFIN: upstream BitChord-PC 131a06fc — shared last-quarter outgoing window.
+    const planned = planOutgoingGridWindow(fromGrid, fromAnalysis.outroStartSec, outDur, bars);
+    mixOutTrackTime = planned.startSec;
+    blendInputSec = planned.blendInputSec;
+    bars = planned.bars;
+    if (mixOutTrackTime < fromPos) {
+      const nextPhrase = phraseAtOrAfter(fromGrid, earliestTrack);
+      mixOutTrackTime = nextPhrase < endLimit ? nextPhrase : downbeatAtOrAfter(fromGrid, earliestTrack);
+    }
   }
   let t0 = from.timeline.ctxTimeAt(mixOutTrackTime, now);
   if (t0 === null || t0 < earliest) {
-    mixOutTrackTime = downbeatAtOrAfter(fromGrid, from.timeline.trackTimeAt(earliest) ?? fromPos);
+    mixOutTrackTime = downbeatAtOrAfter(fromGrid, earliestTrack);
     t0 = from.timeline.ctxTimeAt(mixOutTrackTime, now);
     if (t0 === null) return scheduleFallback(req, earliest, reason);
   }
 
   // never past the outgoing track's end: shorten to the bars that still fit
-  const room = fromAnalysis.durationSec - 0.3 - mixOutTrackTime;
-  if (blendInputSec > room) {
-    bars = Math.max(1, Math.floor(room / fromGrid.barSec));
-    durationSec = bars * barOutSec;
-    blendInputSec = durationSec * outRate;
+  if (outDur > 0 && mixOutTrackTime + blendInputSec > endLimit) {
+    const room = Math.max(0, endLimit - mixOutTrackTime);
+    const fitBars = Math.floor(room / barInputSec);
+    if (fitBars >= 1) {
+      bars = fitBars;
+      blendInputSec = fitBars * barInputSec;
+    } else {
+      bars = 0;
+      blendInputSec = Math.max(0.5, room);
+    }
   }
+  const durationSec = Math.max(0.5, blendInputSec / outRate);
 
   // the incoming track from its first downbeat (its intro is what a filter mix is for)
   const mixInTrackTime = toGrid ? toGrid.downbeatSec : Math.min(toAnalysis.introEndSec ?? 0, 1);
@@ -305,10 +344,41 @@ const FILTER_LP_START_HZ = 350;
 
 /** No usable grid: plain equal-power volume fade, no beatmatch, no EQ moves. */
 function scheduleFallback(req: TransitionRequest, earliest: number, reason: string | null = null): TransitionPlan {
-  const { from, to, toAnalysis } = req;
+  const { from, to, fromAnalysis, toAnalysis, forceNow } = req;
   const ctx = from.ctx;
-  const durationSec = 12;
-  const t0 = earliest;
+  const now = ctx.currentTime;
+  const outRate = from.timeline.rateAt(now) || 1;
+  const fromPos = from.expectedTrackTime ?? 0;
+  const earliestTrack = from.timeline.trackTimeAt(earliest) ?? fromPos;
+  const outDur = fromAnalysis.durationSec > 0 ? fromAnalysis.durationSec : from.durationSec;
+  const endLimit = outgoingEndLimit(outDur);
+
+  // GRIFFIN: upstream BitChord-PC 131a06fc — automatic weak-grid crossfades also wait until the last quarter.
+  let mixOutTrackTime: number;
+  let t0: number;
+  let blendInputSec: number;
+  if (forceNow || outDur <= 0) {
+    mixOutTrackTime = earliestTrack;
+    t0 = earliest;
+    const room = outDur > 0 ? Math.max(0.5, endLimit - mixOutTrackTime) : FALLBACK_CROSSFADE_SEC;
+    blendInputSec = Math.min(FALLBACK_CROSSFADE_SEC, room);
+  } else {
+    const planned = planOutgoingCrossfadeWindow(fromAnalysis.outroStartSec, outDur);
+    mixOutTrackTime = planned.startSec;
+    blendInputSec = planned.blendInputSec;
+    if (mixOutTrackTime < earliestTrack) {
+      mixOutTrackTime = earliestTrack;
+      blendInputSec = Math.min(blendInputSec, Math.max(0.5, endLimit - mixOutTrackTime));
+    }
+    const scheduledT0 = from.timeline.ctxTimeAt(mixOutTrackTime, now);
+    if (scheduledT0 === null || scheduledT0 < earliest) {
+      t0 = earliest;
+      mixOutTrackTime = earliestTrack;
+    } else {
+      t0 = scheduledT0;
+    }
+  }
+  const durationSec = Math.max(0.5, blendInputSec / outRate);
   const mixInTrackTime = toAnalysis.introEndSec ?? 0;
   to.playAt({ ctxTime: t0, trackTime: mixInTrackTime, rate: 1 });
   from.pauseAt(t0 + durationSec + 0.05);
@@ -321,7 +391,7 @@ function scheduleFallback(req: TransitionRequest, earliest: number, reason: stri
     t0,
     durationSec,
     mixInTrackTime,
-    mixOutTrackTime: from.expectedTrackTime ?? 0,
+    mixOutTrackTime,
     rate: 1,
     fallback: true,
     style: 'crossfade',

@@ -14,7 +14,8 @@ import { analyzer } from '../analysis/analyzer';
 import type { Deck } from './deck';
 import type { Candidate } from './selector';
 import { scheduleTransition, plannedBars, MIN_GRID_CONFIDENCE, type TransitionPlan } from './transition-scheduler';
-import { asOutgoing, gridOf, phraseAtOrBefore } from './grid';
+import { asOutgoing, gridOf } from './grid';
+import { planOutgoingCrossfadeWindow, planOutgoingGridWindow } from './mixWindow';
 import type { LoopDeck } from './loopDeck';
 import {
   IN_REGION_SEC,
@@ -397,23 +398,22 @@ export class AutoDJ {
     if (this.loopPlan) this.loopPlan = null; // the playhead went past it
     const grid = gridOf(cur);
     if (!grid || cur.gridConfidence < MIN_GRID_CONFIDENCE) {
-      const target = (cur.outroStartSec ?? cur.durationSec) - 12;
-      this.window = { videoId: cur.fileKey, startSec: Math.max(0, target), endSec: Math.max(0, target) + 12 };
+      // GRIFFIN: upstream BitChord-PC 131a06fc — shared last-quarter outgoing window.
+      const planned = planOutgoingCrossfadeWindow(cur.outroStartSec, cur.durationSec);
+      this.window = { videoId: cur.fileKey, startSec: planned.startSec, endSec: planned.startSec + planned.blendInputSec };
       this.beatSec = null;
-      return Math.max(0, target - pos);
+      const t0 = front.timeline.ctxTimeAt(planned.startSec, now);
+      return t0 === null ? Math.max(0, planned.startSec - pos) : Math.max(0, t0 - now);
     }
     const outRate = front.timeline.rateAt(now) || 1;
-    const effBpm = grid.bpm * outRate;
     const next = this.nextKey ? analyzer.get(this.nextKey) : null;
     // the same length the scheduler will choose for this pair (a filter mix runs longer than a weak-grid blend)
     const bars = plannedBars(this.transitionBars, cur, next ?? null, outRate);
-    const blendOutputSec = bars * 4 * (60 / effBpm);
-    const blendInputSec = blendOutputSec * outRate;
-    let mixOut = phraseAtOrBefore(grid, (cur.outroStartSec ?? cur.durationSec) - blendInputSec);
-    mixOut = Math.min(mixOut, phraseAtOrBefore(grid, cur.durationSec - blendInputSec - grid.barSec));
-    this.window = { videoId: cur.fileKey, startSec: mixOut, endSec: mixOut + blendInputSec };
+    // GRIFFIN: upstream BitChord-PC 131a06fc — shared last-quarter outgoing window.
+    const planned = planOutgoingGridWindow(grid, cur.outroStartSec, cur.durationSec, bars);
+    this.window = { videoId: cur.fileKey, startSec: planned.startSec, endSec: planned.startSec + planned.blendInputSec };
     this.beatSec = grid.beatSec / outRate;
-    const t0 = front.timeline.ctxTimeAt(mixOut, now);
+    const t0 = front.timeline.ctxTimeAt(planned.startSec, now);
     return t0 === null ? 0 : Math.max(0, t0 - now);
   }
 

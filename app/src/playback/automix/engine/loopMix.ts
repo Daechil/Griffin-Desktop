@@ -18,6 +18,7 @@
  */
 import type { BeatSide, TrackAnalysis, VocalWindow } from '../analysis/types';
 import type { LoopChange, LoopDeck } from './loopDeck';
+import { lastQuarterStart } from './mixWindow';
 
 /** The longest loop, in each song's own bars; shorter ones are tried when no 4 clean bars exist. */
 export const LOOP_BARS = 4;
@@ -159,9 +160,10 @@ export function planLoopMix(
   const outBar = out.beatIntervalSec * 4;
   const inBar = inn.beatIntervalSec * 4;
 
-  // outgoing: the latest instrumental loop that ends before the song does
+  // outgoing: the latest instrumental loop in the last quarter that ends before the song does
+  // GRIFFIN: upstream BitChord-PC 131a06fc — no automatic loop mix starts before 75% of the outgoing song.
   const outEnd = Math.min(out.durationSec - 0.5, outRegion.duration - 0.1);
-  const outFirst = Math.max(earliestOutSec, out.durationSec - OUT_SEARCH_SEC);
+  const outFirst = Math.max(earliestOutSec, out.durationSec - OUT_SEARCH_SEC, lastQuarterStart(out.durationSec));
   const outPick = firstClean(
     (bars) => loopsBetween(out.tailBeats, out.firstDownbeatSec!, outBar, outFirst, outEnd, bars).reverse(),
     outRegion,

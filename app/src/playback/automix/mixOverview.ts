@@ -3,7 +3,8 @@ import { artworkAtPixels } from '@/lib/artwork';
 import { analyzer } from './analysis/analyzer';
 import type { CamelotKey, TrackAnalysis } from './analysis/types';
 import type { AutoDJSnapshot } from './engine/autodj';
-import { asOutgoing, downbeatAtOrAfter, gridOf, phraseAtOrAfter, phraseAtOrBefore } from './engine/grid';
+import { asOutgoing, gridOf, phraseAtOrAfter } from './engine/grid';
+import { LAST_PART_SHARE, planOutgoingCrossfadeWindow, planOutgoingGridWindow } from './engine/mixWindow';
 import { MIN_GRID_CONFIDENCE, plannedBars, stretchAllowed } from './engine/transition-scheduler';
 
 /** Matches CrossfadeController.MIX_VIEW_CONTEXT & MixViewPopup.ContextFraction. */
@@ -420,19 +421,19 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
 
     if (!outGrid || outCur.gridConfidence < MIN_GRID_CONFIDENCE) {
       style = 'crossfade';
-      const target = Math.max(0, (outCur.outroStartSec ?? outDur) - 12);
-      outStart = target;
-      outEnd = target + 12;
+      // GRIFFIN: upstream BitChord-PC 131a06fc — shared last-quarter outgoing window.
+      const planned = planOutgoingCrossfadeWindow(outCur.outroStartSec, outDur);
+      outStart = planned.startSec;
+      outEnd = planned.startSec + planned.blendInputSec;
       inStart = inAnalysis.introEndSec ?? 0;
-      inEnd = inStart + 12;
+      inEnd = inStart + planned.blendInputSec;
     } else if (!gridsUsable) {
       style = 'filter';
-      const bars = Math.min(automixBars, 8);
-      const span = bars * outGrid.barSec;
-      outStart = Math.max(0, phraseAtOrBefore(outGrid, (outCur.outroStartSec ?? outDur) - span));
-      outEnd = outStart + span;
+      const planned = planOutgoingGridWindow(outGrid, outCur.outroStartSec, outDur, Math.min(automixBars, 8));
+      outStart = planned.startSec;
+      outEnd = planned.startSec + planned.blendInputSec;
       inStart = inGrid ? inGrid.downbeatSec : Math.min(inAnalysis.introEndSec ?? 0, 1);
-      inEnd = inStart + span;
+      inEnd = inStart + planned.blendInputSec;
       beatSec = outGrid.beatSec;
     } else {
       const rawRate = outGrid.bpm / inGrid.bpm;
@@ -441,38 +442,32 @@ export function buildMixTransitionView(input: PlanOverviewInput): MixTransitionV
       );
       if (!stretchAllowed(rate)) {
         style = 'filter';
-        const bars = Math.min(automixBars, 8);
-        const span = bars * outGrid.barSec;
-        outStart = Math.max(0, phraseAtOrBefore(outGrid, (outCur.outroStartSec ?? outDur) - span));
-        outEnd = outStart + span;
+        const planned = planOutgoingGridWindow(outGrid, outCur.outroStartSec, outDur, Math.min(automixBars, 8));
+        outStart = planned.startSec;
+        outEnd = planned.startSec + planned.blendInputSec;
         inStart = inGrid.downbeatSec;
-        inEnd = inStart + span;
+        inEnd = inStart + planned.blendInputSec;
         beatSec = outGrid.beatSec;
       } else {
         style = 'blend';
         const bars = plannedBars(automixBars, outCur, inAnalysis, 1);
-        const span = bars * 4 * (60 / outGrid.bpm);
-        outStart = Math.max(
-          0,
-          Math.min(
-            phraseAtOrBefore(outGrid, (outCur.outroStartSec ?? outDur) - span),
-            phraseAtOrBefore(outGrid, outDur - span - outGrid.barSec),
-          ),
-        );
-        outEnd = outStart + span;
+        const planned = planOutgoingGridWindow(outGrid, outCur.outroStartSec, outDur, bars);
+        outStart = planned.startSec;
+        outEnd = planned.startSec + planned.blendInputSec;
         const fullPhrase = phraseAtOrAfter(inGrid, Math.max(inAnalysis.introEndSec ?? 0, inGrid.downbeatSec));
-        inStart = Math.max(inGrid.downbeatSec, fullPhrase - span * rate);
-        inEnd = inStart + span * rate;
+        inStart = Math.max(inGrid.downbeatSec, fullPhrase - planned.blendInputSec * rate);
+        inEnd = inStart + planned.blendInputSec * rate;
         beatSec = outGrid.beatSec;
       }
     }
   } else {
     // Still analyzing one or both sides: give sensible placeholder spans until measurement finishes.
     const fallbackOutEnd = outDur > 0 ? outDur : 180;
-    outStart = Math.max(0, fallbackOutEnd - 16);
-    outEnd = outStart + 16;
+    const placeholderSpan = Math.min(16, fallbackOutEnd * (1 - LAST_PART_SHARE));
+    outStart = Math.max(0, fallbackOutEnd - placeholderSpan);
+    outEnd = outStart + placeholderSpan;
     inStart = 0;
-    inEnd = 16;
+    inEnd = placeholderSpan;
   }
 
   const outSpan = Math.max(0.5, outEnd - outStart);

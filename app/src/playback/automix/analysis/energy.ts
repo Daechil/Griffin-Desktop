@@ -1,6 +1,8 @@
 // From AutoMix (https://github.com/heydavidf/automix), Copyright (C) 2026 David Finnegan.
 // AGPL-3.0-only: see ./LICENSE and ./NOTICE.md in playback/automix.
 
+import { LAST_PART_SHARE } from '../engine/mixWindow';
+
 /** Per-window RMS energy curve (normalized to peak = 1) + intro/outro detection. */
 
 export function energyCurve(samples: Float32Array, sampleRate: number, windowSec: number): number[] {
@@ -41,8 +43,9 @@ export function detectIntroOutro(curve: number[], windowSec: number, durationSec
       break;
     }
   }
-  // sanity clamps: intro within first third, outro within last half
+  // sanity clamps: intro within first third; an outro before 75% is a mid-song dip, so use the track's end.
+  // GRIFFIN: upstream BitChord-PC 131a06fc — ignore mid-song dips before the last quarter.
   introEnd = Math.min(introEnd, durationSec / 3);
-  outroStart = Math.max(outroStart, durationSec / 2);
+  if (outroStart < durationSec * LAST_PART_SHARE) outroStart = durationSec;
   return { introEndSec: introEnd, outroStartSec: outroStart };
 }

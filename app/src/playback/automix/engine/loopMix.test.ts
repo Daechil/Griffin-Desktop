@@ -109,6 +109,23 @@ describe('planLoopMix', () => {
     expect(plan.out.loop[1]).toBeLessThanOrEqual(185);
   });
 
+  it('never starts an outgoing loop before 75% of a shorter song', () => {
+    // 120s song: 75% is 90s; instrumental only at 65-85s (sung 89-120s) must not loop mid-song
+    const out = analysis('out-short', 120, 120);
+    const blocked = planLoopMix(out, buffer(120), analysis('in', 120, 180), buffer(180), 0, {
+      out: [[0, 64], [89, 120]],
+      in: [],
+    });
+    expect(blocked).toBeNull();
+
+    // When clean bars exist in the last quarter (>= 90s), the loop starts >= 90s
+    const ok = planLoopMix(out, buffer(120), analysis('in', 120, 180), buffer(180), 0, {
+      out: [[0, 89]],
+      in: [],
+    })!;
+    expect(ok.out.loop[0]).toBeGreaterThanOrEqual(90);
+  });
+
   it('ramps any tempo gap, folding to double or half time when closer', () => {
     const near = planLoopMix(analysis('o', 120, 200), buffer(200), analysis('i', 134, 180), buffer(180), 0, CLEAR)!;
     expect(near.fold).toBe(1);
