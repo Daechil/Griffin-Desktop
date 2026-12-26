@@ -27,9 +27,11 @@ import {
   nonOriginalArtistMarkers,
   PT_BR_FEATURING,
   REQUIRED_ALBUM_TAKES,
+  sameVoices,
   STRICT_CREDIT_OVERRIDE_SEC,
   takeMarkers,
   VERSION_ALIASES,
+  voicesIn,
   YOUTUBE_TYPE_LABELS,
   type IdentityTier,
   type ScoredMatch,
@@ -66,6 +68,7 @@ interface TitleParts {
   core: string;
   versions: Set<string>;
   context: Set<string>;
+  voices: Set<string>; // GRIFFIN: whose version it is, as printed; must agree exactly
 }
 
 // ── Weights ─────────────────────────────────────────────────────────────
@@ -171,10 +174,13 @@ export function foldLatin(text: string): string {
 
 /** What to put to a search box, best query first (TrackMatcher.queries). */
 export function queries(target: MatchTarget): string[] {
-  const title = searchableTitle(target.title, target.artist ?? '');
+  const parts = parseTitle(target.title, target.artist ?? '');
+  const title = [...parts.words, ...parts.versions].join(' ');
   if (!title.trim()) return [];
   const artist = primaryArtist(target.artist ?? '');
-  const out = artist ? [`${title} ${artist}`, title] : [title];
+  // GRIFFIN: a named version is asked for by its singer first, then without: not every catalogue files the name
+  const by = (name: string) => `${name} ${artist}`.trim();
+  const out = parts.voices.size ? [by([title, ...parts.voices].join(' ')), by(title)] : [by(title), title];
   const latin = romajiOf(title).trim();
   const otherScript =
     latin && latin !== title && [...latin].every((c) => LATIN_QUERY_CHARS.includes(c))
@@ -186,8 +192,12 @@ export function queries(target: MatchTarget): string[] {
 
 export function searchableTitle(title: string, artist = ''): string {
   const parts = parseTitle(title, artist);
-  return [...parts.words, ...parts.versions].join(' ');
+  return [...parts.words, ...parts.versions, ...parts.voices].join(' ');
 }
+
+// GRIFFIN: the singers named by a title or a release, for comparing: no accents or spaces
+export const voiceKeys = (title: string | null | undefined, artist?: string): Set<string> =>
+  new Set([...parseTitle(title ?? '', artist).voices].map((v) => foldLatin(v.replaceAll(' ', ''))));
 
 export function primaryArtist(artist: string): string {
   // GRIFFIN: filter YouTube type labels ("Música", "Song", etc.) out of artist queries
@@ -324,6 +334,10 @@ function scoreMatch<T extends MatchCandidate>(candidate: T, target: MatchTarget,
   );
   if (!sameSet(requested, effectiveVersions)) return null;
 
+  // GRIFFIN: the same song sung by another is another recording
+  const voicesOf = (song: MatchCandidate | MatchTarget) => [voiceKeys(song.title, song.artist), voiceKeys(song.album)];
+  if (!sameVoices(voicesOf(target), voicesOf(candidate))) return null;
+
   const creditedArtist = artistScore(target.artist ?? '', candidate.artist);
   const duration = durationScore(target.durationSec ?? null, positive(candidate.durationSec), creditedArtist !== null);
   if (duration === null) return null;
@@ -431,6 +445,7 @@ function positive(seconds: number | null | undefined): number | null {
 export function parseTitle(raw: string, artist = ''): TitleParts {
   const versions = new Set<string>();
   const context = new Set<string>();
+  const voices = new Set<string>();
   let text = normalize(raw);
 
   // GRIFFIN: Portuguese featuring ("part. X", "part esp.")
@@ -443,13 +458,13 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
     text = text.replace(BRACKETED, (_, inner: string) => {
       const aside = titleAside(inner);
       if (aside !== null) titleAsides.push(aside);
-      classify(inner, versions, context);
+      classify(inner, versions, context, voices);
       return ' ';
     });
   }
   const open = text.search(/[([]/);
   if (open >= 0) {
-    classify(text.slice(open), versions, context);
+    classify(text.slice(open), versions, context, voices);
     text = text.slice(0, open);
   }
 
@@ -459,13 +474,13 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
     const head = text.slice(0, dash.index);
     const tail = text.slice(dash.index + dash[0].length);
     if (isArtistName(head, artist)) {
-      classify(head, versions, context);
+      classify(head, versions, context, voices);
       text = tail;
-    } else if (!hasFilingLatin(head) && hasFilingLatin(tail) && !isArtistName(tail, artist) && !isMrTake(tail)) {
-      classify(head, versions, context);
+    } else if (!hasFilingLatin(head) && hasFilingLatin(tail) && !isArtistName(tail, artist) && !isMrTake(tail) && !named(tail).length) {
+      classify(head, versions, context, voices);
       text = tail;
     } else {
-      classify(tail, versions, context);
+      classify(tail, versions, context, voices);
       text = head;
     }
   }
@@ -492,25 +507,31 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
   }
 
   const core = containsCJK ? text.replace(CJK_CORE_STRIP, '') : foldLatin(words.join(''));
-  return { words, core, versions, context };
+  return { words, core, versions, context, voices };
 }
 
 function titleWords(text: string): string[] {
   return text.split(WORD_SPLIT).map(strip).filter((w) => w.length > 0 && !JOINING_WORDS.has(w));
 }
 
+// GRIFFIN: the singers a segment names its version by
+const named = (segment: string) => voicesIn(segment.replace(FEATURING, ' '), wordsOf, NOISE_WORDS);
+
 function titleAside(segment: string): string | null {
   const aside = segment.replace(FEATURING, ' ');
   const words = wordsOf(aside);
   if (!words.length || words.every((w) => NOISE_WORDS.has(w))) return null;
-  if (NEUTRAL_SEGMENTS.has(words.join('')) || takeMarkers(aside).size > 0) return null;
+  if (NEUTRAL_SEGMENTS.has(words.join('')) || takeMarkers(aside).size > 0 || named(aside).length) return null;
   return aside;
 }
 
-function classify(segment: string, versions: Set<string>, context: Set<string>): void {
+function classify(segment: string, versions: Set<string>, context: Set<string>, voices: Set<string>): void {
   const words = wordsOf(segment);
   if (!words.length) return;
   if (NEUTRAL_SEGMENTS.has(words.join(''))) return;
+  // GRIFFIN: "Vocal. 이스마엘" and "이스마엘 ver." say the same: the name counts, not the word beside it
+  const singers = named(segment);
+  if (singers.length) return singers.forEach((v) => voices.add(v));
   // GRIFFIN: use compound/dash/MR-aware takeMarkers with KR/JP/EN aliases
   const marks = takeMarkers(segment);
   if (marks.size) {

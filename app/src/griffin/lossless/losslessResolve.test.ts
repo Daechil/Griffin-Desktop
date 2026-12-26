@@ -910,7 +910,7 @@ describe('losslessResolve', () => {
     const format = (r: LosslessTrack) => ({
       codec: 'flac', kbps: null, bitDepth: r.maxBitDepth ?? 24, sampleRateHz: r.maxSampleRateHz ?? 96000,
     });
-    async function run(qobuz: LosslessTrack[], tidal: LosslessTrack[], first: LosslessProviderId) {
+    async function run(qobuz: LosslessTrack[], tidal: LosslessTrack[], first: LosslessProviderId, asked = target) {
       clearLosslessLookups();
       const rows = { tidal, qobuz };
       const opened: string[] = [];
@@ -924,13 +924,22 @@ describe('losslessResolve', () => {
         },
       };
       const order: LosslessProviderId[] = first === 'tidal' ? ['tidal', 'qobuz'] : ['qobuz', 'tidal'];
-      const picked = await resolveBuiltInLosslessSequential(order, target, undefined, { transport });
+      const picked = await resolveBuiltInLosslessSequential(order, asked, undefined, { transport });
       return { picked, opened, order };
     }
 
     it('keeps the title context bonus ahead of a higher-rate peer', async () => {
       const { picked } = await run([row('top', 'Beta', 24), row('peer', 'Beta', 24, 96000, 'Song')], [row('t')], 'qobuz');
       expect(picked?.trackId).toBe('top');
+    });
+
+    it("plays the asked singer's 16-bit version, never another's 24-bit one", async () => {
+      const asked = { ...target, title: 'Song (Vocal. 이스마엘)' };
+      const wrong = row('wrong', 'Alpha', 24, 96000, 'Song (Vocal. 히스클리프)');
+      const right = row('right', 'Alpha', 16, 44100, asked.title);
+      expect((await run([wrong, right], [], 'qobuz', asked)).picked?.trackId).toBe('right');
+      expect((await run([wrong], [right], 'qobuz', asked)).picked?.trackId).toBe('right');
+      expect((await run([wrong], [], 'qobuz', asked)).picked).toBeNull();
     });
 
     it('does not switch albums after skipping an equal-quality peer', async () => {

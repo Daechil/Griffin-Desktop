@@ -244,6 +244,52 @@ export function takeMarkers(text: string): Set<string> {
   return marks;
 }
 
+/** What is printed ahead of a singer's name. "Vo" needs its dot or colon to be the label. */
+const VOICE_AFTER =
+  /(?<![\p{L}\p{N}])(?:(?:vocal\s+by|vocal|보컬|ボーカル|cv|성우|声優)(?![\p{L}\p{N}])|vo\s*[.:])(.*)/u;
+/** What is printed after it. */
+const VOICE_BEFORE = /(.*?)(?<![\p{L}\p{N}])(?:ver|version|버전|バージョン)(?![\p{L}\p{N}])/u;
+const VOICE_SEPARATORS = /[,/·、×+]|\band\b/u;
+
+/** The take words that can stand beside a singer's name without naming another take. */
+const VOICE_WORDS = new Set(['vocal', 'version', 'バージョン']);
+
+/** With the matcher's noise words, what stands where a singer's name would and is not one. */
+const NOT_VOICES = new Set([
+  ...VOICE_WORDS,
+  'ver', '버전', 'only', 'cut', 'up', 'guide', 'main', 'lead', 'less', 'radio', 'stereo', 'mono',
+  'studio', 'standard', 'mv', 'digital', 'cd', 'performance',
+]);
+
+/**
+ * The singers or characters a normalized [segment], without its feat. credit, says a version is
+ * by (`TrackMatcher.voicesIn`, Android `cd7b13ce9`): "이스마엘" in "Vocal. 이스마엘" and "이스마엘 ver.".
+ * None when it names another take ("Live ver.") or nobody ("Vocal", "Album Ver.").
+ */
+export function voicesIn(segment: string, wordsOf: (text: string) => string[], noise: ReadonlySet<string>): string[] {
+  const text = segment.replaceAll('vocals by', 'vocal by');
+  if ([...takeMarkers(text)].some((mark) => !VOICE_WORDS.has(mark))) return [];
+  for (const label of [VOICE_AFTER, VOICE_BEFORE]) {
+    const names = (label.exec(text)?.[1] ?? '')
+      .split(VOICE_SEPARATORS)
+      .map((name) => wordsOf(name).filter((w) => !noise.has(w) && !NOT_VOICES.has(w) && !/^\p{Nd}+$/u.test(w)).join(' '))
+      .filter(Boolean);
+    if (names.length) return names;
+  }
+  return [];
+}
+
+/**
+ * Whether two songs, each as the singers of its title and of its album, are by the same ones. A name on
+ * one side only is refused. A row naming nobody takes its single's name, and two plain titles must not
+ * sit on singles named for different singers.
+ */
+export function sameVoices([asked, askedAlbum]: Set<string>[], [row, rowAlbum]: Set<string>[]): boolean {
+  const same = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((v) => b.has(v));
+  if (asked!.size) return same(asked!, row!.size ? row! : rowAlbum!);
+  return !row!.size && (!askedAlbum!.size || !rowAlbum!.size || same(askedAlbum!, rowAlbum!));
+}
+
 export function hasVoiceSynth(
   normalizeFn: (text: string) => string,
   title: string,

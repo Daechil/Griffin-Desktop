@@ -16,6 +16,7 @@ import {
   primaryArtist,
   searchableTitle,
   sharesArtist,
+  voiceKeys,
 } from '@/data/match/trackMatcher';
 import { lyricsGet } from '@/lyrics/http';
 import { getInnertube } from '@/playback/youtube/innertube';
@@ -173,12 +174,17 @@ export function compact(text: string): string {
   return cleaned || text.toLowerCase().trim();
 }
 
-/** The title's take markers, Korean spellings normalized to English. */
+/**
+ * The title's take markers, Korean spellings normalized to English. A singer's version is
+ * one mark whoever it names: a translation writes the name otherwise.
+ */
 export function takes(title: string, artist: string): Set<string> {
   const out = new Set<string>();
-  for (const v of parseTitle(title, artist).versions) {
+  const { versions, voices } = parseTitle(title, artist);
+  for (const v of versions) {
     out.add(KOREAN_TAKES[v] ?? v);
   }
+  if (voices.size) out.add('voice');
   return out;
 }
 
@@ -190,8 +196,9 @@ function normalizedCachePart(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+/** The singers of a named version are part of the key, since [compact] drops them with the brackets. */
 function cacheKey(title: string, artist: string): string {
-  return `${compact(title)}\0${normalizedCachePart(artist)}`;
+  return [compact(title), normalizedCachePart(artist), ...[...voiceKeys(title, artist)].sort()].join('\0');
 }
 
 /**
@@ -243,6 +250,7 @@ export function pickAppleMatch(
   verifiedAliases?: readonly string[],
 ): OriginalName | null {
   const wanted = takes(title, artist);
+  const wantedVoices = voiceKeys(title, artist);
   const wantedHangul = [...title].filter((ch) => hasHangul(ch)).join('');
   const localizedTitle = hasHangul(title) || hasCjk(title);
 
@@ -250,6 +258,7 @@ export function pickAppleMatch(
     const hangul = [...candidate.title].filter((ch) => hasHangul(ch)).join('');
     if (!candidate.title.trim() || !candidate.artist.trim()) return false;
     if (!sameSet(takes(candidate.title, candidate.artist), wanted)) return false;
+    if (!sameSet(voiceKeys(candidate.title, candidate.artist), wantedVoices)) return false;
     // A Latin title has nothing to be translated from, so it has to agree.
     if (!localizedTitle && compact(candidate.title) !== compact(title)) return false;
     // A Hangul name the row prints must agree with the requested Hangul.
@@ -792,6 +801,7 @@ async function resolveYouTubeMusicCandidate(
         if (!sameVideo && !sameArtist) continue;
         if (!sameSet(takes(song.title, song.artist), wantedTakes)) continue;
         if (!sameVideo) {
+          if (!sameSet(voiceKeys(song.title, song.artist), voiceKeys(title, artist))) continue;
           if (song.durationSec == null) continue;
           if (seconds > 0 && Math.abs(song.durationSec - seconds) > YOUTUBE_SEARCH_DRIFT_SECONDS) continue;
         } else if (

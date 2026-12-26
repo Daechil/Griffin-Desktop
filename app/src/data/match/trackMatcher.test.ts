@@ -4,8 +4,12 @@ import {
   foldLatin,
   hasConflictingAlbums,
   matches,
+  parseTitle,
+  preferredRows,
   queries,
+  rankedForSource,
   romajiOf,
+  score,
   uniquelyMostCreditedCloseMatch,
   type MatchCandidate,
 } from './trackMatcher';
@@ -166,6 +170,59 @@ describe('TrackMatcher', () => {
     expect(matches(song('Film Name', 'Some Artist', '4:07'), 'Song Name (From "Film Name")', 'Singer', 247)).toBe(false);
     // One word of a longer aside is not the whole title.
     expect(matches(song('Night', 'Singer', '4:20'), '夜に駆ける (Racing Into The Night)', 'Singer', 260)).toBe(false);
+  });
+});
+
+describe("GRIFFIN: one singer's version of a song (TrackMatcherAccentsTest)", () => {
+  const named = (label: string) => parseTitle(`노래 ${label}`);
+
+  it.each([
+    '(Vocal. 이스마엘)', '(Vocal by 이스마엘)', '(Vocals by 이스마엘)', '(Vo: 이스마엘)', '(보컬: 이스마엘)', '(ボーカル 이스마엘)',
+    '(CV.이스마엘)', '(성우 이스마엘)', '(声優：이스마엘)', '(이스마엘 버전)', '(이스마엘 バージョン)', '(이스마엘 Vocal Ver.)',
+    '(Main Vocal. 이스마엘)', '(Vocal. 이스마엘 feat. 단테)', '[Vocal. 이스마엘', '- Vo. 이스마엘', '| 이스마엘 ver.',
+  ])('reads the singer out of %s', (label) => {
+    expect(named(label)).toMatchObject({ core: '노래', voices: new Set(['이스마엘']), versions: new Set() });
+  });
+
+  it.each(['(Vocal. A, B)', '(A & B ver.)', '(CV. A/B)', '(Vocal. B×A)', '(Vo. A、B)', '(A + B Version)', '(Vocal. A·B)'])(
+    'reads both singers out of %s',
+    (label) => expect([...(named(label).voices ?? [])].sort()).toEqual(['a', 'b']),
+  );
+
+  it.each([
+    ['(Vocal)', 'vocal'], ['(Vocals Only)', 'vocals'], ['(Vocal Only)', 'vocal'], ['(New Version)', 'version'], ['(Live ver.)', 'live'],
+    ['(이스마엘 Live ver.)', 'live'], ['(English Ver.)', 'englishver'], ['(2024 Mix)', 'mix'], ['(Off Vocal)', 'instrumental'],
+    ['(Piano ver.)', 'piano'], ['(2024 Ver.)'], ['(Official MV Ver.)'], ['(Radio Edit)'], ['(보컬로이드 이스마엘)'], ['(Vol. 2)'],
+    ['(feat. 이스마엘)'], ['(Remastered 2024)'], ['(이스마엘버전)'], ['(CV이스마엘)'],
+  ])('takes no singer from %s', (label, version?: string) => {
+    expect(named(label)).toMatchObject({ core: '노래', voices: new Set(), versions: new Set(version ? [version] : []) });
+  });
+
+  it('does not make a title of a named version on its own', () => {
+    expect(parseTitle('(이스마엘 ver.)').core).toBe('');
+  });
+
+  it.each<[string, string | null, string, string | null, boolean]>([
+    ['노래', '노래 (Vocal. 이스마엘)', '노래', '노래 (Vocal. 히스클리프)', false],
+    ['노래', '노래 (Vocal. 이스마엘)', '노래', '노래 (이스마엘 ver.)', true],
+    ['노래', null, '노래', '노래 (Vocal. 히스클리프)', true],
+    ['노래 (Vocal. 이스마엘)', null, '노래 (Vocal. 이스마엘)', '노래 (Vocal. 히스클리프)', true],
+    ['노래 (Vocal. 이스마엘)', null, '노래 (Vocal. Ishmael)', null, false],
+  ])('asks a release for the singer only where the titles do not say: %s [%s] / %s [%s]', (title, album, got, from, fits) => {
+    expect(score(song(got, 'A', undefined, from), { title, artist: 'A', album }) !== null).toBe(fits);
+  });
+
+  it('searches by name first, and in the other script without it', () => {
+    expect(queries({ title: '노래 (Vocal. 이스마엘)' })).toEqual(['노래 이스마엘', '노래']);
+    expect(queries({ title: 'コイコガレ (Vocal. 이스마엘)', artist: 'milet' })).toEqual([
+      'コイコガレ 이스마엘 milet', 'コイコガレ milet', 'koikogare',
+    ]);
+  });
+
+  it('never lets a better quality bring the other version', () => {
+    const right = { ...song('노래 (Vocal. 이스마엘)', 'A', '3:27'), bits: 16 };
+    const wrong = { ...song('노래 (Vocal. 히스클리프)', 'A', '3:27'), bits: 24 };
+    expect(preferredRows(rankedForSource([wrong, right], right), (row) => row.bits).map((m) => m.candidate)).toEqual([right]);
   });
 });
 

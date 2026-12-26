@@ -291,6 +291,54 @@ describe('OriginalNames', () => {
     });
   });
 
+  describe("one singer's version of a song", () => {
+    const ISHMAEL = '사라지네 (Vocal. 이스마엘)';
+    const row = (title: string, videoId?: string) => ({ title, artist: 'ProjectMoon', durationSec: 207, videoId });
+    it("takes no other singer's row from Apple Music or a YouTube search", async () => {
+      const asked = '사라지네 (Vocal. Ishmael)';
+      const apple = (...titles: string[]) => pickAppleMatch(titles.map((t) => row(t)), asked, 'ProjectMoon', 207, true)?.title;
+      expect(apple('Vanish (Vocal. Heathcliff)', 'Vanish')).toBeUndefined();
+      expect(apple('Vanish (Vocal. Heathcliff)', 'Vanish (ISHMAEL ver.)')).toBe('Vanish (ISHMAEL ver.)');
+      const searchYouTubeMusic = vi.fn().mockResolvedValue([row('Vanish (Vocal. Heathcliff)'), row('Vanish (Vo. Ishmael)')]);
+      configureOriginalNames({ transport: { searchYouTubeMusic } });
+      expect((await fromYouTubeMusic(asked, 'ProjectMoon', 207_000))?.title).toBe('Vanish (Vo. Ishmael)');
+    });
+
+    it("lets the same video and an AI translation write the singer otherwise, but not leave them out", async () => {
+      const offered = async (title: string, from: 'english' | 'search' | 'ai') => {
+        localStorage.clear();
+        resetOriginalNamesForTest();
+        configureOriginalNames({
+          transport: {
+            currentLanguage: () => 'ko-KR',
+            fetchYouTubeEnglish: async () => (from === 'english' ? row(title) : null),
+            searchAppleMusic: async () => [],
+            searchYouTubeMusic: async () => (from === 'search' ? [row(title, 'SameVidId11')] : []),
+          },
+        });
+        registerTier3Resolver(async () => (from === 'ai' ? { kind: 'found', title, artist: 'ProjectMoon' } : { kind: 'not_foreign' }));
+        const request = { videoId: 'SameVidId11', title: ISHMAEL, artist: 'ProjectMoon', durationSec: 207, allowTier3: true };
+        return (await forCrossCatalogue({ ...request, onCandidate: () => true }))?.title;
+      };
+      for (const from of ['english', 'search', 'ai'] as const) {
+        expect(await offered('Vanish (Vocal. Ishmael)', from), from).toBe('Vanish (Vocal. Ishmael)');
+        expect(await offered('Vanish', from), from).toBeUndefined();
+      }
+    });
+
+    it("remembers each singer's version on its own, and other songs under the key they had", async () => {
+      configureOriginalNames({ transport: { searchAppleMusic: async () => [] } });
+      registerTier3Resolver(async () => ({ kind: 'not_foreign' }));
+      for (const title of ['사라지네', ISHMAEL, '사라지네 (Vocal. 히스클리프)']) {
+        await fromAppleMusicUs(title, 'ProjectMoon', null);
+        await fromTier3(title, 'ProjectMoon');
+      }
+      const keys = Object.keys(JSON.parse(localStorage.getItem('griffin:original-names:v1')!).entries);
+      expect(new Set(keys).size).toBe(6);
+      expect(keys.slice(0, 2)).toEqual(['apple\0사라지네\0projectmoon\0\0none\0', 'ai\0사라지네\0projectmoon\0']);
+    });
+  });
+
   describe('cache key isolation, abort isolation, failure TTL & concurrency cap (P2-4)', () => {
     it('separates Apple Music and YouTube search cache entries by duration', async () => {
       const searchAppleMusic = vi

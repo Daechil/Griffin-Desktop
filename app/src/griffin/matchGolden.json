@@ -491,6 +491,139 @@
       "target": { "title": "Song", "artist": "Eve", "durationSec": 238, "album": "Bunka", "isExplicit": false },
       "candidate": { "title": "Song", "artist": "Eve", "durationSec": 238, "album": "Bunka", "explicit": true },
       "expectedMatch": false
+    },
+    {
+      "id": "voice-other-rejected",
+      "name": "Another singer's version is rejected",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-other-reverse-rejected",
+      "name": "Another singer's version is rejected the other way round",
+      "target": { "title": "사라지네 (Vocal. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-same-formatting",
+      "name": "Same singer in other brackets, case and spacing matches",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 【VOCAL：이스 마엘】", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-vo-same",
+      "name": "Vo. names the same singer as Vocal.",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vo. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-ver-same",
+      "name": "A name before ver. is the same singer as after Vocal.",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (이스마엘 ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-ver-version-same",
+      "name": "ver. and Version name the same singer",
+      "target": { "title": "사라지네 (이스마엘 ver.)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (이스마엘 Version)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-ver-other-rejected",
+      "name": "Different names before ver. are rejected",
+      "target": { "title": "사라지네 (이스마엘 ver.)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (히스클리프 ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-cv-other-rejected",
+      "name": "Different names after CV. are rejected",
+      "target": { "title": "사라지네 (CV. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (CV. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-plain-target-rejected",
+      "name": "A named version is rejected for the plain title",
+      "target": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-plain-candidate-rejected",
+      "name": "The plain title is rejected for a named version",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-plain-vs-ver-rejected",
+      "name": "A name before ver. is rejected for the plain title",
+      "target": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (이스마엘 ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-duet-order",
+      "name": "The same two singers match in either order",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 히스클리프, 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-duet-vs-solo-rejected",
+      "name": "A solo version is rejected for the duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-album-other-rejected",
+      "name": "A plain row on another singer's single is rejected",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207, "album": "사라지네 (Vocal. 히스클리프)" },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-album-same",
+      "name": "A plain row on the same singer's single matches",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207, "album": "사라지네 (Vocal. 이스마엘)" },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-official-audio-same",
+      "name": "An Official Audio tag does not change the singer",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘) [Official Audio]", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-inst-rejected",
+      "name": "The backing track of the same version is rejected",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘) (Inst.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-remastered-neutral",
+      "name": "Remastered with a year names no singer",
+      "target": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Remastered 2024)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-album-ver-neutral",
+      "name": "Album Ver. names no singer",
+      "target": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Album Ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
     }
   ],
   "sharesArtist": [
@@ -548,7 +681,8 @@
     { "id": "artist-prefix-upload", "name": "Artist - Title upload convention", "title": "Mithoon - Tera Mera Rishta (Official Video)", "artist": "Mithoon", "expected": "tera mera rishta" },
     { "id": "trailing-full-song", "name": "Trailing Full Song stripped", "title": "Paniyon Sa Full Song", "artist": "", "expected": "paniyon sa" },
     { "id": "bare-song-title-kept", "name": "Track named Song keeps its name", "title": "Song", "artist": "", "expected": "song" },
-    { "id": "paranoid-feat-mr-hudson", "name": "Paranoid (feat. Mr Hudson) yields paranoid", "title": "Paranoid (feat. Mr Hudson)", "artist": "", "expected": "paranoid" }
+    { "id": "paranoid-feat-mr-hudson", "name": "Paranoid (feat. Mr Hudson) yields paranoid", "title": "Paranoid (feat. Mr Hudson)", "artist": "", "expected": "paranoid" },
+    { "id": "voice-name-kept", "name": "The singer of a named version is searched for", "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "expected": "사라지네 이스마엘" }
   ],
   "primaryArtist": [
     { "id": "multi-comma-amp", "name": "First artist from comma and ampersand list", "artist": "Mithoon, Saaj Bhatt & Sayeed Quadri", "expected": "mithoon" },
@@ -566,6 +700,12 @@
       "name": "Decorated film title drops film and extra credits",
       "target": { "title": "Tera Mera Rishta -  New Version (From \"Awarapan 2\")", "artist": "Mithoon, Saaj Bhatt, Sayeed Quadri & Mustafa Zahid" },
       "expectedExact": ["tera mera rishta version mithoon", "tera mera rishta version"]
+    },
+    {
+      "id": "voice-queries",
+      "name": "A named version is asked for by name, then by title and artist",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "expectedExact": ["사라지네 이스마엘 projectmoon", "사라지네 projectmoon"]
     }
   ],
   "albumVersionMarkers": [
@@ -647,6 +787,36 @@
       ],
       "sourceOnly": true,
       "expectedIds": []
+    },
+    {
+      "id": "voice-picks-ismael-last",
+      "name": "Only the asked singer's version ranks, listed last",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidates": [
+        { "id": "heathcliff", "title": "사라지네 (Vocal. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+        { "id": "ishmael", "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null }
+      ],
+      "expectedIds": ["ishmael"]
+    },
+    {
+      "id": "voice-picks-ismael-first",
+      "name": "Only the asked singer's version ranks, listed first",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidates": [
+        { "id": "ishmael", "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+        { "id": "heathcliff", "title": "사라지네 (Vocal. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null }
+      ],
+      "expectedIds": ["ishmael"]
+    },
+    {
+      "id": "voice-picks-heathcliff",
+      "name": "Asking for the other singer ranks the other version",
+      "target": { "title": "사라지네 (Vocal. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidates": [
+        { "id": "ishmael", "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+        { "id": "heathcliff", "title": "사라지네 (Vocal. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null }
+      ],
+      "expectedIds": ["heathcliff"]
     }
   ],
   "identityTiers": [
