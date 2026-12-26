@@ -2,6 +2,7 @@ import { INSTRUMENTAL_NOTICE, line, lineAlignments, withInstrumentalGaps, wordsF
 import { decodeEntities, parseEnhancedLrc, parseLrc, parseProvider, parseTtml, plainLines, type Parsed } from './parse';
 import { findLyricsBrowseId, plainYoutubeLyrics, timedYoutubeLyrics } from './youtube';
 import { lyricsGet, urlWith } from './http';
+import * as match from '@/griffin/lyrics/providerMatch'; // GRIFFIN: search hits held to the song
 
 /**
  * Every provider, ported from shared/…/data/lyrics/<Name>.kt. Each takes the
@@ -120,6 +121,9 @@ export async function lrcRed(q: LyricsQuery, get: SharedGet): Promise<Parsed | n
 // ---- BiniLyrics (BiniLyrics.kt) ------------------------------------------------------------
 
 export interface BiniHit {
+  track_name?: string; // GRIFFIN: these three, to check the hit by
+  artist_name?: string;
+  duration?: number;
   isrc?: string;
   lyricsUrl?: string;
 }
@@ -129,14 +133,14 @@ export async function biniIdentify(q: LyricsQuery): Promise<BiniHit | null> {
   const url = q.isrc
     ? urlWith('https://lyrics-api.binimum.org/', { isrc: q.isrc })
     : urlWith('https://lyrics-api.binimum.org/', { track: q.title, artist: q.artist, album: q.album, duration: seconds(q.durationMs) });
-  return json<{ results?: BiniHit[] }>(await lyricsGet(url))?.results?.[0] ?? null;
+  return match.pickBiniHit(json<{ results?: BiniHit[] }>(await lyricsGet(url))?.results, q); // GRIFFIN: not just the first
 }
 
 export async function bini(q: LyricsQuery, get: SharedGet, hit: BiniHit | null): Promise<(Parsed & { isrc: string | null }) | null> {
   const found = hit ?? (await biniIdentify(q));
   if (!found?.lyricsUrl) return null;
   const parsed = fromTtml(await get(found.lyricsUrl));
-  return parsed ? { ...parsed, isrc: found.isrc || null } : null;
+  return parsed ? { ...parsed, isrc: found.isrc || null, ...match.statedCut(found, q) } : null; // GRIFFIN: its length
 }
 
 // ---- BetterLyrics (BetterLyrics.kt) -----------------------------------------------------------

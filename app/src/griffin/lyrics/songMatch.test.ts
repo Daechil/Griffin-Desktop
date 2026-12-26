@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sameArtists, sameEntry, sameSong, sameTitle, versionOf } from './songMatch';
+import { sameArtists, sameEntry, sameNames, sameSong, sameTitle, versionOf } from './songMatch';
 
 /** The cases of the Android app's SongMatchTest, one for one, then the length's edges. */
 const same = (title: string, artist: string, ms: number, foundTitle: string | null, foundArtist: string | null, seconds: number | null) =>
@@ -97,6 +97,14 @@ describe('names', () => {
     expect(same('Song', 'Artist', 200_000, '  ', 'Artist', 200)).toBe(false);
     expect(same('Song', 'Artist', 200_000, 'Song', null, 200)).toBe(true);
     expect(same('Song', '', 200_000, 'Song', 'Artist', 200)).toBe(true);
+  });
+
+  it('are the very same only when title and artists agree whole', () => {
+    const wanted = { title: 'Déjà Vu', artist: 'A & B' };
+    expect(sameNames(wanted, { title: 'deja vu', artist: 'B, A' })).toBe(true);
+    expect(sameNames(wanted, { title: 'Déjà Vu (Live)', artist: 'A & B' })).toBe(false);
+    expect(sameNames(wanted, { title: 'Déjà Vu', artist: 'A' })).toBe(false);
+    expect(sameNames({ title: 'Song', artist: '' }, { title: 'Song', artist: null })).toBe(false);
   });
 
   it('matches any part of a title, but a short one only whole', () => {

@@ -94,6 +94,12 @@ export function sameTitle(a: string, b: string): boolean {
 /** The same credited artists on both sides, no more and no fewer. */
 export const sameArtists = (a: string, b: string) => sameSet(artistsOf(a), artistsOf(b));
 
+/** The names agree letter for letter, whatever their case, accents and punctuation. */
+export function sameNames(wanted: Pick<WantedSong, 'title' | 'artist'>, found: Pick<FoundSong, 'title' | 'artist'>): boolean {
+  const title = normalized(wanted.title);
+  return !!title && !!wanted.artist.trim() && title === normalized(found.title ?? '') && sameArtists(wanted.artist, found.artist ?? '');
+}
+
 /**
  * True when the title is the wanted one, the lengths are at most 10 s apart,
  * and the artist is the wanted one or, written in another script, the length

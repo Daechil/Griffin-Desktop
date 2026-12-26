@@ -176,7 +176,7 @@ export async function lookupLyrics(
     if (!query.isrc && sequence.includes('bini')) {
       hit = await withTimeout(providers.biniIdentify(query).catch(() => null), IDENTIFY_TIMEOUT_MS);
       if (hit?.isrc) {
-        remember(track.videoId, hit.isrc);
+        if (track.durationMs > 0) remember(track.videoId, hit.isrc); // GRIFFIN: unchecked before the length is known
         query.isrc = hit.isrc;
       }
     }
@@ -197,7 +197,7 @@ export async function lookupLyrics(
           return providers.lrcRed(query, get);
         case 'bini':
           return providers.bini(query, get, hit).then((found) => {
-            remember(track.videoId, found?.isrc);
+            if (track.durationMs > 0) remember(track.videoId, found?.isrc); // GRIFFIN: as above
             return found;
           });
         case 'better-lyrics':
