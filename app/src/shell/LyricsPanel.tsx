@@ -14,7 +14,6 @@ import {
   adjustedLyricsPositionMs,
   adjustedLyricsSeekTargetSec,
   enabledSources,
-  useLyricsSettings,
 } from '@/lyrics/settings';
 import { sourceById, type LyricsSourceId } from '@/lyrics/sources';
 import { useLyrics, useLyricsUi } from '@/lyrics/useLyrics';
@@ -23,6 +22,7 @@ import { isWordSynced, type LyricLine } from '@/lyrics/model';
 import { parseTtml } from '@/lyrics/parse';
 // GRIFFIN: Option B hybrid AI lyrics view, modal, hook & settings
 import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
+import { useEffectiveOffset } from '@/griffin/lyricsSync/useEffectiveOffset';
 import { SongMeaningModal } from '@/griffin/lyrics/SongMeaningModal';
 import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
 import { useGriffinLyrics } from '@/griffin/lyrics/useGriffinLyrics';
@@ -189,6 +189,7 @@ const FULL_SIZE =
  */
 function AmLyricsHost({
   ttml,
+  lines,
   full,
   trackId,
   paused = false,
@@ -196,6 +197,7 @@ function AmLyricsHost({
   isLightPanel,
 }: {
   ttml: string;
+  lines: LyricLine[];
   full: boolean;
   trackId?: string;
   paused?: boolean;
@@ -210,9 +212,8 @@ function AmLyricsHost({
   const mixing = usePlayer((s) => s.mixing);
   const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId);
   const videoId = trackId ?? liveVideoId;
-  const offsetMs = useLyricsSettings((s) => s.offsetMs);
-  const offsetRef = useRef(offsetMs);
-  const offsetEpochRef = useRef(0);
+  // GRIFFIN: global + this song's value; reading offsetRef moves offsetEpochRef on when it has changed.
+  const { offsetMs, offsetRef, offsetEpochRef } = useEffectiveOffset(videoId ?? '', lines);
   const [elReady, setElReady] = useState(false);
 
   // Created by hand, with its TTML set before it's attached: am-lyrics starts
@@ -342,10 +343,6 @@ function AmLyricsHost({
   }, [isLightPanel]);
 
   useEffect(() => {
-    if (offsetRef.current !== offsetMs) {
-      offsetRef.current = offsetMs;
-      offsetEpochRef.current += 1;
-    }
     const el = element.current;
     if (!elReady || paused || !el) return;
     const audio = getAudio();
@@ -585,6 +582,7 @@ export function LyricsView({
       ) : (
         <AmLyricsHost
           ttml={ttml}
+          lines={lines}
           full={full}
           trackId={videoId}
           paused={paused}

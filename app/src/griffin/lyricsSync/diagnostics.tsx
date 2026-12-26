@@ -2,9 +2,10 @@ import { useT } from '@/i18n';
 import type { LyricLine } from '@/lyrics/model';
 import { ttmlTime } from '@/lyrics/parse';
 import type { LyricsResult } from '@/lyrics/repository';
-import { formatLyricsOffset, useLyricsSettings } from '@/lyrics/settings';
+import { formatLyricsOffset } from '@/lyrics/settings';
 import { useLyrics } from '@/lyrics/useLyrics';
 import { usePlayer } from '@/state/player';
+import { useAppliedOffset } from './useEffectiveOffset';
 
 /**
  * How far the last sung line starts from the end of the song: a large gap, or
@@ -28,7 +29,7 @@ export function LyricsSyncStats() {
   const t = useT();
   const result = useLyrics().data;
   const durationSec = usePlayer((s) => s.nowPlaying?.durationSec ?? 0);
-  const globalMs = useLyricsSettings((s) => s.offsetMs);
+  const { globalMs, song } = useAppliedOffset(usePlayer((s) => s.nowPlaying?.videoId ?? ''));
   if (!result) return null;
   const gap = lastLineGapMs(result.lines, durationSec);
   const body = bodyDurationMs(result);
@@ -39,6 +40,7 @@ export function LyricsSyncStats() {
         gap: gap === null ? '?' : formatLyricsOffset(gap),
         offset: formatLyricsOffset(globalMs),
       })}
+      {song.source !== 'none' && ` · ${t('lyricsSync.tabSong')} ${formatLyricsOffset(song.songMs)}`}
       {body !== null && ` · body dur ${formatClock(body)}`}
     </span>
   );

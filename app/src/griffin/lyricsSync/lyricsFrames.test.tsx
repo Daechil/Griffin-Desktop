@@ -23,6 +23,7 @@ vi.mock('@/state/player', async (original) => ({
 import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
 import { LyricsView } from '@/shell/LyricsPanel';
 import { usePlayer } from '@/state/player';
+import { clearManualOffset, setManualOffset, useSyncRecords } from './store';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -34,8 +35,11 @@ let scrolledTo: string[];
 
 beforeEach(() => {
   localStorage.clear();
-  Object.assign(heard, { sec: 0, paused: false, delaySec: 0, remote: false, audio: document.createElement('audio') });
+  const audio = document.createElement('audio');
+  Object.defineProperty(audio, 'paused', { get: () => heard.paused });
+  Object.assign(heard, { sec: 0, paused: false, delaySec: 0, remote: false, audio });
   useLyricsSettings.setState({ offsetMs: 0 });
+  useSyncRecords.setState({ records: new Map() });
   usePlayer.setState({ nowPlaying: null, status: 'playing', mixing: false });
   nowMs = 1_000;
   frames = new Map();
@@ -60,13 +64,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** One display frame, [advanceMs] after the last, with the song moving along at normal speed. */
-function frame(advanceMs = 16) {
+/**
+ * One display frame, [advanceMs] after the last, with the song moving along at normal speed.
+ * [before] happens inside the frame, ahead of the lyrics' turn and with no React render between.
+ */
+function frame(advanceMs = 16, before?: () => void) {
   nowMs += advanceMs;
   heard.sec += advanceMs / 1000;
   const due = [...frames.values()];
   frames.clear();
-  act(() => due.forEach((cb) => cb(nowMs)));
+  act(() => {
+    before?.();
+    due.forEach((cb) => cb(nowMs));
+  });
 }
 
 const render = async (view: ReactNode) => {
@@ -138,6 +148,145 @@ describe('scrolling ahead in the translated lyrics', () => {
     expect(scrolledTo).toEqual([]);
     frame(20); // 15.860
     expect(scrolledTo).toEqual(['2']);
+    expect(activeLine()).toBe('1');
+  });
+});
+
+const here = { audioKey: null, lyricsId: null };
+const seekedTo = () => {
+  const seek = vi.fn();
+  usePlayer.setState({ seek });
+  return seek;
+};
+/** Each view with a way to read the lyric time it draws; the translated one is read from its word fill. */
+const WORDS: LyricLine[] = [
+  line(0, 'long', { words: [{ startMs: 0, endMs: 100_000, text: 'long', syllables: [] }] }),
+];
+const filledMs = () => Number((host.querySelector('.griffin-word') as HTMLElement).style.getPropertyValue('--p')) * 100_000;
+const VIEWS = [
+  { name: 'default', view: (id = 'song-a') => <LyricsView ttml={TTML} lines={WORDS} full={false} trackId={id} />, drawn: drawnMs, slack: 0 },
+  {
+    name: 'translated',
+    view: (id = 'song-a') => (
+      <GriffinLyricsView lines={WORDS} overlays={[]} trackId={id} full={false} isLightPanel={false} subLineSize={1} />
+    ),
+    drawn: filledMs,
+    slack: 60, // --p has three decimals
+  },
+];
+
+describe.each(VIEWS)('the song value in the $name lyrics', ({ view, drawn, slack }) => {
+  const expectDrawn = (ms: number) => expect(Math.abs(drawn() - ms)).toBeLessThanOrEqual(slack + 1);
+
+  it('adds to the global value, stays with its song and is there on coming back', async () => {
+    useLyricsSettings.setState({ offsetMs: 500 });
+    act(() => setManualOffset('song-a', 1_000, here));
+    heard.sec = 30;
+    await render(view('song-a'));
+    frame(0);
+    expectDrawn(28_500);
+    await render(view('song-b'));
+    frame(0);
+    expectDrawn(29_500);
+    await render(view('song-a'));
+    frame(0);
+    expectDrawn(28_500);
+  });
+
+  it('follows a change on the very frame that reads it, backwards too', async () => {
+    heard.sec = 30;
+    await render(view());
+    frame(0);
+    // Under 3 s backwards: without the jump signal the clock would only slow down.
+    frame(0, () => setManualOffset('song-a', 2_500, here));
+    expectDrawn(27_500);
+    frame(0, () => setManualOffset('song-a', -2_500, here));
+    expectDrawn(32_500);
+  });
+
+  it.each([1_000, -1_000])('settles on a %i ms change within the glide', async (ms) => {
+    heard.sec = 30;
+    await render(view());
+    frame(0);
+    frame(16, () => setManualOffset('song-a', ms, here));
+    for (let i = 0; i < 17; i++) frame(16);
+    expectDrawn(heard.sec * 1000 - ms);
+  });
+
+  it('goes back when the value is cleared', async () => {
+    act(() => setManualOffset('song-a', 2_500, here));
+    heard.sec = 30;
+    await render(view());
+    frame(0);
+    frame(0, () => clearManualOffset('song-a'));
+    expectDrawn(30_000);
+  });
+
+  it('uses the global value alone while a phone plays', async () => {
+    useLyricsSettings.setState({ offsetMs: 500 });
+    act(() => setManualOffset('song-a', 2_500, here));
+    heard.sec = 30;
+    heard.remote = true;
+    await render(view());
+    frame(0);
+    expectDrawn(29_500);
+  });
+
+  it('drops the song value when a paused song is handed to a phone, and takes it back after', async () => {
+    const song = { title: 'T', artist: 'A', artworkUrl: null, durationSec: 180, streamInfo: null, stream: null };
+    useLyricsSettings.setState({ offsetMs: 500 });
+    usePlayer.setState({ nowPlaying: { videoId: 'song-a', ...song } });
+    act(() => setManualOffset('song-a', 1_000, here));
+    heard.sec = 30;
+    heard.paused = true;
+    await render(view());
+    expectDrawn(28_500);
+    // The status stays as it was; only the song's entry is replaced.
+    for (const [remote, ms] of [[true, 29_500], [false, 28_500]] as const) {
+      heard.remote = remote;
+      act(() => usePlayer.setState({ nowPlaying: { videoId: 'song-a', ...song } }));
+      expectDrawn(ms);
+    }
+  });
+
+  it('moves the words of a paused song at once', async () => {
+    heard.sec = 30;
+    heard.paused = true;
+    await render(view());
+    expectDrawn(30_000);
+    act(() => setManualOffset('song-a', 1_000, here));
+    expectDrawn(29_000);
+    act(() => useLyricsSettings.getState().setOffsetMs(500));
+    expectDrawn(28_500);
+  });
+});
+
+describe('both lyrics views together', () => {
+  it('light the same line through a song value', async () => {
+    act(() => setManualOffset('song-a', 1_000, here));
+    for (const [sec, active] of [[15.9, '0'], [16.1, '1'], [17.3, '2']] as const) {
+      heard.sec = sec;
+      await render(<div key={sec}>{griffinView()}{mainView()}</div>);
+      frame(0);
+      expect(activeLine()).toBe(active);
+      expect(String(LINES.findLastIndex((l) => l.timeMs <= drawnMs()))).toBe(active);
+    }
+  });
+
+  it('seek so that the clicked line is the one that lights', async () => {
+    const seek = seekedTo();
+    act(() => setManualOffset('song-a', 1_300, here));
+    useLyricsSettings.setState({ offsetMs: 200 });
+    await render(mainView());
+    act(() => void host.querySelector('am-lyrics')!.dispatchEvent(new CustomEvent('line-click', { detail: { timestamp: 15_000 } })));
+    expect(seek).toHaveBeenLastCalledWith(16.5);
+
+    await render(griffinView());
+    act(() => (host.querySelector('[data-line-index="1"]') as HTMLElement).click());
+    expect(seek).toHaveBeenCalledTimes(2);
+    expect(seek).toHaveBeenLastCalledWith(16.5);
+    heard.sec = 16.5;
+    frame(0);
     expect(activeLine()).toBe('1');
   });
 });

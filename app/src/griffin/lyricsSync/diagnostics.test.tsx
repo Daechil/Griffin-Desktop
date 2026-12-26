@@ -14,6 +14,7 @@ vi.mock('@/lyrics/useLyrics', () => ({ useLyrics: () => lyrics }));
 import { NerdStats } from '@/shell/NerdStats';
 import { usePlayer } from '@/state/player';
 import { bodyDurationMs, lastLineGapMs } from './diagnostics';
+import { setManualOffset, useSyncRecords } from './store';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,6 +41,7 @@ let root: Root;
 beforeEach(() => {
   setLocale('ko');
   useLyricsSettings.setState({ offsetMs: 0 });
+  useSyncRecords.setState({ records: new Map() });
   usePlayer.setState({
     showNerdStats: true,
     automix: false,
@@ -92,6 +94,11 @@ describe('lyrics diagnostics line', () => {
     expect(host.querySelector('[data-testid="nerd-stats-lyrics"]')?.textContent).toBe(
       'Lyrics lrc.red · last line -23.6 s from the song length · global offset -0.7 s · body dur 3:46.5',
     );
+  });
+
+  it('adds the song value once the song has one', () => {
+    act(() => setManualOffset('v1', 1_300, { audioKey: null, lyricsId: null }));
+    expect(show(result({ rawFormat: 'lrc' }))).toBe('가사 lrc.red · 끝 줄 -23.6 s (곡 길이 기준) · 전체 싱크 +0.0 s · 이 곡 +1.3 s');
   });
 
   it('marks what is unknown instead of guessing, and stays away while there are no lyrics', () => {

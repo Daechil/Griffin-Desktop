@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, type DetailedHTMLProps, type HTMLAttributes
 import { desktop } from '@/desktop';
 import { LyricClock } from '@/lyrics/clock';
 import { endMs, isGap, type LyricLine, type LyricWord } from '@/lyrics/model';
-import { adjustedLyricsPositionMs, adjustedLyricsSeekTargetSec, useLyricsSettings } from '@/lyrics/settings';
+import { adjustedLyricsPositionMs, adjustedLyricsSeekTargetSec } from '@/lyrics/settings';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
 import { useT } from '@/i18n';
+import { useEffectiveOffset } from '@/griffin/lyricsSync/useEffectiveOffset';
 import { furiganaSegments, type FuriganaSegment } from './furigana';
 import type { GriffinLineOverlay, SubLineSize } from './types';
 
@@ -172,16 +173,10 @@ export function GriffinLyricsView({
   const deck = usePlayer((s) => s.deck);
   const status = usePlayer((s) => s.status);
   const mixing = usePlayer((s) => s.mixing);
-  const offsetMs = useLyricsSettings((s) => s.offsetMs);
-  const offsetRef = useRef(offsetMs);
-  const offsetEpochRef = useRef(0);
-
-  useEffect(() => {
-    if (offsetRef.current !== offsetMs) {
-      offsetRef.current = offsetMs;
-      offsetEpochRef.current += 1;
-    }
-  }, [offsetMs]);
+  const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId);
+  const { offsetMs, offsetRef, offsetEpochRef } = useEffectiveOffset(trackId ?? liveVideoId ?? '', lines);
+  /** Draws the words again where they stand; null while frames do that. */
+  const redrawHeldRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     return () => {
@@ -261,8 +256,12 @@ export function GriffinLyricsView({
     };
 
     if (paused) {
-      applyTime(currentAudibleMs());
-      return;
+      const redraw = () => applyTime(currentAudibleMs());
+      redraw();
+      redrawHeldRef.current = redraw;
+      return () => {
+        redrawHeldRef.current = null;
+      };
     }
 
     const audio = getAudio();
@@ -291,9 +290,11 @@ export function GriffinLyricsView({
       const ms = currentAudibleMs();
       clock.hold(ms, performance.now());
       applyTime(ms);
+      redrawHeldRef.current = hold;
     };
 
     const resume = () => {
+      redrawHeldRef.current = null;
       cancelAnimationFrame(frame);
       clock.restart();
       frame = requestAnimationFrame(tick);
@@ -318,6 +319,7 @@ export function GriffinLyricsView({
     else resume();
 
     return () => {
+      redrawHeldRef.current = null;
       cancelAnimationFrame(frame);
       audio.removeEventListener('seeking', onSeeking);
       audio.removeEventListener('seeked', onSeeking);
@@ -326,8 +328,11 @@ export function GriffinLyricsView({
     };
   }, [lineBounds, deck, trackId, mixing, paused, status]);
 
+  // No frame comes to show a new value while the song is held.
+  useEffect(() => redrawHeldRef.current?.(), [offsetMs]);
+
   const handleSeek = (timeMs: number) => {
-    const targetSec = adjustedLyricsSeekTargetSec(timeMs, useLyricsSettings.getState().offsetMs);
+    const targetSec = adjustedLyricsSeekTargetSec(timeMs, offsetRef.current);
     if (onSeek) onSeek(targetSec);
     else usePlayer.getState().seek(targetSec);
   };
