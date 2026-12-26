@@ -71,6 +71,20 @@ describe('choosing among providers', () => {
     expect(found?.ttml).toContain('begin="1.000"');
   });
 
+  it('passes over two lines that end as the song starts, and marks them when they are all there is', async () => {
+    order('better-lyrics-portato', 'lrclib');
+    const long = { ...track, durationMs: 214_000 };
+    const at = (startMs: number, endMs: number) => line(startMs, 'word', { words: [{ startMs, endMs, text: 'word', syllables: [] }] });
+    answers.betterLyricsPortato = () => ({ lines: [at(0, 280), at(280, 371)], ttml: null });
+    answers.lrclib = () => ({ lines: [line(14_000, 'one'), line(190_000, 'two')], ttml: null });
+    const right = await lookupLyrics(long);
+    expect(right?.source).toBe('lrclib');
+    expect(right?.timingSuspect).toBeUndefined();
+    delete answers.lrclib;
+    forgetLyrics();
+    expect(await lookupLyrics(long)).toMatchObject({ source: 'better-lyrics-portato', timingSuspect: true });
+  });
+
   it('keeps the order it had among words that fit', async () => {
     answers.betterLyrics = () => timed(201);
     answers.unison = () => byWord(200);

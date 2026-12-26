@@ -67,6 +67,15 @@ describe('karaoke (QRC/YRC)', () => {
     const lines = parseKaraoke('[1000,2000](1000,500,0)Hel(1500,500,0)lo (2000,1000,0)there');
     expect(lines[0]).toMatchObject({ timeMs: 1000, text: 'Hello there', sungUntilMs: 3000 });
   });
+  // GRIFFIN: QQ leaves the quotes of a credit like `Ann "Bee" Cole` as they are inside its attribute.
+  it('reads a document to its end past quotes in its words', () => {
+    const rows = ['[0,280]By(0,100) (100,10)Ann(110,60) (170,10)"(180,10)Bee(190,60)"(250,30)', '[14108,900]one(14108,400) (14508,10)two(14518,490)', '[201745,4192]last(201745,4192)'];
+    for (const end of ['"/>', '" />', '">']) {
+      const lines = parseKaraoke(`<?xml version="1.0"?>\n<Lyric_1 LyricType="1" LyricContent="[ti:Song]\n${rows.join('\n')}\n${end}\n</Lyric_1>`);
+      expect(lines.filter((l) => l.text).map((l) => l.timeMs)).toEqual([0, 14_108, 201_745]);
+      expect(lines.find((l) => l.text)?.text).toBe('By Ann "Bee"');
+    }
+  });
 });
 
 describe('provider envelopes (ProviderLyrics)', () => {

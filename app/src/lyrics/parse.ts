@@ -282,7 +282,8 @@ const KARAOKE_LINE = /^\[(\d{1,8}),(\d{1,8})\](.*)$/;
 const PREFIX_WORD = /\((\d{1,8}),(\d{1,8})(?:,\d{1,8})?\)([^()]*)/g;
 const SUFFIX_WORD = /([^()]*)\((\d{1,8}),(\d{1,8})(?:,\d{1,8})?\)/g;
 const KARAOKE_TIME = /\(\d{1,8},\d{1,8}(?:,\d{1,8})?\)/g;
-const LYRIC_CONTENT = /LyricContent\s*=\s*"([^"]*)"/i;
+// GRIFFIN: up to the quote that ends the tag. QQ does not escape the ones in the words, and stopping there lost the rest of the song.
+const LYRIC_CONTENT = /LyricContent\s*=\s*"([\s\S]*?)"\s*\/?>/i;
 
 function karaokeContent(raw: string): string {
   const inner = LYRIC_CONTENT.exec(raw)?.[1];

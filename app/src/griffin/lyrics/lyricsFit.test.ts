@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { line } from '@/lyrics/model';
+import { line, type LyricLine } from '@/lyrics/model';
 import type { LyricsResult } from '@/lyrics/repository';
 import { betterOf, heldToLength, isRight, judged, lengthFit } from './lyricsFit';
 
@@ -95,6 +95,49 @@ describe('heldToLength, for words that came without a stated length', () => {
     expect(heldToLength(phone({ timingSuspect: true }), 300_000)?.timingSuspect).toBe(true);
     expect(heldToLength(null, 200_000)).toBeNull();
     expect(heldToLength(undefined, 200_000)).toBeUndefined();
+  });
+});
+
+describe('words that break off as the song starts', () => {
+  const sung = (startMs: number, endMs: number) => line(startMs, 'word', { words: [{ startMs, endMs, text: 'word', syllables: [] }] });
+  const given = (lines: LyricLine[], source: LyricsResult['source'] = 'better-lyrics-portato'): LyricsResult => ({
+    source, label: 'P', lines, ttml: '<tt/>', wordSynced: true, synced: true,
+  });
+  /** By both ways in: a provider's answer, and a saved file's or a phone's. */
+  const doubted = (lines: LyricLine[], durationMs: number, source?: LyricsResult['source']) => {
+    const each = [judged(given(lines, source), {}, { durationMs, isrc: null }), heldToLength(given(lines, source), durationMs)];
+    expect(each[0]?.timingSuspect).toBe(each[1]?.timingSuspect);
+    return !!each[0]?.timingSuspect;
+  };
+  const spread = (count: number, untilMs: number) => Array.from({ length: count }, (_, i) => sung((i * untilMs) / count, ((i + 0.9) * untilMs) / count));
+
+  it('are doubted: two lines, over after 0.37 s of a 214 s song', () => {
+    expect(doubted([sung(0, 280), sung(280, 371)], 214_000)).toBe(true);
+    expect(doubted([line(0, 'one'), line(280, 'two')], 214_000)).toBe(true); // timed by the line
+    expect(doubted([sung(0, 280), sung(280, 371), line(371, '')], 214_000)).toBe(true); // a break is no line
+  });
+
+  it('are told apart by exactly 3 s, 3 lines and a 90 s song', () => {
+    expect(doubted([sung(0, 1000), sung(1000, 3000)], 90_000)).toBe(true);
+    expect(doubted([sung(0, 1000), sung(1000, 3001)], 90_000)).toBe(false);
+    expect(doubted([sung(0, 1000), sung(1000, 3000)], 89_999)).toBe(false);
+    expect(doubted(spread(3, 3000), 90_000)).toBe(true);
+    expect(doubted(spread(4, 3000), 90_000)).toBe(false);
+  });
+
+  it('are not a short interlude, a song with a long ending, or one word called out over an instrumental', () => {
+    expect(doubted(spread(4, 30_000), 35_000)).toBe(false);
+    expect(doubted([sung(0, 900), sung(1000, 2000)], 35_000)).toBe(false);
+    expect(doubted(spread(15, 60_000), 240_000)).toBe(false);
+    expect(doubted(spread(2, 12_000), 240_000)).toBe(false);
+    expect(doubted([sung(200, 800)], 214_000)).toBe(false);
+  });
+
+  it('are not judged while the length is unknown, nor when the playing video gave them', () => {
+    const broken = [sung(0, 280), sung(280, 371)];
+    expect(doubted(broken, 0)).toBe(false);
+    expect(doubted(broken, 214_000, 'youtube-captions')).toBe(false);
+    expect(doubted(broken, 214_000, 'youtube-music')).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { isGap, type LyricLine } from '@/lyrics/model';
+import { endMs, isGap, type LyricLine } from '@/lyrics/model';
 import type { LyricsResult, LyricsResultSource } from '@/lyrics/repository';
 
 /**
@@ -56,6 +56,20 @@ const PAST_END_MS = 2000;
 export const runsPast = (lines: readonly LyricLine[], durationMs: number) =>
   durationMs > 0 && lines.some((l) => !isGap(l) && l.timeMs > durationMs + PAST_END_MS);
 
+/** A song this long, with no more lines than these, all sung by then, came with a document that broke off. */
+const LONG_SONG_MS = 90_000;
+const FEW_LINES = 3;
+const BARELY_BEGUN_MS = 3000;
+
+/** Whether the words stop as the song starts. A single line may be a word called out over an instrumental, so it is left alone. */
+const breaksOff = (lines: readonly LyricLine[], durationMs: number) => {
+  if (durationMs < LONG_SONG_MS) return false;
+  const sung = lines.filter((l) => !isGap(l));
+  return sung.length > 1 && sung.length <= FEW_LINES && sung.every((l) => endMs(l) <= BARELY_BEGUN_MS);
+};
+
+const cannotFit = (lines: readonly LyricLine[], durationMs: number) => runsPast(lines, durationMs) || breaksOff(lines, durationMs);
+
 /** Asked by the id of the video that plays: whatever they answer is timed to it. */
 const BY_VIDEO: readonly LyricsResultSource[] = ['youtube-captions', 'youtube-music'];
 /** Asked by ISRC once it is known, not by name. */
@@ -69,13 +83,13 @@ export function judged(result: LyricsResult, cut: StatedCut, song: { durationMs:
   const seconds = cut.matchedDurationSec;
   const fit = lengthFit(song.durationMs, seconds, { exactly: cut.matchedExactly, byRecording: !!song.isrc && BY_RECORDING.includes(result.source) });
   if (fit === 'wrong') return null;
-  return suspectIf(fit === 'suspect' || runsPast(result.lines, song.durationMs), seconds ? { ...result, matchedDurationSec: seconds } : result);
+  return suspectIf(fit === 'suspect' || cannotFit(result.lines, song.durationMs), seconds ? { ...result, matchedDurationSec: seconds } : result);
 }
 
-/** Words no provider stated a length for, a saved file's or a phone's: only their own last line tells. */
+/** Words no provider stated a length for, a saved file's or a phone's: only their own lines tell. */
 export function heldToLength<T extends LyricsResult | null | undefined>(result: T, durationMs: number): T | LyricsResult {
   if (!result || BY_VIDEO.includes(result.source)) return result;
-  return suspectIf(runsPast(result.lines, durationMs), result);
+  return suspectIf(cannotFit(result.lines, durationMs), result);
 }
 
 export const isRight = (result: LyricsResult | null | undefined) => !!result && !result.timingSuspect;
