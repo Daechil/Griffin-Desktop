@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import {
   createLoopbackServer,
   isAllowedVerifyUrl,
   runLoopbackVerification,
+  type InAppWindowOptions,
   type LosslessVerifyStage,
 } from './loopbackVerifier';
 import { LosslessManager, type LosslessNotice } from './losslessManager';
@@ -262,6 +263,28 @@ describe('loopbackVerifier', () => {
     expect(closedCount).toBe(1);
   });
 
+  it('falls back to the app window when the external browser fails to launch', async () => {
+    const openInAppWindow = vi.fn((opts: InAppWindowOptions) => {
+      queueMicrotask(() => opts.onGrant('gr_fallback'));
+      return { close() {} };
+    });
+    const completeGrant = vi.fn(async () => {});
+    const result = await runLoopbackVerification({
+      label: 'Tidal',
+      preferredPort: 0,
+      authMode: 'external',
+      fetchChallenge: async () => 'https://api.zarz.moe/v2/challenge?id=fallback',
+      completeGrant,
+      openBrowser: async () => {
+        throw new Error('no browser');
+      },
+      openInAppWindow,
+    });
+    expect(result).toEqual({ silent: false });
+    expect(openInAppWindow).toHaveBeenCalledTimes(1);
+    expect(completeGrant).toHaveBeenCalledWith('gr_fallback', undefined);
+  });
+
   it('hardens loopback callback against bad Host, unknown path, wrong method, cross-origin, oversized body, and binds postMessage sender (P2-2)', async () => {
     const relayReady = deferred<string>();
     const callbackReady = deferred<string>();
@@ -387,6 +410,30 @@ describe('loopbackVerifier', () => {
 
     await run;
     expect(completedGrant).toBe('gr_valid_nav');
+  });
+});
+
+describe('LosslessConfigStore auth mode', () => {
+  it('ignores a stored in-app mode and keeps the other settings', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-authmode-'));
+    try {
+      const filePath = join(dir, 'griffin-lossless.json');
+      const crypto: SafeStorageLike = {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8'),
+      };
+      writeFileSync(
+        filePath,
+        JSON.stringify({ version: 1, autoVerify: true, authMode: 'in-app', providers: { tidal: { enabled: true, priority: 0 } } }),
+      );
+      const store = new LosslessConfigStore({ filePath, crypto });
+      expect(store.authMode).toBe('external');
+      expect(store.autoVerify).toBe(true);
+      expect(store.providerConfig('tidal').enabled).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

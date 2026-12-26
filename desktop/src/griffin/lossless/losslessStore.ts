@@ -80,7 +80,8 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
   const base = defaultFile();
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<LosslessStoreFile>;
-  const authMode: LosslessAuthMode = obj.authMode === 'in-app' ? 'in-app' : 'external';
+  // GRIFFIN: no screen offers `'in-app'`; a stored one is only a default an unreleased build wrote, so it is ignored.
+  const authMode: LosslessAuthMode = 'external';
   const providers = (obj.providers ?? {}) as Partial<Record<LosslessProviderId, Partial<LosslessProviderPersisted>>>;
 
   const readProvider = (id: LosslessProviderId, fallbackPriority: number): LosslessProviderPersisted => {
