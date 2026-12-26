@@ -408,7 +408,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       Array.from(host.querySelectorAll('label'))
         .find((el) => el.textContent?.includes('외부 브라우저에서 인증'))!
         .querySelector('input[type="checkbox"], [role="switch"]') as HTMLInputElement;
-    expect(host.textContent).toContain('인증이 끝나면 창이 자동으로 닫혀요');
+    expect(host.textContent).toContain('기본은 외부 브라우저예요. 끄면 앱 안의 인증 창을 쓰고, 인증이 끝나면 창이 자동으로 닫혀요.');
     expect(externalSwitch().checked).toBe(false);
     await act(async () => externalSwitch().click());
     expect(mocks.griffinLossless.setAuthMode).toHaveBeenLastCalledWith('external');
@@ -461,6 +461,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     expect(english.textContent).toContain('Complete the Cloudflare check in the verification window.');
     expect(buttons(english)).toEqual(['Cancel', 'Open in browser']);
     expect(host.textContent).toContain('Verify in external browser');
+    expect(host.textContent).toContain('Your external browser is the default.');
   });
 
   it('keeps Claude API keys out of DOM in ClaudeSettingsSection and wires localized budget/key IPCs', async () => {

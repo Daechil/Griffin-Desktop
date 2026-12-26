@@ -499,44 +499,51 @@ describe('LosslessConfigStore auth mode', () => {
     }
   }
 
-  it('defaults to the in-app window on a fresh install', () => {
-    withFile((_filePath, load) => expect(load().authMode).toBe('in-app'));
+  it('defaults to the external browser on a fresh install', () => {
+    withFile((_filePath, load) => expect(load().authMode).toBe('external'));
   });
 
-  it('moves the old unchosen external default to in-app and keeps everything else', () => {
+  it.each([
+    ['external', {}],
+    ['in-app', {}],
+    ['in-app', { authModeChosen: false }],
+  ])('reads an unchosen %s (%o) as external and keeps everything else', (authMode, marker) => {
     withFile((filePath, load) => {
       const record = { sealed: true, data: 'c2VhbGVk' };
       const muzoKeys = { m1: { sealed: true, data: 'a2V5' } };
       const legacy = {
         version: 1,
         autoVerify: true,
-        authMode: 'external',
+        authMode,
         providers: { tidal: { enabled: true, priority: 0, record }, qobuz: { enabled: false, priority: 1 } },
         muzoKeys,
       };
-      writeFileSync(filePath, JSON.stringify(legacy));
+      writeFileSync(filePath, JSON.stringify({ ...legacy, ...marker }));
       const store = load();
-      expect(store.authMode).toBe('in-app');
+      expect(store.authMode).toBe('external');
       store.setAutoVerify(false);
-      expect(JSON.parse(readFileSync(filePath, 'utf8'))).toEqual({ ...legacy, autoVerify: false, authMode: 'in-app' });
-      expect(load().authMode).toBe('in-app');
+      expect(JSON.parse(readFileSync(filePath, 'utf8'))).toEqual({ ...legacy, autoVerify: false, authMode: 'external' });
+      expect(load().authMode).toBe('external');
     });
   });
 
-  it('keeps an explicit choice of external across reloads and unrelated writes', () => {
+  it.each([
+    ['in-app', 'external'],
+    ['external', 'in-app'],
+  ] as const)('keeps an explicit choice of %s across reloads and unrelated writes', (chosen, other) => {
     withFile((filePath, load) => {
-      writeFileSync(filePath, JSON.stringify({ version: 1, authMode: 'external' }));
-      load().setAuthMode('external');
-      expect(load().authMode).toBe('external');
+      writeFileSync(filePath, JSON.stringify({ version: 1, authMode: chosen }));
+      load().setAuthMode(chosen);
+      expect(load().authMode).toBe(chosen);
 
       const store = load();
       store.saveMuzoKey('m1', 'mz_auth_mode_1234');
       store.deleteMuzoKey('m1');
       store.setProviderEnabled('tidal', true);
-      expect(load().authMode).toBe('external');
+      expect(load().authMode).toBe(chosen);
 
-      load().setAuthMode('in-app');
-      expect(load().authMode).toBe('in-app');
+      load().setAuthMode(other);
+      expect(load().authMode).toBe(other);
     });
   });
 });
@@ -790,9 +797,31 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
     }
   });
 
+  it('verifies in the external browser by default and in the app window only once chosen', () => {
+    const h = createHarness();
+    try {
+      h.manager.request('tidal', true);
+      expect(h.runners[0]!.authMode).toBe('external');
+      expect(h.manager.snapshot()).toMatchObject({ authMode: 'external', pending: { authMode: 'external' } });
+      h.manager.cancelVerify(false);
+
+      h.manager.setAuthMode('in-app');
+      h.manager.request('tidal', true);
+      expect(h.runners[1]!.authMode).toBe('in-app');
+      h.manager.cancelVerify(false);
+
+      h.manager.setAuthMode('external');
+      h.manager.request('tidal', true);
+      expect(h.runners[2]!.authMode).toBe('external');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('reopenBrowser cancels the in-app attempt and moves only the current batch to the external browser', async () => {
     const h = createHarness();
     try {
+      h.manager.setAuthMode('in-app');
       h.manager.verifyAll();
       expect(h.runners[0]!.authMode).toBe('in-app');
       expect(h.manager.snapshot().pending?.authMode).toBe('in-app');
@@ -822,6 +851,7 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
   it('reopenBrowser works after the user closed the window, but never drops a grant being exchanged', async () => {
     const h = createHarness();
     try {
+      h.manager.setAuthMode('in-app');
       h.manager.setEnabled('tidal', true);
       h.runners[0]!.onStage('EXCHANGING');
       expect(await h.manager.reopenBrowser()).toBe(false);
@@ -845,6 +875,7 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
     const runnersWhenFocused: number[] = [];
     const h = createHarness({ bringToFront: () => runnersWhenFocused.push(h.runners.length) });
     try {
+      h.manager.setAuthMode('in-app');
       h.manager.verifyAll();
       h.runners[0]!.onRelayReady('http://127.0.0.1:47291/?t=nonce');
       h.runners[0]!.resolve({ silent: false });
@@ -857,6 +888,7 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
 
   it('dispose() aborts the open verification so its window closes on quit', () => {
     const h = createHarness();
+    h.manager.setAuthMode('in-app');
     h.manager.setEnabled('tidal', true);
     h.cleanup();
     expect(h.runners[0]!.signal.aborted).toBe(true);

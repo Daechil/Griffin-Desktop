@@ -594,7 +594,7 @@ export const en = {
   'lossless.autoReverifyLabel': 'Auto re-verify on expiry',
   'lossless.autoReverifyDetail': 'Keep enabled sources switched on and prompt for verification automatically when the window is focused.',
   'lossless.externalBrowserLabel': 'Verify in external browser',
-  'lossless.externalBrowserDetail': 'When off, verification opens in an app window that closes by itself when done. Turn this on only if the app window doesn’t work.',
+  'lossless.externalBrowserDetail': 'Your external browser is the default. Turn this off to verify in an app window that closes by itself when done.',
   'lossless.secureStorageWarning': 'Secure storage warning: {error}',
   'lossless.footer': 'Built-in Tidal and Qobuz stream FLAC without adding an external addon server. A brief audio gap may occur when switching from YouTube to a lossless FLAC stream mid-track unless Direct Source Stream is enabled.',
   'losslessWarning.title': 'Playback May Briefly Cut Out',

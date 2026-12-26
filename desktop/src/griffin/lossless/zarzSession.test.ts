@@ -446,7 +446,6 @@ describe('ZarzSession', () => {
         },
       });
 
-      mgr.setAuthMode('external');
       mgr.setEnabled('tidal', true);
       await new Promise((r) => setTimeout(r, 10));
 

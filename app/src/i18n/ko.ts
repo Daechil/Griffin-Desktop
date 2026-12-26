@@ -596,7 +596,7 @@ export const ko: Record<I18nKey, string> = {
   'lossless.autoReverifyLabel': '만료 시 자동 재인증',
   'lossless.autoReverifyDetail': '켜 둔 소스를 유지하고 창으로 돌아올 때 자동으로 재인증을 안내해요.',
   'lossless.externalBrowserLabel': '외부 브라우저에서 인증',
-  'lossless.externalBrowserDetail': '꺼 두면 앱 안의 인증 창을 쓰고, 인증이 끝나면 창이 자동으로 닫혀요. 앱 인증 창이 잘 안 될 때만 켜 주세요.',
+  'lossless.externalBrowserDetail': '기본은 외부 브라우저예요. 끄면 앱 안의 인증 창을 쓰고, 인증이 끝나면 창이 자동으로 닫혀요.',
   'lossless.secureStorageWarning': '보안 저장소 경고: {error}',
   'lossless.footer': '내장 Tidal·Qobuz는 외부 애드온 서버 없이 FLAC을 스트리밍해요. 소스 직접 스트리밍이 꺼져 있으면 곡 중간에 YouTube에서 무손실 FLAC으로 바뀔 때 짧은 끊김이 생길 수 있어요.',
   'losslessWarning.title': '재생이 잠깐 끊길 수 있어요',

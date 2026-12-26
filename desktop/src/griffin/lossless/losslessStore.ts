@@ -21,7 +21,7 @@ export interface LosslessStoreFile {
   version: 1;
   autoVerify: boolean;
   authMode: LosslessAuthMode;
-  /** Set once the user picks `authMode`; without it a stored `'external'` is only the old default. */
+  /** Set once the user picks `authMode`; without it a stored value is only an old default. */
   authModeChosen?: true;
   providers: Record<LosslessProviderId, LosslessProviderPersisted>;
   /** Encrypted Muzo personal API keys indexed by addon configId (`safeStorage` ONLY). */
@@ -70,7 +70,7 @@ function defaultFile(): LosslessStoreFile {
   return {
     version: 1,
     autoVerify: false,
-    authMode: 'in-app',
+    authMode: 'external',
     providers: {
       tidal: { enabled: false, priority: 0 },
       qobuz: { enabled: false, priority: 1 },
@@ -82,9 +82,9 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
   const base = defaultFile();
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<LosslessStoreFile>;
-  // GRIFFIN: up to v3.0.0-beta.14 every file stored `'external'` with no UI to pick it, so only a marked choice counts.
+  // GRIFFIN: files can hold an old default the user never picked (including `'in-app'`), so only a marked choice counts.
   const authModeChosen = obj.authModeChosen === true;
-  const authMode: LosslessAuthMode = authModeChosen && obj.authMode === 'external' ? 'external' : 'in-app';
+  const authMode: LosslessAuthMode = authModeChosen && obj.authMode === 'in-app' ? 'in-app' : 'external';
   const providers = (obj.providers ?? {}) as Partial<Record<LosslessProviderId, Partial<LosslessProviderPersisted>>>;
 
   const readProvider = (id: LosslessProviderId, fallbackPriority: number): LosslessProviderPersisted => {
