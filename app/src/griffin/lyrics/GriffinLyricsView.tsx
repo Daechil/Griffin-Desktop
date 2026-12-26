@@ -134,6 +134,10 @@ const READING_SIZE_CLASSES: Record<SubLineSize, string> = {
 const FULL_LYRICS_FADE_MASK_CLASS =
   '[mask-image:linear-gradient(180deg,transparent_0px,#000_48px,#000_calc(100%-88px),transparent_100%)] [-webkit-mask-image:linear-gradient(180deg,transparent_0px,#000_48px,#000_calc(100%-88px),transparent_100%)]';
 
+/** How far ahead of a line the list starts moving to it, bounded as on the phone (PlayerLyrics.kt's scrollLead). */
+const SCROLL_LEAD_MIN_MS = 350;
+const SCROLL_LEAD_MAX_MS = 500;
+
 /**
  * Option B Hybrid React lyrics renderer:
  * Reuses upstream `LyricsResult.lines` + `LyricClock` + `offsetMs` with an
@@ -161,7 +165,7 @@ export function GriffinLyricsView({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wordRefs = useRef<Map<number, WordSpanRef[]>>(new Map());
-  const activeLineRef = useRef<number>(-1);
+  const scrolledLineRef = useRef<number>(-1);
   const manualScrollUntilRef = useRef<number>(0);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -190,7 +194,10 @@ export function GriffinLyricsView({
     return lines.map((l, i) => {
       const next = lines[i + 1];
       const computedEnd = l.words.length > 0 || l.sungUntilMs !== null ? endMs(l) : (next?.timeMs ?? l.timeMs + 5_000);
-      return { startMs: l.timeMs, endMs: Math.max(l.timeMs, computedEnd), gap: isGap(l) };
+      // The run-up is the silence before this line, within the two bounds.
+      const silence = i > 0 ? l.timeMs - endMs(lines[i - 1]!) : 0;
+      const scrollAtMs = l.timeMs - Math.min(SCROLL_LEAD_MAX_MS, Math.max(SCROLL_LEAD_MIN_MS, silence));
+      return { startMs: l.timeMs, endMs: Math.max(l.timeMs, computedEnd), gap: isGap(l), scrollAtMs };
     });
   }, [lines]);
 
@@ -204,8 +211,11 @@ export function GriffinLyricsView({
         else break;
       }
 
-      const prevActive = activeLineRef.current;
-      activeLineRef.current = activeIdx;
+      // The list sets off for the next line before it is sung, so it has arrived when the line lights.
+      const next = lineBounds[activeIdx + 1];
+      const scrollIdx = next && ms >= next.scrollAtMs ? activeIdx + 1 : activeIdx;
+      const prevScrolled = scrolledLineRef.current;
+      scrolledLineRef.current = scrollIdx;
 
       for (let i = 0; i < lineRefs.current.length; i++) {
         const el = lineRefs.current[i];
@@ -232,8 +242,8 @@ export function GriffinLyricsView({
         }
       }
 
-      if (activeIdx !== prevActive && activeIdx >= 0 && performance.now() >= manualScrollUntilRef.current) {
-        const targetEl = lineRefs.current[activeIdx];
+      if (scrollIdx !== prevScrolled && scrollIdx >= 0 && performance.now() >= manualScrollUntilRef.current) {
+        const targetEl = lineRefs.current[scrollIdx];
         if (targetEl && typeof targetEl.scrollIntoView === 'function') {
           try {
             targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });

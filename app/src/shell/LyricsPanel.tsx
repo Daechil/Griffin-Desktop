@@ -381,14 +381,15 @@ function AmLyricsHost({
       // A loop mix plays the song from a deck while its element sits paused:
       // follow the mix's playhead, which loops and moves at the ramped tempo.
       // A loop's wrap (or the handover) is a jump on purpose, not drift to steer out.
-      const start = getPlayhead()?.sec ?? audio.currentTime;
+      const start = Math.max(0, (getPlayhead()?.sec ?? audio.currentTime) - getAudioOutputDelaySec()); // GRIFFIN: as heard
       const clock = new LyricClock(adjustedLyricsPositionMs(start * 1000, offsetRef.current));
       let discontinuity = 0;
       let last = start;
       let frame = 0;
       const tick = () => {
         const now = performance.now();
-        const sec = getPlayhead()?.sec ?? last;
+        const head = getPlayhead();
+        const sec = head ? Math.max(0, head.sec - getAudioOutputDelaySec()) : last;
         if (sec < last - 0.15 || sec > last + 1) discontinuity++;
         last = sec;
         el.currentTime = clock.frame(
