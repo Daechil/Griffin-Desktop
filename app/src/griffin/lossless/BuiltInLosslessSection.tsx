@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Toggle } from '@/pages/IntegrationSettings';
 import { settingsUi } from '@/pages/settingsStyles';
 import { useLocale, useT } from '@/i18n';
+import { useTurnOnLossless } from './LosslessCutoffWarning';
 import { ensureLosslessLoaded, isProviderRefused, useGriffinLossless } from './losslessStore';
 import type { LosslessProviderId, LosslessProviderSnapshot } from './types';
 
@@ -31,6 +32,8 @@ export function BuiltInLosslessSection() {
   const verify = useGriffinLossless((s) => s.verify);
   const verifyAll = useGriffinLossless((s) => s.verifyAll);
   const renewNow = useGriffinLossless((s) => s.renewNow);
+
+  const { turnOn, dialog: cutoffWarning } = useTurnOnLossless();
 
   const [renewingId, setRenewingId] = useState<LosslessProviderId | null>(null);
   const [tick, setTick] = useState(0);
@@ -75,6 +78,17 @@ export function BuiltInLosslessSection() {
   const providers = [snapshot.providers.tidal, snapshot.providers.qobuz];
   const bothVerified = providers.every((p) => p.verified && !p.pastEnd);
   const verifying = snapshot.pending !== null;
+
+  const handleToggle = (id: LosslessProviderId, on: boolean) => {
+    if (on) turnOn(() => void setEnabled(id, true));
+    else void setEnabled(id, false);
+  };
+
+  // Verifying both also turns on whichever is off; with both on already, it only verifies.
+  const handleVerifyBoth = () => {
+    if (providers.every((p) => p.enabled)) void verifyAll();
+    else turnOn(() => void verifyAll());
+  };
 
   const handleRenew = async (id: LosslessProviderId) => {
     setRenewingId(id);
@@ -126,7 +140,7 @@ export function BuiltInLosslessSection() {
                   type="checkbox"
                   className={settingsUi.switch}
                   checked={provider.enabled}
-                  onChange={(e) => void setEnabled(provider.id, e.currentTarget.checked)}
+                  onChange={(e) => handleToggle(provider.id, e.currentTarget.checked)}
                   aria-label={t('lossless.useProvider', { label: provider.label })}
                 />
               </div>
@@ -143,7 +157,7 @@ export function BuiltInLosslessSection() {
             type="button"
             className={`${settingsUi.primaryButton} flex-none whitespace-nowrap`}
             disabled={bothVerified || verifying}
-            onClick={() => void verifyAll()}
+            onClick={handleVerifyBoth}
           >
             {bothVerified ? t('lossless.verified') : verifying ? t('lossless.verifying') : t('lossless.verifyBothTitle')}
           </button>
@@ -172,6 +186,7 @@ export function BuiltInLosslessSection() {
       )}
 
       <p className={settingsUi.footer}>{t('lossless.footer')}</p>
+      {cutoffWarning}
     </>
   );
 }
