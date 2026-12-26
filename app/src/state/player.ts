@@ -258,8 +258,9 @@ export function getAudio(): HTMLAudioElement | null {
 /**
  * "Upgrade quality" for the song in front: its addons asked again now (engine.upgradeNow).
  * Null when it isn't on YouTube's own copy, or a look is already running.
+ * GRIFFIN: 'deferred' when a better copy was found and waits for AutoMix's blend.
  */
-export function upgradeQuality(): Promise<boolean | null> {
+export function upgradeQuality(): Promise<boolean | 'deferred' | null> {
   return decks?.[active]?.engine.upgradeNow() ?? Promise.resolve(null);
 }
 

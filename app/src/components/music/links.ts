@@ -1,7 +1,7 @@
 import type { BrowseLink, MusicItem } from '@/data/music/types';
 
-/** GRIFFIN: YouTube's ids for pages: albums, podcasts and episodes, playlists, channels, and its own browse pages. */
-const PAGE_ID = /^(MPREb_|MPED|MPSP|MPLA|OLAK5uy_|VL|PL|RD|UC|FE)/;
+/** GRIFFIN: YouTube's ids for pages: albums, podcasts and episodes, playlists, channels and their discographies, and its own browse pages. */
+const PAGE_ID = /^(MPREb_|MPED|MPAD|MPSP|MPLA|OLAK5uy_|VL|PL|RD|UC|FE)/;
 
 /**
  * GRIFFIN: the id that plays [id], or null when it is a page's. A podcast episode's page is its video's

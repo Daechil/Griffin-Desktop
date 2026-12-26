@@ -15,11 +15,13 @@ vi.mock('@/state/player', async (original) => {
   return { ...(await original<typeof import('@/state/player')>()), getAudio: () => audio, getMixBeat: () => mix.beat };
 });
 vi.mock('./LyricsPanel', () => ({ LyricsPanel: () => null, preloadLyricFont: () => {} }));
+// Nothing here is about the network, and a test has no business on it.
+vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
 const { usePlayer } = await import('@/state/player');
 const { useUi } = await import('@/state/ui');
 const { FullScreenPlayer } = await import('./FullScreenPlayer');
 
-it('shows the mixing label or the quality badge, never one over the other', async () => {
+async function openPlayer() {
   setLocale('ko');
   usePlayer.setState({
     status: 'playing',
@@ -46,6 +48,27 @@ it('shows the mixing label or the quality badge, never one over the other', asyn
       </QueryClientProvider>,
     ),
   );
+  const close = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return { host, close };
+}
+
+it('says why the music stopped, and only while it is stopped for that', async () => {
+  const { host, close } = await openPlayer();
+  const message = '재생이 끊겨서 멈췄어요. 잠시 뒤 다시 재생하거나 다른 곡을 골라 주세요';
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => usePlayer.setState({ status: 'error', error: message }));
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(message);
+  await act(async () => usePlayer.setState({ status: 'loading' }));
+  expect(host.textContent).not.toContain(message);
+  expect(host.textContent).toContain('Artist');
+  close();
+});
+
+it('shows the mixing label or the quality badge, never one over the other', async () => {
+  const { host, close } = await openPlayer();
   // Looked up each time: the player draws its controls anew once it has opened.
   const label = () => [...host.querySelectorAll('span')].find((s) => s.textContent === '믹싱 중')!;
   const badge = () => label().previousElementSibling as HTMLElement;
@@ -68,6 +91,5 @@ it('shows the mixing label or the quality badge, never one over the other', asyn
     expect(badge().style.opacity).toBe('');
   }, 3000);
   expect(label().style.opacity).toBe('0');
-  act(() => root.unmount());
-  host.remove();
+  close();
 });

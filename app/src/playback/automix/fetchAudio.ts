@@ -120,10 +120,7 @@ async function resolveDirectOrSabr(
           { signed: true, skip: new Set() },
           { signed: false, skip: new Set() },
         ]
-      : [
-          { signed: false, skip: new Set() },
-          ...(ytAuthSnapshot().signedIn ? [{ signed: true, skip: new Set<PlayerClientName>() }] : []),
-        ];
+      : [{ signed: false, skip: new Set() }];
 
   for (const attempt of attempts) {
     for (const client of CLIENT_ORDER) if (refused.has(refusalKey(client, attempt.signed))) attempt.skip.add(client);
@@ -133,7 +130,11 @@ async function resolveDirectOrSabr(
         const yt = attempt.signed ? await getSignedInnertube() : await getInnertube();
         resolved = await resolvePlayer(yt, videoId, attempt.skip, attempt.signed);
       } catch (error) {
-        if (error instanceof UnplayableError && error.ageGated && !attempt.signed) break;
+        // GRIFFIN: as the player does: with YouTube Premium audio off, only an age gate with nothing
+        // anonymous to play is a reason to ask signed in.
+        if (error instanceof UnplayableError && error.ageGated && !premium && !attempt.signed && !sabrFallback && ytAuthSnapshot().signedIn) {
+          attempts.push({ signed: true, skip: new Set() });
+        }
         break;
       }
 
@@ -322,7 +323,10 @@ export async function fetchTrackAudio(
       if (signed || !(await renewAnonymousSession(yt))) refused.add(refusalKey(client, signed));
       signal?.throwIfAborted();
       const retried = await resolveDirectOrSabr(videoId, at ? source.itag : undefined, premium, preferM4a, maxBitrate, refused);
-      if (retried.kind !== 'direct') throw new Error('the format changed to SABR mid-download');
+      if (retried.kind !== 'direct') {
+        if (at === 0) return fetchSabrAudio(retried.resolved, signal, maxBytes, onProgress, preferM4a, maxBitrate);
+        throw new Error('the format changed to SABR mid-download');
+      }
       source = retried;
       if (!total || !at) total = source.total;
       continue;

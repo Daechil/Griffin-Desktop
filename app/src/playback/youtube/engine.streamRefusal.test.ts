@@ -28,6 +28,10 @@ vi.mock('@/playback/downloadedStore', async (original) => ({
   ...(await original<typeof import('@/playback/downloadedStore')>()),
   resolveLocalDownload: async () => null,
 }));
+vi.mock('@/griffin/lossless/losslessStore', async (original) => ({
+  ...(await original<typeof import('@/griffin/lossless/losslessStore')>()),
+  hasActiveLosslessProviders: () => true,
+}));
 vi.mock('./botguard', () => ({ botguard: { init: async () => {} } }));
 vi.mock('./innertube', () => ({
   getInnertube: async () => calls.session.current,
@@ -43,6 +47,8 @@ vi.mock('./resolver', async (original) => ({
 
 const shaka = (await import('shaka-player/dist/shaka-player.compiled')).default;
 const { YouTubeEngine } = await import('./engine');
+const { useAddons } = await import('@/addons/store');
+const { useUpgrades } = await import('@/addons/upgrade');
 
 const shakaError = (code: number, ...data: unknown[]) => new (shaka.util.Error as unknown as new (code: number, data: unknown[]) => Error)(code, data);
 const refusal = () => shakaError(1001, 'url', 403);
@@ -69,6 +75,8 @@ afterEach(async () => {
   engines = [];
 });
 
+const ranges = (...held: [number, number][]) => ({ length: held.length, start: (i: number) => held[i]![0], end: (i: number) => held[i]![1] }) as TimeRanges;
+
 function setUp({ readyState = 4, onLoad = async () => {} }: { readyState?: number; onLoad?: (n: number) => Promise<void> } = {}) {
   const audio = {
     currentTime: 0,
@@ -77,7 +85,7 @@ function setUp({ readyState = 4, onLoad = async () => {} }: { readyState?: numbe
     muted: false,
     readyState,
     ended: false,
-    buffered: { length: 0, end: () => 0 } as unknown as TimeRanges,
+    buffered: ranges(),
     play: async () => {},
     pause: vi.fn(),
     load: vi.fn(),
@@ -104,7 +112,7 @@ function setUp({ readyState = 4, onLoad = async () => {} }: { readyState?: numbe
   const fatal = (engine.onFatal = vi.fn());
   const recovered = (engine.onRecovered = vi.fn());
   /** The buffer ends [ahead] seconds after the playhead. */
-  const buffer = (ahead: number) => (audio.buffered = { length: 1, end: () => audio.currentTime + ahead } as unknown as TimeRanges);
+  const buffer = (ahead: number) => (audio.buffered = ranges([0, audio.currentTime + ahead]));
   return { engine, audio, player, inner, fatal, recovered, buffer };
 }
 const askedOn = () => calls.resolvePlayer.mock.calls.map(([yt]) => (yt as { name: string }).name);
@@ -205,6 +213,54 @@ it.each([
   expect(calls.excludeClient).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['a later stretch', [[0, 30.2], [120, 150]]],
+  ['the song’s last stretch', [[0, 30.2], [170, 200]]],
+  ['later stretches only', [[60, 80], [120, 150]]],
+] as [string, [number, number][]][])('gives up on a stream that ran dry where the listener went back to, with %s still buffered', async (_, held) => {
+  clients = ['YTMUSIC', 'WEB'];
+  const { engine, inner, player, audio } = setUp();
+  await engine.load('song');
+  audio.currentTime = 30;
+  audio.buffered = ranges(...held);
+  for (let n = 0; n < 4; n++) inner.onShakaError(empty());
+  await vi.waitFor(() => expect(player.load).toHaveBeenCalledTimes(2));
+  expect(calls.excludeClient).toHaveBeenCalledWith('song', 'YTMUSIC', expect.any(String), false);
+  expect(player.load.mock.calls[1]![1]).toBe(30);
+});
+
+it('plays what is buffered around the playhead, whatever else is', async () => {
+  clients = ['YTMUSIC', 'WEB'];
+  const { engine, inner, player, audio } = setUp();
+  await engine.load('song');
+  audio.currentTime = 30;
+  audio.buffered = ranges([0, 10], [25, 50], [120, 150]);
+  for (let n = 0; n < 12; n++) inner.onShakaError(empty());
+  await settle();
+  expect(player.load).toHaveBeenCalledTimes(1);
+});
+
+it('does not hold the failures of one place against another the listener went back to', async () => {
+  clients = ['YTMUSIC', 'WEB'];
+  const { engine, inner, player, audio } = setUp();
+  await engine.load('song');
+  audio.buffered = ranges([0, 30.2], [120, 150]);
+  for (const at of [149.8, 30]) {
+    audio.currentTime = at;
+    for (let n = 0; n < 3; n++) inner.onShakaError(empty());
+  }
+  await settle();
+  expect(player.load).toHaveBeenCalledTimes(1);
+});
+
+it('leaves the anonymous session alone when it is a SABR stream that is refused while loading', async () => {
+  clients = ['YTMUSIC', 'WEB'];
+  const { engine } = setUp({ onLoad: async (n) => { if (n === 1) throw refusal(); } });
+  expect((await engine.load('song')).client).toBe('WEB');
+  expect(calls.renew).not.toHaveBeenCalled();
+  expect(calls.excludeClient).toHaveBeenCalledWith('song', 'YTMUSIC', expect.any(String), false);
+});
+
 it('counts anew once the stream delivers again', async () => {
   clients = ['YTMUSIC', 'WEB'];
   const { engine, inner, player, audio, buffer } = setUp();
@@ -228,10 +284,26 @@ it('keeps an upgrade AutoMix has no room for, and looks again once the deck play
   Object.assign(engine, { startAddonStream, secondLook });
   engine.onMergeSource = async () => 'deferred';
   const stream = { url: 'https://cdn.example.com/a.flac', configId: 'tidal', sourceName: 'Tidal', format: { codec: 'flac', container: 'flac', lossless: true } };
-  expect(await inner.swapIn('song', meta, stream)).toBe('stopped');
+  expect(await inner.swapIn('song', meta, stream)).toBe('deferred');
   expect(startAddonStream).not.toHaveBeenCalled();
   expect(player.load).toHaveBeenCalledTimes(1);
   engine.promotePrefetched();
   expect(secondLook).toHaveBeenCalledTimes(1);
   expect(await (secondLook.mock.calls[0] as unknown[])[3]).toBe(stream);
+});
+
+it.each([
+  ['deferred', 'deferred', null],
+  ['nothing', false, 'song'],
+] as const)('says there is nothing better only when nothing was found (%s)', async (found, answer, noted) => {
+  const { engine } = setUp();
+  await engine.load('song');
+  const meta = { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null };
+  const stream = { url: 'https://cdn.example.com/a.flac', configId: 'tidal', sourceName: 'Tidal', format: { codec: 'flac', container: 'flac', lossless: true } };
+  useAddons.setState({ loaded: true, playFromAddons: true });
+  useUpgrades.setState({ noBetter: null });
+  Object.assign(engine, { onYouTube: { videoId: 'song', meta, kbps: 141 }, findBetter: async () => (found === 'deferred' ? stream : null) });
+  engine.onMergeSource = async () => 'deferred';
+  expect(await engine.upgradeNow()).toBe(answer);
+  expect(useUpgrades.getState().noBetter?.videoId ?? null).toBe(noted);
 });

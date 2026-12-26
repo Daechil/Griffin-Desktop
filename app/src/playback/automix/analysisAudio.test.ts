@@ -6,6 +6,7 @@ const calls = vi.hoisted(() => ({
   premium: false,
   signedIn: false,
   renew: vi.fn(),
+  signed: vi.fn(),
   resolvePlayer: vi.fn(),
 }));
 vi.mock('@/playback/downloadedStore', () => ({ resolveLocalDownload: async () => null }));
@@ -13,19 +14,34 @@ vi.mock('@/extension/useYtAuth', () => ({ ytAuthSnapshot: () => ({ signedIn: cal
 vi.mock('@/playback/youtube/premium', () => ({ premiumRouteActive: () => calls.premium }));
 vi.mock('@/playback/youtube/botguard', () => ({ botguard: { mint: async () => undefined } }));
 vi.mock('@/playback/youtube/innertube', () => ({
-  getInnertube: async () => ({ name: 'anonymous', session: {} }),
-  getSignedInnertube: async () => ({ name: 'signed', session: {} }),
+  getInnertube: async () => ({ name: 'anonymous', session: { context: { client: { clientName: 'WEB' } }, player: { decipher: async (url: string) => url } } }),
+  getSignedInnertube: calls.signed,
   renewAnonymousSession: calls.renew,
 }));
 vi.mock('@/playback/youtube/resolver', () => ({
   CLIENT_ORDER: ['VISIONOS', 'YTMUSIC', 'WEB', 'MWEB'],
-  UnplayableError: class extends Error {},
+  UnplayableError: class extends Error {
+    constructor(message: string, readonly ageGated = false) {
+      super(message);
+    }
+  },
   usesWebPo: () => false,
   resolvePlayer: calls.resolvePlayer,
+}));
+/** What a SABR stream hands over, told apart from a direct answer's four bytes. */
+vi.mock('googlevideo/sabr-stream', () => ({
+  SabrStream: class {
+    abort() {}
+    start = async () => ({
+      audioStream: new Response(new Uint8Array(7)).body!,
+      selectedFormats: { audioFormat: { contentLength: 7, mimeType: 'audio/webm' } },
+    });
+  },
 }));
 vi.mock('./db', () => ({ getAnalysis: async () => null, putAnalysis: async () => {} }));
 
 const { fetchTrackAudio } = await import('./fetchAudio');
+const { UnplayableError } = await import('@/playback/youtube/resolver');
 const { analyzer } = await import('./analysis/analyzer');
 
 /** Every client answers with a direct URL naming it. */
@@ -34,6 +50,13 @@ const answer = async (yt: { name: string }, videoId: string, skip: Set<string>) 
   if (!client) throw new Error('No YouTube client would play this track');
   const format = { has_audio: true, url: 'u', mime_type: 'audio/webm', bitrate: 1, itag: 251, content_length: '4', decipher: async () => `https://media.test/${yt.name}/${client}/${videoId}` };
   return { client, videoId, signed: yt.name === 'signed', yt, info: { streaming_data: { adaptive_formats: [format] } } };
+};
+/** As YouTube does now: only VISIONOS has direct URLs, the web clients stream over SABR. */
+const answerAsYouTube = async (yt: { name: string }, videoId: string, skip: Set<string>) => {
+  const resolved = await answer(yt, videoId, skip);
+  if (resolved.client === 'VISIONOS') return resolved;
+  const { url: _url, ...format } = resolved.info.streaming_data.adaptive_formats[0]!;
+  return { ...resolved, info: { basic_info: { duration: 200 }, streaming_data: { server_abr_streaming_url: 'https://sabr.test', adaptive_formats: [format] } } };
 };
 let fetched: string[] = [];
 let refuses: (path: string) => boolean = () => false;
@@ -45,6 +68,7 @@ beforeEach(() => {
   calls.premium = calls.signedIn = false;
   calls.resolvePlayer.mockReset().mockImplementation(answer);
   calls.renew.mockReset().mockResolvedValue(null);
+  calls.signed.mockReset().mockResolvedValue({ name: 'signed', session: {} });
   vi.stubGlobal('fetch', async (url: URL) => {
     fetched.push(url.pathname);
     return refuses(url.pathname) ? new Response(null, { status: 403 }) : new Response(new Uint8Array(4), { status: 200 });
@@ -80,6 +104,55 @@ it('tries a refused client again on a new session only, and otherwise the next c
   refuses = (path) => path.includes('VISIONOS');
   await fetchTrackAudio('moved');
   expect(fetched).toEqual(['/anonymous/VISIONOS/moved', '/anonymous/YTMUSIC/moved']);
+});
+
+it.each([
+  ['the direct stream is refused', () => void (refuses = (path) => path.includes('/anonymous/'))],
+  ['no client has a direct stream', () => void calls.resolvePlayer.mockImplementation((yt, id, skip) => answerAsYouTube(yt, id, new Set([...skip, 'VISIONOS'])))],
+  ['one client asks for an age while another plays', () =>
+    void calls.resolvePlayer.mockImplementation(async (yt, id, skip) => {
+      if (skip.has('YTMUSIC')) throw new UnplayableError('Sign in to confirm your age', true);
+      return answerAsYouTube(yt, id, new Set([...skip, 'VISIONOS']));
+    })],
+  ['the track cannot be played', () => void calls.resolvePlayer.mockRejectedValue(new UnplayableError('removed'))],
+])('never asks signed in while YouTube Premium audio is off, though %s', async (_, given) => {
+  calls.signedIn = true;
+  calls.resolvePlayer.mockImplementation(answerAsYouTube);
+  given();
+  await fetchTrackAudio('plain', undefined, { premium: false }).catch(() => {});
+  expect(calls.signed).not.toHaveBeenCalled();
+  expect(fetched.filter((path) => path.startsWith('/signed/'))).toEqual([]);
+});
+
+it.each([true, false])('asks signed in for an age gate all the same, if there is an account (%s)', async (signedIn) => {
+  calls.signedIn = signedIn;
+  calls.resolvePlayer.mockImplementation(async (yt, id, skip) => {
+    if (yt.name === 'anonymous') throw new UnplayableError('Sign in to confirm your age', true);
+    return answerAsYouTube(yt, id, skip);
+  });
+  await fetchTrackAudio('gated', undefined, { premium: false }).catch(() => {});
+  expect(calls.signed).toHaveBeenCalledTimes(signedIn ? 1 : 0);
+  expect(fetched).toEqual(signedIn ? ['/signed/VISIONOS/gated'] : []);
+});
+
+it('takes the SABR stream when the direct one is refused before its first byte', async () => {
+  calls.resolvePlayer.mockImplementation(answerAsYouTube);
+  refuses = () => true;
+  const { bytes } = await fetchTrackAudio('empty');
+  expect(bytes.byteLength).toBe(7);
+  expect(fetched).toEqual(['/anonymous/VISIONOS/empty']);
+});
+
+it('does not join a SABR stream to the bytes it already has', async () => {
+  const chunk = 1024 * 1024;
+  calls.resolvePlayer.mockImplementation(async (yt, id, skip) => {
+    const resolved = await answerAsYouTube(yt, id, skip);
+    if (resolved.client === 'VISIONOS') Object.assign(resolved.info.streaming_data.adaptive_formats[0]!, { content_length: String(2 * chunk) });
+    return resolved;
+  });
+  vi.stubGlobal('fetch', async () => (fetched.push('') === 1 ? new Response(new Uint8Array(chunk)) : new Response(null, { status: 403 })));
+  await expect(fetchTrackAudio('partial')).rejects.toThrow('SABR mid-download');
+  expect(fetched).toHaveLength(2);
 });
 
 it('waits longer after every failure, however often it is asked', async () => {

@@ -584,7 +584,7 @@ export class YouTubeEngine {
           this.checkCurrent(generation); // GRIFFIN
           lastError = error;
           // GRIFFIN: the anonymous session is what is refused, not the client: the same one again, on a new session.
-          if (!resolved.signed && isDirectRefusal(error)) {
+          if (!resolved.signed && hasDirectAudio(resolved.info) && isDirectRefusal(error)) {
             const fresh = await renewAnonymousSession(resolved.yt);
             this.checkCurrent(generation);
             if (fresh) {
@@ -721,7 +721,7 @@ export class YouTubeEngine {
    * [inFlight] is the lookup that lost the race: what it returns is what would
    * have played had it been quicker, so it is waited on rather than repeated.
    *
-   * @returns whether a better copy was swapped in.
+   * @returns whether a better copy was swapped in; GRIFFIN: 'deferred' when one was found that waits for AutoMix's blend.
    */
   private async secondLook(
     videoId: string,
@@ -729,7 +729,7 @@ export class YouTubeEngine {
     playingKbps: number | null,
     inFlight: Promise<ResolvedAddonStream | null> | null,
     byHand: boolean,
-  ): Promise<boolean> {
+  ): Promise<boolean | 'deferred'> {
     if (!byHand && upgradesRefused(videoId)) return false;
     // GRIFFIN: unnamed artist guard — keep YouTube original
     if (!isUpgradeAllowedForArtist(meta.artist)) return false;
@@ -751,6 +751,7 @@ export class YouTubeEngine {
         const found = await this.findBetter(videoId, meta, floor, pass === 0 ? inFlight : null, abort.signal, byHand);
         if (!found || abort.signal.aborted || generation !== this.generation) return swapped;
         const result = await this.swapIn(videoId, meta, found);
+        if (result === 'deferred') return swapped || 'deferred';
         if (result === 'stopped') return swapped;
         swapped = true;
         if (result === 'merged' || isLossless(found.format) === true) return true;
@@ -935,7 +936,7 @@ export class YouTubeEngine {
   }
 
   /** Merges or cuts over to [stream] where the track is. Back to YouTube, for good this launch, if it won't play. */
-  private async swapIn(videoId: string, meta: TrackMeta, stream: ResolvedAddonStream): Promise<'swapped' | 'merged' | 'stopped'> {
+  private async swapIn(videoId: string, meta: TrackMeta, stream: ResolvedAddonStream): Promise<'swapped' | 'merged' | 'deferred' | 'stopped'> {
     // GRIFFIN: a stop or another load meanwhile ends the upgrade, with nothing noted or started.
     const before = this.generation;
     const preferExclusiveCutover = isEligibleAddonStreamForExclusive(stream) && (await isExclusiveAudioRequested());
@@ -955,6 +956,7 @@ export class YouTubeEngine {
       if (merged === 'deferred') {
         if (this.onYouTube?.videoId === videoId) {
           this.deferredSecondLook = { videoId, meta, kbps: this.onYouTube.kbps, inFlight: Promise.resolve(stream) };
+          return 'deferred';
         }
         return 'stopped';
       }
@@ -1055,9 +1057,10 @@ export class YouTubeEngine {
    * on YouTube's own copy, looked for again now. Clears a revert and a broken
    * upgrade, and asks the addons afresh rather than replaying cached answers.
    *
-   * @returns whether a better copy was swapped in; null when there's nothing to look for.
+   * @returns whether a better copy was swapped in; null when there's nothing to look for;
+   *   GRIFFIN: 'deferred' when it is swapped in once AutoMix's blend is over.
    */
-  async upgradeNow(): Promise<boolean | null> {
+  async upgradeNow(): Promise<boolean | 'deferred' | null> {
     const on = this.onYouTube;
     if (!on || this.loading || useUpgrades.getState().upgrading.includes(on.videoId)) return null;
     unpin(on.videoId);
@@ -1715,9 +1718,13 @@ export class YouTubeEngine {
   private streamStarved(): boolean {
     if (this.loading || !this.current || this.direct || navigator.onLine === false) return false;
     const { buffered, currentTime, duration } = this.audio;
-    const end = buffered?.length ? buffered.end(buffered.length - 1) : currentTime;
-    const dry = end - currentTime < 1 && !(end >= duration - 1);
-    this.starved = { errors: dry ? (end > this.starved.end + 0.5 ? 1 : this.starved.errors + 1) : 0, end };
+    // Only the stretch being played counts: a seek leaves others behind, before and after it.
+    let end = currentTime;
+    for (let i = 0; i < (buffered?.length ?? 0); i++) {
+      if (buffered.start(i) <= currentTime + 0.5 && buffered.end(i) >= currentTime - 0.5) end = buffered.end(i);
+    }
+    const dry = end - currentTime < 1 && !(duration > 0 && end >= duration - 1);
+    this.starved = { errors: dry ? (Math.abs(end - this.starved.end) > 0.5 ? 1 : this.starved.errors + 1) : 0, end };
     return this.starved.errors >= STARVED_ERRORS;
   }
 

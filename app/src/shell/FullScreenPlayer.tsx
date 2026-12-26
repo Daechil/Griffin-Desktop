@@ -370,6 +370,7 @@ export function FullScreenPlayer() {
   const { pathname } = useLocation();
   const openedAt = useRef(pathname);
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const failure = usePlayer((s) => (s.status === 'error' ? s.error : null)); // GRIFFIN
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const fullScreenPhase = useUi((s) => s.fullScreenPhase);
   const fullScreenTheme = useUi((s) => s.fullScreenTheme);
@@ -981,7 +982,13 @@ export function FullScreenPlayer() {
                 {/* GRIFFIN: render explicit badge only when explicitly true (A4) */}
                 {track?.explicit === true && <ExplicitBadge size={14} />}
               </div>
-              <span className="truncate type-title-3 text-secondary">
+              {/* GRIFFIN: why it stopped, in the credits' place as in the mini player; white, as red would clash with the mesh. */}
+              {failure && (
+                <span role="alert" className="line-clamp-2 type-callout-medium text-primary">
+                  {failure}
+                </span>
+              )}
+              <span className="truncate type-title-3 text-secondary" hidden={!!failure}>
                 {artist && <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />}
                 {artist && album?.name && (
                   <span aria-hidden="true" className="mx-1 inline-block align-[-0.06em] text-[1.45em] font-semibold leading-none">

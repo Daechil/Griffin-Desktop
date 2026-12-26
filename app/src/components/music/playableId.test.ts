@@ -22,6 +22,8 @@ it.each([
   ['disk:song.flac', 'disk:song.flac'],
   ['MPREb_abcdefghijk', null],
   ['MPSPPLabcdefghijklmno', null],
+  ['MPADUCabcdefghijklmnopqrstuv', null],
+  ['MPADabcdefg', 'MPADabcdefg'],
   ['VLPLabcdefghijklmno', null],
   ['UCabcdefghijklmnopqrstuv', null],
   ['', null],
@@ -36,6 +38,7 @@ it('opens a page’s id where the item says no kind of its own, and leaves songs
   expect(hrefFor(item('MPREb_abcdefghijk'))).toBe('/album/MPREb_abcdefghijk');
   expect(hrefFor(item('MPREb_abcdefghijk', 'song'))).toBe('/album/MPREb_abcdefghijk');
   expect(hrefFor(item('MPSPPLabcdefghijklmno', 'episode'))).toBe('/browse/MPSPPLabcdefghijklmno');
+  expect(hrefFor(item('MPADUCabcdefghijklmnopqrstuv'))).toBe('/browse/MPADUCabcdefghijklmnopqrstuv');
   expect(hrefFor(item('MPEDdQw4w9WgXcQ', 'episode'))).toBeNull();
   expect(hrefFor(item('dQw4w9WgXcQ', 'song'))).toBeNull();
 });

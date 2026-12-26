@@ -490,7 +490,8 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
     const upgraded = await upgradeQuality();
     if (upgraded === true) toast(t('trackMenu.upgradedToast'));
     else if (upgraded === false) toast(t('trackMenu.noBetterToast'));
-    else toast(t('trackMenu.nothingToUpgrade'));
+    // GRIFFIN: found, and swapped in after AutoMix's blend: neither a failure nor done yet.
+    else if (upgraded !== 'deferred') toast(t('trackMenu.nothingToUpgrade'));
   };
 
   return (
