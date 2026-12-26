@@ -190,14 +190,19 @@ describe('what a song comes to', () => {
   });
 
   it('moves words by itself only from 1 s in the first release, and leaves a value that is nearly the same', () => {
-    expect(stateFor({ action: 'apply', ms: 1000 })).toBe('applied');
-    expect(stateFor({ action: 'apply', ms: -1000 })).toBe('applied');
-    expect(stateFor({ action: 'apply', ms: 990 })).toBe('recorded');
-    expect(stateFor({ action: 'apply', ms: 300 }, 0)).toBe('applied');
-    expect(stateFor({ action: 'propose', ms: 9000 })).toBe('proposed');
-    expect(stateFor({ action: null, ms: null })).toBe('recorded');
+    expect(stateFor({ kind: 'constant', action: 'apply', ms: 1000 })).toBe('applied');
+    expect(stateFor({ kind: 'constant', action: 'apply', ms: -1000 })).toBe('applied');
+    expect(stateFor({ kind: 'constant', action: 'apply', ms: 990 })).toBe('recorded');
+    expect(stateFor({ kind: 'constant', action: 'apply', ms: 300 }, 0)).toBe('applied');
+    expect(stateFor({ kind: 'constant', action: 'propose', ms: 9000 })).toBe('proposed');
+    expect(stateFor({ kind: 'unsure', action: null, ms: null })).toBe('recorded');
+    expect(stateFor({ kind: 'inconsistent', action: null, ms: null })).toBe('recorded');
     expect(replacesApplied(1300, 1440)).toBe(false);
     expect(replacesApplied(1300, 1150)).toBe(true);
+  });
+
+  it('is in use when the lyrics were found right already, however little they are off', () => {
+    for (const sec of [0, 0.24, -0.14]) expect(stateFor(decide([sec, sec, sec]))).toBe('applied');
   });
 });
 

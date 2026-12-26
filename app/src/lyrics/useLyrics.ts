@@ -53,7 +53,7 @@ export function useLyrics() {
   // GRIFFIN: part of the key: a length that is only known once the song loads picks between two versions.
   const durationSec = usePlayer((s) => s.queue[s.index]?.track.durationSec || s.nowPlaying?.durationSec || 0);
   const only = useLyricsUi((s) => (videoId ? s.picked[videoId] : undefined));
-  const songAudio = usePlayer((s) => s.nowPlaying?.stream?.mode === 'addon'); // GRIFFIN: not the video's own sound
+  const songAudio = usePlayer((s) => s.nowPlaying?.videoId === videoId && s.nowPlaying?.stream?.mode === 'addon'); // GRIFFIN: not the video's own sound
   const pair = videoPair(track, videoId, durationSec, { only, songAudio }); // GRIFFIN: a video is found through its paired song
   const downloadedPath = useDownloads((s) => (videoId ? (s.downloaded[videoId] ?? null) : null));
   const order = useLyricsSettings((s) => s.order.filter((id) => !s.disabled.includes(id)).join(','));

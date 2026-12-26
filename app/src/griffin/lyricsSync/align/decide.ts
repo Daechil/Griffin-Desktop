@@ -262,7 +262,8 @@ const FIRST_RELEASE_MIN_MS = 1000;
 /** A new measurement this close to the value in use does not replace it. */
 const SAME_VALUE_MS = 150;
 
-export function stateFor({ action, ms }: Pick<SongResult, 'action' | 'ms'>, minApplyMs = FIRST_RELEASE_MIN_MS): AutoSync['state'] {
+export function stateFor({ kind, action, ms }: Pick<SongResult, 'kind' | 'action' | 'ms'>, minApplyMs = FIRST_RELEASE_MIN_MS): AutoSync['state'] {
+  if (kind === 'verified') return 'applied';
   if (action === 'propose') return 'proposed';
   return action === 'apply' && Math.abs(ms!) >= minApplyMs ? 'applied' : 'recorded';
 }

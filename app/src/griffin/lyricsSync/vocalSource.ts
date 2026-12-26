@@ -152,9 +152,11 @@ async function cutOut(audio: TrackAudio, centersSec: readonly number[], duration
 
 /** The windows of [centersSec] heard in [audio]: one worker for all, gone with the last of them, a failure or an abort. */
 async function heard(audio: TrackAudio, centersSec: readonly number[], durationSec: number, signal: AbortSignal): Promise<(VocalWindow | null)[]> {
+  signal.throwIfAborted(); // before ~85 MB are decoded for nobody
   const cuts = await orAborted(cutOut(audio, centersSec, durationSec), signal);
   collectGarbage();
   if (!cuts.some(Boolean)) return cuts.map(() => null);
+  signal.throwIfAborted();
   const worker = new Worker(new URL('./vocal.worker.ts', import.meta.url), { type: 'module' });
   const run = ({ left, right }: VocalRunRequest) =>
     new Promise<Exclude<VocalRunResponse, { error: string }>>((resolve, reject) => {

@@ -62,6 +62,11 @@ it('looks a Music Only song up by the recording’s credits, and any other by th
   await heard('addon');
   expect(lookupLyrics).toHaveBeenCalledTimes(before + 1);
   expect(lookupLyrics.mock.lastCall![0]).not.toHaveProperty('throughSong');
+  // The queue moves on first, while the addon's copy still plays: what plays next is not taken for an addon's too.
+  const next = { ...art('https://i.ytimg.com/vi/bQw4w9WgXcQ/hq720.jpg'), videoId: 'bQw4w9WgXcQ' };
+  await act(async () => usePlayer.setState({ queue: [asEntry(next, 'context', null)], index: 0 }));
+  await act(async () => play(next));
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'bQw4w9WgXcQ', throughSong: expect.any(Function) });
   await act(async () => play({ ...art('https://yt3.googleusercontent.com/x'), videoId: 'aQw4w9WgXcQ' }));
   expect(lookupLyrics.mock.lastCall![0]).not.toHaveProperty('throughSong');
 

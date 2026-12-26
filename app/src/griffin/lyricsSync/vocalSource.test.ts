@@ -253,6 +253,27 @@ describe('vocals worked out anew', () => {
     await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
     expect(world.workers).toHaveLength(1);
   });
+
+  it('are not begun once the song is left: neither decoded, nor given a worker', async () => {
+    // Left in the moment between the download and the decoding.
+    const leaving = new AbortController();
+    fetchTrackAudio.mockResolvedValueOnce({
+      bytes: new Uint8Array([1]).buffer, musicVideo: false, mime: '', truncated: false,
+      get origin() {
+        leaving.abort();
+        return 'youtube';
+      },
+    });
+    await expect(youtubeVocals(request(newId()), leaving.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(world.decodedAt).toEqual([]);
+
+    // And between the decoding and the worker.
+    const later = new AbortController();
+    vi.stubGlobal('gc', () => later.abort());
+    await expect(youtubeVocals(request(newId()), later.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(world.decodedAt).toEqual([SR]);
+    expect(world.workers).toEqual([]);
+  });
 });
 
 describe("vocals from AutoMix's analysis", () => {
