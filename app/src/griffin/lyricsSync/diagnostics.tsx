@@ -39,16 +39,22 @@ export function LyricsSyncStats() {
   if (!result) return null;
   const gap = lastLineGapMs(result.lines, durationSec);
   const body = bodyDurationMs(result);
+  const text = [
+    t('stats.lyricsSync', {
+      provider: result.source === 'local' ? t('stats.localStorage') : result.label,
+      gap: gap === null ? '?' : formatLyricsOffset(gap),
+      offset: formatLyricsOffset(globalMs),
+    }),
+    song.source !== 'none' && `${t('lyricsSync.tabSong')} ${formatLyricsOffset(song.songMs)}`,
+    body !== null && `body dur ${formatClock(body)}`,
+    audioKey && t('stats.audioKey', { key: audioKey }),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  // Wrapped, unlike the lines above it: the sound's name comes last, and the column is narrower than all this.
   return (
-    <span className="truncate text-tertiary" data-testid="nerd-stats-lyrics">
-      {t('stats.lyricsSync', {
-        provider: result.source === 'local' ? t('stats.localStorage') : result.label,
-        gap: gap === null ? '?' : formatLyricsOffset(gap),
-        offset: formatLyricsOffset(globalMs),
-      })}
-      {song.source !== 'none' && ` · ${t('lyricsSync.tabSong')} ${formatLyricsOffset(song.songMs)}`}
-      {body !== null && ` · body dur ${formatClock(body)}`}
-      {audioKey && ` · ${t('stats.audioKey', { key: audioKey })}`}
+    <span className="[overflow-wrap:anywhere] text-tertiary" title={text} data-testid="nerd-stats-lyrics">
+      {text}
     </span>
   );
 }

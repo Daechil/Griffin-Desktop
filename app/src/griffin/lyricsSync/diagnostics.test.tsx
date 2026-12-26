@@ -102,6 +102,16 @@ describe('lyrics diagnostics line', () => {
     );
   });
 
+  it('wraps instead of cutting its end off, and says all of it again in its tooltip', () => {
+    show(result());
+    const row = host.querySelector<HTMLElement>('[data-testid="nerd-stats-lyrics"]')!;
+    // `truncate` hid the sound's name, the last thing on the line, below 1920 px.
+    expect(row.classList.contains('truncate')).toBe(false);
+    expect(row.classList.contains('[overflow-wrap:anywhere]')).toBe(true); // a key has no spaces to break at
+    expect(row.title).toBe('가사 lrc.red · 끝 줄 -23.6 s (곡 길이 기준) · 전체 싱크 +0.0 s · body dur 3:46.5');
+    expect(row.title).toBe(row.textContent);
+  });
+
   it('adds the song value once the song has one', () => {
     act(() => setManualOffset('v1', 1_300, { audioKey: null, lyricsId: null }));
     expect(show(result({ rawFormat: 'lrc' }))).toBe('가사 lrc.red · 끝 줄 -23.6 s (곡 길이 기준) · 전체 싱크 +0.0 s · 이 곡 +1.3 s');
@@ -120,6 +130,7 @@ describe('lyrics diagnostics line', () => {
       expect(play('direct')).toBe(`${BASE} · 소리 yt:v1`);
       act(() => void play('addon', { configId: 'lossless:tidal', name: 'Tidal', trackId: '4411' }));
       expect(show(result({ rawFormat: 'lrc' }))).toBe(`${BASE} · 소리 addon:lossless:tidal:4411`);
+      expect(host.querySelector<HTMLElement>('[data-testid="nerd-stats-lyrics"]')!.title).toContain('소리 addon:lossless:tidal:4411');
       act(() => setLocale('en'));
       expect(show(result({ rawFormat: 'lrc' }))).toContain(' · sound addon:lossless:tidal:4411');
     });
