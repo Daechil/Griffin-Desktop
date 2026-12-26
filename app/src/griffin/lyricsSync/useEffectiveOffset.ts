@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
+import { useConnect } from '@/connect/session';
 import type { LyricLine } from '@/lyrics/model';
 import { useLyricsSettings } from '@/lyrics/settings';
-import { isRemote, usePlayer } from '@/state/player';
+import { isRemote } from '@/state/player';
 import { lyricsIdOf } from './lyricsId';
 import { appliedOffsetMs, songOffset, type SongOffset, type SyncNow } from './offsets';
 import { songRecord, useSyncRecords } from './store';
@@ -33,7 +34,7 @@ export function readAppliedOffset(trackId: string, lyricsId: string | null): App
 export function useAppliedOffset(trackId: string): AppliedOffset {
   useLyricsSettings((s) => s.offsetMs);
   useSyncRecords((s) => s.records.get(trackId));
-  usePlayer((s) => s.nowPlaying); // handing over to a phone and back replaces it
+  useConnect((s) => s.remote); // what isRemote() goes by
   const lyricsId = useShownLyrics((s) => (s.trackId === trackId ? s.lyricsId : null));
   return readAppliedOffset(trackId, lyricsId);
 }
@@ -45,6 +46,7 @@ export function useAppliedOffset(trackId: string): AppliedOffset {
  * read that finds a new value also moves `offsetEpochRef` on: add that to the
  * clock's `discontinuity`, reading it after the offset, and the clock takes
  * the change as a jump on that very frame instead of steering slowly to it.
+ * [lines] are the ones looked up, not what presentLyrics left of them.
  */
 export function useEffectiveOffset(trackId: string, lines: readonly LyricLine[]) {
   const lyricsId = useMemo(() => lyricsIdOf(lines), [lines]);
@@ -78,6 +80,6 @@ export function useEffectiveOffset(trackId: string, lines: readonly LyricLine[])
 
   useLyricsSettings((s) => s.offsetMs);
   useSyncRecords((s) => s.records.get(trackId));
-  usePlayer((s) => s.nowPlaying); // as in useAppliedOffset: held words get no frame to notice a phone taking over
+  useConnect((s) => s.remote); // as in useAppliedOffset: held words get no frame to notice a phone taking over
   return { ...refs, offsetMs: readAppliedOffset(trackId, lyricsId).ms };
 }

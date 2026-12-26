@@ -22,8 +22,10 @@ vi.mock('@/state/player', async (original) => ({
 
 import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
 import { LyricsView } from '@/shell/LyricsPanel';
+import { useConnect } from '@/connect/session';
 import { usePlayer } from '@/state/player';
 import { clearManualOffset, setManualOffset, useSyncRecords } from './store';
+import { useAppliedOffset } from './useEffectiveOffset';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -244,7 +246,10 @@ describe.each(VIEWS)('the song value in the $name lyrics', ({ view, drawn, slack
     // The status stays as it was; only the song's entry is replaced.
     for (const [remote, ms] of [[true, 29_500], [false, 28_500]] as const) {
       heard.remote = remote;
-      act(() => usePlayer.setState({ nowPlaying: { videoId: 'song-a', ...song } }));
+      act(() => {
+        useConnect.setState({ remote: remote ? 'phone' : null });
+        usePlayer.setState({ nowPlaying: { videoId: 'song-a', ...song } });
+      });
       expectDrawn(ms);
     }
   });
@@ -258,6 +263,49 @@ describe.each(VIEWS)('the song value in the $name lyrics', ({ view, drawn, slack
     expectDrawn(29_000);
     act(() => useLyricsSettings.getState().setOffsetMs(500));
     expectDrawn(28_500);
+  });
+});
+
+describe.each(VIEWS)('a song restored paused, before it has an audio element, in the $name lyrics', ({ view, drawn, slack }) => {
+  it('is drawn again as soon as a value changes', async () => {
+    Object.assign(heard, { sec: 30, paused: true, audio: null });
+    usePlayer.setState({ status: 'paused' });
+    await render(view());
+    expect(Math.abs(drawn() - 30_000)).toBeLessThanOrEqual(slack + 1);
+    act(() => setManualOffset('song-a', 1_000, here));
+    expect(Math.abs(drawn() - 29_000)).toBeLessThanOrEqual(slack + 1);
+    act(() => useLyricsSettings.getState().setOffsetMs(500));
+    expect(Math.abs(drawn() - 28_500)).toBeLessThanOrEqual(slack + 1);
+    expect(frames.size).toBe(0);
+  });
+});
+
+describe('a phone taking over or giving back, when nothing else changes', () => {
+  const handOver = (remote: string | null) => {
+    heard.remote = remote !== null;
+    act(() => useConnect.setState({ remote }));
+  };
+  afterEach(() => useConnect.setState({ remote: null }));
+
+  it.each(VIEWS)('moves the held words of the $name lyrics at once', async ({ view, drawn, slack }) => {
+    act(() => setManualOffset('song-a', 1_000, here));
+    Object.assign(heard, { sec: 30, paused: true });
+    await render(view());
+    for (const [remote, ms] of [[null, 29_000], ['phone', 30_000], [null, 29_000]] as const) {
+      handOver(remote);
+      expect(Math.abs(drawn() - ms)).toBeLessThanOrEqual(slack + 1);
+    }
+  });
+
+  it('changes the value the sheet and the menu show', async () => {
+    const Shown = () => <p>{useAppliedOffset('song-a').ms}</p>;
+    act(() => setManualOffset('song-a', 1_000, here));
+    await render(<Shown />);
+    expect(host.textContent).toBe('1000');
+    handOver('phone');
+    expect(host.textContent).toBe('0');
+    handOver(null);
+    expect(host.textContent).toBe('1000');
   });
 });
 

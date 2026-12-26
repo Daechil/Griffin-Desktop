@@ -1,6 +1,6 @@
 import type { BiniHit, LyricsQuery } from '@/lyrics/providers';
-import { bodySeconds } from '@/lyrics/parse';
-import { lengthFit, type StatedCut } from './lyricsFit';
+import { bodySeconds, type Parsed } from '@/lyrics/parse';
+import { lengthFit, runsPast, type StatedCut } from './lyricsFit';
 import { sameArtists, sameNames, sameSong, type FoundSong } from './songMatch';
 
 /**
@@ -63,7 +63,7 @@ export const nearestSong = <T extends object>(hits: T[], q: LyricsQuery): T | un
  * seconds; here they are seconds first.
  *
  * Its ISRC is handed to every source that asks by recording, so an answer whose
- * length is doubtful comes back without one.
+ * length is doubtful, not stated or not to be checked comes back without one.
  */
 export function pickBiniHit(results: BiniHit[] | null | undefined, q: LyricsQuery): BiniHit | null {
   const distance = (hit: BiniHit) => (q.durationMs > 0 && foundSong(hit).durationSec ? gapTo(hit, q) : 0);
@@ -73,5 +73,16 @@ export function pickBiniHit(results: BiniHit[] | null | undefined, q: LyricsQuer
     : results?.filter((hit) => isSong(hit, q)).sort((a, b) => others(a) - others(b) || distance(a) - distance(b))[0];
   if (!best) return null;
   const cut = statedCut(best, q);
-  return lengthFit(q.durationMs, cut.matchedDurationSec, { exactly: cut.matchedExactly }) === 'right' ? best : { ...best, isrc: undefined };
+  const checked = q.durationMs > 0 && !!cut.matchedDurationSec && lengthFit(q.durationMs, cut.matchedDurationSec, { exactly: cut.matchedExactly }) === 'right';
+  return checked ? best : { ...best, isrc: undefined };
+}
+
+/**
+ * The recording BiniLyrics' [words] are of, once they fit the song themselves:
+ * the length its answer states can be right where the document's own, or its
+ * last line, is not. Null where they are doubtful.
+ */
+export function vouchedIsrc(words: Parsed & { isrc: string | null }, q: LyricsQuery): string | null {
+  const fits = [words.matchedDurationSec, bodySeconds(words.ttml)].every((sec) => lengthFit(q.durationMs, sec, { exactly: words.matchedExactly }) === 'right');
+  return q.durationMs > 0 && fits && !runsPast(words.lines, q.durationMs) ? words.isrc : null;
 }

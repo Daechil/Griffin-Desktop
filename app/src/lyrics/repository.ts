@@ -11,6 +11,7 @@ import { desktop } from '@/desktop';
 import { forCrossCatalogue } from '@/griffin/originalNames';
 import { useDownloads } from '@/playback/downloadedStore';
 import { betterOf, heldToLength, isRight, judged } from '@/griffin/lyrics/lyricsFit'; // GRIFFIN: words timed to another cut
+import { vouchedIsrc } from '@/griffin/lyrics/providerMatch'; // GRIFFIN
 
 /**
  * Where the player gets its lyrics: a port of LyricsRepository.kt.
@@ -173,15 +174,6 @@ export async function lookupLyrics(
       album: track.album,
       isrc: isrcs.get(track.videoId) ?? null,
     };
-    let hit: providers.BiniHit | null = null;
-    if (!query.isrc && sequence.includes('bini')) {
-      hit = await withTimeout(providers.biniIdentify(query).catch(() => null), IDENTIFY_TIMEOUT_MS);
-      if (hit?.isrc) {
-        if (track.durationMs > 0) remember(track.videoId, hit.isrc); // GRIFFIN: unchecked before the length is known
-        query.isrc = hit.isrc;
-      }
-    }
-
     const documents = new Map<string, Promise<string | null>>();
     const get: providers.SharedGet = (url) => {
       let pending = documents.get(url);
@@ -192,13 +184,25 @@ export async function lookupLyrics(
       return pending;
     };
 
+    let hit: providers.BiniHit | null = null;
+    if (!query.isrc && sequence.includes('bini')) {
+      hit = await withTimeout(providers.biniIdentify(query).catch(() => null), IDENTIFY_TIMEOUT_MS);
+      const isrc = hit?.isrc;
+      if (isrc) {
+        // GRIFFIN: its words must fit the song before the recording is kept or asked for elsewhere; [get] fetches them once.
+        const words = providers.bini(query, get, hit).catch(() => null);
+        query.isrc = await withTimeout(words.then((found) => (found ? vouchedIsrc(found, query) : isrc)), IDENTIFY_TIMEOUT_MS);
+        remember(track.videoId, query.isrc);
+      }
+    }
+
     const fetchFrom = (source: LyricsSourceId): Promise<Parsed | null> => {
       switch (source) {
         case 'lrc-red':
           return providers.lrcRed(query, get);
         case 'bini':
           return providers.bini(query, get, hit).then((found) => {
-            if (track.durationMs > 0) remember(track.videoId, found?.isrc); // GRIFFIN: as above
+            remember(track.videoId, found && vouchedIsrc(found, query)); // GRIFFIN: as above
             return found;
           });
         case 'better-lyrics':

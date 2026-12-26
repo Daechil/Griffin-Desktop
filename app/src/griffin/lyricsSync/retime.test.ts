@@ -123,6 +123,10 @@ describe('song time → video time: a whole result', () => {
     expect(moved).toMatchObject({ rawFormat: 'ttml', synced: true, wordSynced: true, source: 'better-lyrics' });
   });
 
+  it('no longer states the song’s length: the words are the video’s now', () => {
+    expect(songLyricsOnVideoTime(result(), songToVideo([0, 12, 200]))!.matchedDurationSec).toBeUndefined();
+  });
+
   it('keeps an LRC an LRC, and says when no line is timed by word any more', () => {
     const mixed = [lines[0]!, line(s(100), 'plain')];
     const moved = songLyricsOnVideoTime(result({ lines: mixed, rawFormat: 'lrc' }), songToVideo([50, 0, 100]))!;

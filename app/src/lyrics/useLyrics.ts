@@ -53,12 +53,14 @@ export function useLyrics() {
   // GRIFFIN: part of the key: a length that is only known once the song loads picks between two versions.
   const durationSec = usePlayer((s) => s.queue[s.index]?.track.durationSec || s.nowPlaying?.durationSec || 0);
   const only = useLyricsUi((s) => (videoId ? s.picked[videoId] : undefined));
+  const songAudio = usePlayer((s) => s.nowPlaying?.stream?.mode === 'addon'); // GRIFFIN: not the video's own sound
+  const pair = videoPair(track, videoId, durationSec, { only, songAudio }); // GRIFFIN: a video is found through its paired song
   const downloadedPath = useDownloads((s) => (videoId ? (s.downloaded[videoId] ?? null) : null));
   const order = useLyricsSettings((s) => s.order.filter((id) => !s.disabled.includes(id)).join(','));
   const preferSyllables = useLyricsSettings((s) => s.preferSyllables);
 
   return useQuery<LyricsResult | null>({
-    queryKey: ['lyrics', videoId, title, artist, album, durationSec, only ?? null, downloadedPath, order, preferSyllables],
+    queryKey: ['lyrics', videoId, title, artist, album, durationSec, only ?? null, downloadedPath, order, preferSyllables, ...(pair.throughSong ? ['through-song'] : [])], // GRIFFIN: the last
     enabled: !!videoId && !!title,
     staleTime: Infinity,
     gcTime: 30 * 60_000,
@@ -71,7 +73,7 @@ export function useLyrics() {
           artist,
           durationMs: Math.round(durationSec * 1000),
           album,
-          ...videoPair(track, videoId, durationSec), // GRIFFIN: found through its paired song
+          ...pair, // GRIFFIN
         },
         { ...(only && { only }), onSource: (source, state) => reportState(videoId!, source, state) },
       ),

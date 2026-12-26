@@ -78,7 +78,7 @@ describe('BiniLyrics by name', () => {
 describe('remembering the recording', () => {
   const track = { title: 'Song', artist: 'Artist', album: null };
   /** Whether a second lookup of the same video asks by recording. */
-  const rememberedAfter = async (videoId: string, firstMs: number, duration: number) => {
+  const rememberedAfter = async (videoId: string, firstMs: number, duration: number | undefined) => {
     answerWith(hit({ duration }));
     await lookupLyrics({ ...track, videoId, durationMs: firstMs });
     const first = [...net.asked];
@@ -96,6 +96,39 @@ describe('remembering the recording', () => {
 
   it('does not keep what was found before the length was known', async () => {
     expect((await rememberedAfter('early', 0, 224)).byRecording).toBe(false);
+  });
+
+  it('neither keeps nor hands on the recording of an answer that states no length', async () => {
+    const { first, byRecording } = await rememberedAfter('unstated', 223_000, undefined);
+    expect(byRecording).toBe(false);
+    expect(first).not.toContain('https://lrc.red/s/USABC1234567.ttml');
+    expect(first).toContain('https://files.test/song.ttml');
+  });
+
+  const ttml = (lastSec: number, dur?: string) =>
+    `<tt xmlns="http://www.w3.org/ns/ttml"><body${dur ? ` dur="${dur}"` : ''}><div><p begin="1.0" end="2.0">one</p><p begin="${lastSec}.0" end="${lastSec + 1}.0">two</p></div></body></tt>`;
+
+  it.each([
+    ['whose own document runs to another length', ttml(200, '3:50.000')],
+    ['whose last line starts after the song ended', ttml(226)],
+  ])('neither keeps nor hands on the recording of words %s', async (_, document) => {
+    useLyricsSettings.setState({ order: ['lrc-red', 'bini', 'lyrics-plus'] });
+    net.answers['https://files.test/song.ttml'] = document;
+    const { first, byRecording } = await rememberedAfter(`words ${document.length}`, 223_000, 224);
+    expect(byRecording).toBe(false);
+    expect(first.filter((url) => url.includes('USABC1234567'))).toEqual([]);
+    expect(first.some((url) => url.includes('/v2/lyrics/get'))).toBe(true);
+    expect(first.filter((url) => url === 'https://files.test/song.ttml')).toHaveLength(1);
+  });
+
+  it('hands on the recording of words that fit, reading them once', async () => {
+    useLyricsSettings.setState({ order: ['lrc-red', 'bini', 'lyrics-plus'] });
+    net.answers['https://files.test/song.ttml'] = ttml(200, '3:44.000');
+    const { first, byRecording } = await rememberedAfter('fitting', 223_000, 224);
+    expect(byRecording).toBe(true);
+    expect(first).toContain('https://lrc.red/s/USABC1234567.ttml');
+    expect(first.some((url) => url.includes('/v2/lyrics/get') && url.includes('isrc=USABC1234567'))).toBe(true);
+    expect(first.filter((url) => url === 'https://files.test/song.ttml')).toHaveLength(1);
   });
 
   it('neither keeps nor hands on the recording of a doubtful answer', async () => {

@@ -54,6 +54,14 @@ it('looks a Music Only song up by the recording’s credits, and any other by th
   const art = (thumbnail: string): Track => ({ ...video, videoId: 'dQw4w9WgXcQ', matchAs: undefined, thumbnail });
   await act(async () => play(art('https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg')));
   expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'dQw4w9WgXcQ', throughSong: expect.any(Function) });
+  // An addon's copy is the song itself, so its words are not put on the video's time; YouTube's own sound is.
+  const heard = (mode: string) => act(async () => usePlayer.setState((s) => ({ nowPlaying: { ...s.nowPlaying!, stream: { mode } as never } })));
+  const before = lookupLyrics.mock.calls.length;
+  await heard('SABR');
+  expect(lookupLyrics).toHaveBeenCalledTimes(before);
+  await heard('addon');
+  expect(lookupLyrics).toHaveBeenCalledTimes(before + 1);
+  expect(lookupLyrics.mock.lastCall![0]).not.toHaveProperty('throughSong');
   await act(async () => play({ ...art('https://yt3.googleusercontent.com/x'), videoId: 'aQw4w9WgXcQ' }));
   expect(lookupLyrics.mock.lastCall![0]).not.toHaveProperty('throughSong');
 

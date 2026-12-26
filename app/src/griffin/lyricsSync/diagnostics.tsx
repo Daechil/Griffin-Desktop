@@ -21,7 +21,8 @@ export function lastLineGapMs(lines: readonly LyricLine[], durationSec: number):
 /** The length the provider's own TTML states for its cut. A document we wrote ourselves says nothing about it. */
 export function bodyDurationMs(result: Pick<LyricsResult, 'ttml' | 'rawFormat'>): number | null {
   if (result.rawFormat !== 'ttml') return null;
-  return ttmlTime(/<body\b[^>]*\sdur\s*=\s*["']([^"']+)["']/.exec(result.ttml)?.[1]);
+  const ms = ttmlTime(/<body\b[^>]*\sdur\s*=\s*["']([^"']+)["']/.exec(result.ttml)?.[1]);
+  return ms !== null && ms > 0 ? ms : null;
 }
 
 /** Developer Stats' line on why the lyrics may be off. Numbers and the provider's name only, never the words. */

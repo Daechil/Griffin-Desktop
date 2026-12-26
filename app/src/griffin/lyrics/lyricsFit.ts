@@ -52,7 +52,8 @@ export function lengthFit(
 /** A last line that starts this long after the song ended was timed to a longer cut. */
 const PAST_END_MS = 2000;
 
-const runsPast = (lines: readonly LyricLine[], durationMs: number) =>
+/** Whether a line starts after the song has ended. */
+export const runsPast = (lines: readonly LyricLine[], durationMs: number) =>
   durationMs > 0 && lines.some((l) => !isGap(l) && l.timeMs > durationMs + PAST_END_MS);
 
 /** Asked by the id of the video that plays: whatever they answer is timed to it. */

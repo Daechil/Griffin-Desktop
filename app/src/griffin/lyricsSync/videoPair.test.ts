@@ -4,6 +4,7 @@ import type { Track } from '@/data/music/types';
 import { line } from '@/lyrics/model';
 import type { Parsed } from '@/lyrics/parse';
 import type { LyricsQuery } from '@/lyrics/providers';
+import type { LyricsSourceId } from '@/lyrics/sources';
 
 const net = vi.hoisted(() => ({
   signedIn: true,
@@ -74,10 +75,10 @@ const songWords = (lastMs = 100_000, cut = 200): Parsed => ({
 });
 /** The provider has the song's words, by the song's own name only. */
 const songOnly = (parsed: Parsed) => (q: LyricsQuery) => (q.title === 'Song' && q.durationMs === 200_000 ? parsed : null);
-const show = (track: Track, extra: { durationSec?: number; title?: string } = {}, options = {}) => {
+const show = (track: Track, extra: { durationSec?: number; title?: string; songAudio?: boolean } = {}, options: { only?: LyricsSourceId } = {}) => {
   const durationSec = extra.durationSec ?? track.durationSec ?? 0;
   return lookupLyrics(
-    { videoId: track.videoId, title: extra.title ?? track.title, artist: 'Artist', durationMs: durationSec * 1000, album: null, ...videoPair(track, track.videoId, durationSec) },
+    { videoId: track.videoId, title: extra.title ?? track.title, artist: 'Artist', durationMs: durationSec * 1000, album: null, ...videoPair(track, track.videoId, durationSec, { ...options, songAudio: extra.songAudio }) },
     options,
   );
 };
@@ -128,11 +129,12 @@ describe('a music video’s words, through the song YouTube pairs it with', () =
   });
 });
 
+/** Under the video's own name there is something else, so which lookup won shows. */
+const own: Parsed = { lines: [line(7000, 'own')], ttml: null };
+const either = (parsed: Parsed) => (q: LyricsQuery) => (q.videoId === SONG ? parsed : own);
+
 describe('a video’s words are looked up as before', () => {
-  /** Under the video's own name there is something else, so which lookup won shows. */
-  const own: Parsed = { lines: [line(7000, 'own')], ttml: null, matchedDurationSec: 232 };
-  const either = (parsed: Parsed) => (q: LyricsQuery) => (q.videoId === SONG ? parsed : own);
-  const expectOwn = async () => expect(sungAt(await show(video))).toEqual([7000]);
+  const expectOwn = async (...args: [extra?: Parameters<typeof show>[1], options?: Parameters<typeof show>[2]]) => expect(sungAt(await show(video, ...args))).toEqual([7000]);
   beforeEach(() => void (net.answers.betterLyrics = either(songWords())));
 
   it('when signed out, without asking anything', async () => {
@@ -153,7 +155,7 @@ describe('a video’s words are looked up as before', () => {
 
   it('when the map is the same from start to end', async () => {
     net.queues[VIDEO] = paired([0, 0, 120], [120, 120, 80]);
-    await expectOwn();
+    await expectOwn({ durationSec: 203 });
     expect(net.queries.some((q) => q.includes(SONG))).toBe(false);
   });
 
@@ -179,6 +181,39 @@ describe('a video’s words are looked up as before', () => {
     expect(sungAt(await show(video))).toEqual([41_000, 232_000]);
   });
 
+  it('when an addon plays the song in the video’s place, without asking anything', async () => {
+    await expectOwn({ songAudio: true });
+    expect(net.asked).toEqual([]);
+    // Back on the video's own sound the words move again.
+    expect(sungAt(await show(video))).toEqual([13_000, 112_000]);
+  });
+
+  it.each(['youtube-music', 'youtube-captions'] as const)('when %s was picked by hand, without asking for the pair', async (only) => {
+    net.answers = { youtubeMusicLyrics: () => own, youtubeCaptions: () => own };
+    await expectOwn({}, { only });
+    expect(net.asked).toEqual([]);
+    expect(net.queries.some((q) => q.includes(SONG))).toBe(false);
+  });
+
+  it('when the pairing takes longer than 5 s', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer = (_: unknown) => {};
+      net.queues[VIDEO] = new Promise((resolve) => (answer = resolve));
+      let found: Awaited<ReturnType<typeof show>> | undefined;
+      void show(video).then((result) => (found = result));
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(found).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sungAt(found!)).toEqual([7000]);
+      expect(vi.getTimerCount()).toBe(0);
+      answer(paired([12, 0, 200]));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('when what was found is timed to a video by its id', async () => {
     net.answers = { youtubeMusicLyrics: (q) => (q.videoId === SONG ? songWords() : own) };
     await expectOwn();
@@ -186,11 +221,34 @@ describe('a video’s words are looked up as before', () => {
 });
 
 describe('a map that is the same only at first', () => {
+  it('finds the song’s words for a video that goes on after the song', async () => {
+    net.queues[VIDEO] = paired([0, 0, 200]);
+    net.answers.betterLyrics = songOnly(songWords());
+    expect(sungAt(await show(video, { durationSec: 230 }))).toEqual([1000, 100_000]);
+  });
+
+  it('finds them for a video that stops before the song does', async () => {
+    net.queues[VIDEO] = paired([0, 0, 180]);
+    net.answers.betterLyrics = songOnly(songWords());
+    expect(sungAt(await show(video, { durationSec: 180 }))).toEqual([1000, 100_000]);
+  });
+
   it('still leaves out what the video cuts', async () => {
     net.queues[VIDEO] = paired([0, 0, 60]);
     net.answers.betterLyrics = songOnly(songWords());
     expect(sungAt(await show(video))).toEqual([1000]);
   });
+});
+
+it('leaves no timer behind once the pair is known', async () => {
+  vi.useFakeTimers();
+  try {
+    net.answers.betterLyrics = songOnly(songWords());
+    expect(sungAt(await show(video))).toEqual([13_000, 112_000]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('a phone’s answer', () => {
@@ -221,18 +279,13 @@ describe('a phone’s answer', () => {
 });
 
 describe('a row matched as its catalogue song (track.matchAs)', () => {
-  const matched: Track = { ...video, matchAs: { title: 'Catalogue Name', artists: [{ name: 'Artist', id: null }], album: { name: 'Album', id: null } } };
-
-  it('takes only the map from the pair and keeps its own names', async () => {
-    net.answers.betterLyrics = (q) => (q.title === 'Catalogue Name' && q.durationMs === 200_000 ? songWords() : null);
-    expect(sungAt(await show(matched, { title: 'Catalogue Name' }))).toEqual([13_000, 112_000]);
-    expect(net.queries.some((q) => q.includes(':Song:'))).toBe(false);
-  });
-
-  it('is not moved when what plays is the song itself, as Music Only plays it', async () => {
+  it('plays that song already, so nothing is asked or moved, even under a video’s picture', async () => {
+    const matched: Track = { ...video, videoId: SONG, durationSec: 200, matchAs: { title: 'Song', artists: [{ name: 'Artist', id: null }], album: null } };
     net.queues[SONG] = paired([12, 0, 200]);
     net.answers.betterLyrics = () => songWords();
-    expect(sungAt(await show({ ...matched, videoId: SONG, durationSec: 200 }, { title: 'Catalogue Name' }))).toEqual([1000, 100_000]);
+    expect(videoPair(matched, SONG, 200)).toEqual({});
+    expect(sungAt(await show(matched, { title: 'Song' }))).toEqual([1000, 100_000]);
+    expect(net.asked).toEqual([]);
   });
 });
 

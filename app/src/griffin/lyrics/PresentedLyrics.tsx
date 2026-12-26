@@ -8,6 +8,7 @@ import { presentLyrics } from './presentLyrics';
 interface ViewProps {
   ttml: string;
   lines?: LyricLine[];
+  sourceLines?: LyricLine[];
   full: boolean;
   darkSurface?: boolean;
 }
@@ -22,11 +23,11 @@ export function PresentedLyrics<P extends ViewProps>({
   result,
   picked,
   ...rest
-}: Omit<P, 'ttml' | 'lines'> & { view: ComponentType<P>; result: LyricsResult; picked: unknown }) {
+}: Omit<P, 'ttml' | 'lines' | 'sourceLines'> & { view: ComponentType<P>; result: LyricsResult; picked: unknown }) {
   const t = useT();
   const View = view as ComponentType<ViewProps>;
   const shown = presentLyrics(result, !!picked);
-  const props = rest as unknown as Omit<ViewProps, 'ttml' | 'lines'>;
+  const props = rest as unknown as Omit<ViewProps, 'ttml' | 'lines' | 'sourceLines'>;
   // The room KaraokeNote leaves for the window's own buttons.
   const room = props.full ? '' : props.darkSurface ? ' mt-2 pt-1.5' : desktop?.windowControls && desktop.platform !== 'darwin' ? ' mt-11 pt-1.5' : ' pt-1.5';
   return (
@@ -36,7 +37,7 @@ export function PresentedLyrics<P extends ViewProps>({
           {t(picked ? 'lyrics.timingSuspectPicked' : 'lyrics.timingSuspect')}
         </p>
       )}
-      <View {...props} ttml={shown.ttml} lines={shown.lines} />
+      <View {...props} ttml={shown.ttml} lines={shown.lines} sourceLines={result.lines} />
     </>
   );
 }

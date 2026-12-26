@@ -9,6 +9,7 @@ import type { LyricsResult } from '@/lyrics/repository';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { writeTtml } from '@/lyrics/ttml';
 import { useLyricsUi } from '@/lyrics/useLyrics';
+import { useKaraoke } from '@/playback/karaoke/store';
 import { usePlayer } from '@/state/player';
 
 vi.mock('@uimaxbai/am-lyrics/am-lyrics.js', () => ({}));
@@ -19,6 +20,8 @@ vi.mock('./useGriffinLyrics', () => ({
 }));
 
 import { LyricsPanel } from '@/shell/LyricsPanel';
+import { lyricsIdOf } from '@/griffin/lyricsSync/lyricsId';
+import { useShownLyrics } from '@/griffin/lyricsSync/useEffectiveOffset';
 import { GriffinLyricsView } from './GriffinLyricsView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -96,6 +99,28 @@ describe('doubtful words in the lyrics panel', () => {
     await show(result);
     expect(note()).toBeNull();
     expect(drawnTtml()).toBe(result.ttml);
+  });
+});
+
+describe('what else is told about doubtful words', () => {
+  it.each([['default', false], ['translated', true]])('is which lyrics they are, by the times they came with, in the %s view', async (_, translationOn) => {
+    griffin.translationOn = translationOn;
+    await show({ ...result, timingSuspect: true });
+    expect(lyricsIdOf(lines)).not.toBeNull();
+    expect(useShownLyrics.getState()).toEqual({ trackId: 'v', lyricsId: lyricsIdOf(lines) });
+  });
+
+  it('is that they cannot be sung to, unless their provider was picked by hand', async () => {
+    const words = [line(1000, 'first', { words: [{ startMs: 1000, endMs: 1500, text: 'first', syllables: [] }] })];
+    const sung = { ...result, lines: words, ttml: writeTtml(words), wordSynced: true };
+    const singable = async (...shown: Parameters<typeof show>) => {
+      act(() => root.render(null)); // a mounted query keeps the client it began with
+      await show(...shown);
+      return useKaraoke.getState().singable;
+    };
+    expect(await singable(sung)).toBe('v');
+    expect(await singable({ ...sung, timingSuspect: true })).toBeNull();
+    expect(await singable({ ...sung, timingSuspect: true }, 'better-lyrics')).toBe('v');
   });
 });
 

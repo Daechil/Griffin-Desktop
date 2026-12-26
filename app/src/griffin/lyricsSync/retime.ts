@@ -94,6 +94,8 @@ export function songLyricsOnVideoTime(result: LyricsResult, songToVideo: Version
   return {
     ...result,
     lines,
+    // It was the song's, and these are on the video's time now.
+    matchedDurationSec: undefined,
     ttml: writeTtml(lines),
     lrc: writeLrc(lines),
     // The document is ours now, in the format the provider's was.

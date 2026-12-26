@@ -198,7 +198,7 @@ function AmLyricsHost({
   isLightPanel,
 }: {
   ttml: string;
-  lines: LyricLine[];
+  lines: LyricLine[]; // GRIFFIN: as looked up
   full: boolean;
   trackId?: string;
   paused?: boolean;
@@ -466,6 +466,7 @@ function AmLyricsHost({
 export function LyricsView({
   ttml,
   lines = [],
+  sourceLines = lines, // GRIFFIN: as looked up; [lines] may have lost their times
   title = '',
   artist = '',
   album = null,
@@ -479,6 +480,7 @@ export function LyricsView({
 }: {
   ttml: string;
   lines?: LyricLine[];
+  sourceLines?: LyricLine[];
   title?: string;
   artist?: string;
   album?: string | null;
@@ -566,6 +568,7 @@ export function LyricsView({
       {useGriffinView ? (
         <GriffinLyricsView
           lines={lines}
+          sourceLines={sourceLines}
           overlays={griffin.overlays}
           trackId={videoId}
           full={full}
@@ -583,7 +586,7 @@ export function LyricsView({
       ) : (
         <AmLyricsHost
           ttml={ttml}
-          lines={lines}
+          lines={sourceLines}
           full={full}
           trackId={videoId}
           paused={paused}
@@ -957,8 +960,8 @@ export function LyricsPanel({
   // Karaoke is offered, and cuts, only where the playing song's lyrics are timed word by
   // word: not the previous song's, held on screen while this one loads.
   const singable = useMemo(
-    () => !holdingPrevious && !!lyrics.data && parseTtml(lyrics.data.ttml).some(isWordSynced),
-    [holdingPrevious, lyrics.data],
+    () => !holdingPrevious && !!lyrics.data && !(lyrics.data.timingSuspect && !picked) && parseTtml(lyrics.data.ttml).some(isWordSynced), // GRIFFIN: doubtful words are shown without times
+    [holdingPrevious, lyrics.data, picked],
   );
   useEffect(() => setKaraokeSingable(singable ? videoId : null), [singable, videoId]);
   const isDarkTheme = useIsDarkTheme();

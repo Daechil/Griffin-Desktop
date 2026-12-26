@@ -5,6 +5,7 @@ import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { isRight } from '@/griffin/lyrics/lyricsFit';
 import { MIN_GAP_MS } from '@/lyrics/model';
 import type { LyricsResult, LyricsTrack } from '@/lyrics/repository';
+import type { LyricsSourceId } from '@/lyrics/sources';
 import { versionsOf, type VersionInfo, type VersionTimeMap } from '@/playback/versionSwitch';
 import { songLyricsOnVideoTime } from './retime';
 
@@ -31,19 +32,20 @@ const PAIR_TIMEOUT_MS = 5000;
 /**
  * Whether a row can be a music video, by what it already carries, so that no
  * catalogue song costs a request: YouTube draws a video's row with a frame of
- * it (i.ytimg.com) and names no album. A Music Only row is asked about as well.
+ * it (i.ytimg.com) and names no album. A Music Only row (matchAs) plays its
+ * catalogue song already, whatever picture it kept.
  */
 const mayBeVideo = (track: Track) =>
-  isPortable(track.videoId) && (!!track.matchAs || (!track.album && /^https:\/\/i\d*\.ytimg\.com\//.test(track.thumbnail ?? '')));
+  isPortable(track.videoId) && !track.matchAs && !track.album && /^https:\/\/i\d*\.ytimg\.com\//.test(track.thumbnail ?? '');
 
-/** The same from start to end: the video plays the song as it is. */
+/** The same from start to end of both: the video plays the song as it is, with nothing after it. */
 function isUnchanged({ segments }: VersionTimeMap, songMs: number, videoMs: number): boolean {
   let reached = 0;
   for (const s of segments) {
     if (s.fromStartMs !== s.toStartMs || s.fromStartMs > reached) return false;
     reached = Math.max(reached, s.fromStartMs + s.durationMs);
   }
-  return reached + MIN_GAP_MS > Math.min(songMs, videoMs > 0 ? videoMs : songMs);
+  return reached + MIN_GAP_MS > Math.max(songMs, videoMs);
 }
 
 /** Lookups still under way: the length arriving starts a second one before the first is remembered. */
@@ -57,7 +59,9 @@ function pairOf(track: Track): Promise<VersionInfo | null> {
       .finally(() => asking.delete(track.videoId));
     asking.set(track.videoId, pending);
   }
-  return Promise.race([pending, new Promise<null>((resolve) => setTimeout(() => resolve(null), PAIR_TIMEOUT_MS))]);
+  let timer: ReturnType<typeof setTimeout>;
+  const tooLong = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), PAIR_TIMEOUT_MS)));
+  return Promise.race([pending, tooLong]).finally(() => clearTimeout(timer));
 }
 
 async function throughSong(track: Track, videoMs: number, lookup: Lookup): Promise<LyricsResult | null> {
@@ -71,7 +75,7 @@ async function throughSong(track: Track, videoMs: number, lookup: Lookup): Promi
   const songMs = song.durationSec * 1000;
   if (isUnchanged(map, songMs, videoMs)) return null;
 
-  const found = await lookup({ videoId: song.videoId, ...lookupCredits(track.matchAs ? track : song), durationMs: songMs, phoneAsked: true });
+  const found = await lookup({ videoId: song.videoId, ...lookupCredits(song), durationMs: songMs, phoneAsked: true });
   if (!found || !isRight(found) || found.source === 'youtube-captions' || found.source === 'youtube-music') return null;
   // The map runs from the playing cut, the video, to the song.
   const moved = songLyricsOnVideoTime(found, map.inverted());
@@ -79,8 +83,18 @@ async function throughSong(track: Track, videoMs: number, lookup: Lookup): Promi
   return videoMs > 0 && lastMs > videoMs ? null : moved;
 }
 
-/** What a lookup of the playing [videoId] is given besides its names: nothing, unless it may be a music video. */
-export function videoPair(track: Track | null, videoId: string | null, durationSec: number): Pick<LyricsTrack, 'throughSong'> {
-  if (!track || track.videoId !== videoId || !mayBeVideo(track)) return {};
+/** Asked by the id of the video that plays: their words are on its time already. */
+const BY_VIDEO: readonly (LyricsSourceId | undefined)[] = ['youtube-captions', 'youtube-music'];
+
+interface Asked {
+  /** The one provider picked by hand. */
+  only?: LyricsSourceId;
+  /** What is heard is an addon's copy of the song, on the song's own time, though the row is the video's. */
+  songAudio?: boolean;
+}
+
+/** What a lookup of the playing [videoId] is given besides its names: nothing, unless a music video may be heard. */
+export function videoPair(track: Track | null, videoId: string | null, durationSec: number, { only, songAudio }: Asked = {}): Pick<LyricsTrack, 'throughSong'> {
+  if (!track || track.videoId !== videoId || !mayBeVideo(track) || songAudio || BY_VIDEO.includes(only)) return {};
   return { throughSong: (lookup) => throughSong(track, Math.round(durationSec * 1000), lookup).catch(() => null) };
 }

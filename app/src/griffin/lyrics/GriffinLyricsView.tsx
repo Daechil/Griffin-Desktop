@@ -20,6 +20,8 @@ declare module 'react' {
 
 export interface GriffinLyricsViewProps {
   lines: LyricLine[];
+  /** The lines as they were looked up, where [lines] had their times taken off: they name the lyrics. */
+  sourceLines?: LyricLine[];
   overlays: GriffinLineOverlay[];
   trackId?: string;
   full: boolean;
@@ -147,6 +149,7 @@ const SCROLL_LEAD_MAX_MS = 500;
  */
 export function GriffinLyricsView({
   lines,
+  sourceLines = lines,
   overlays,
   trackId,
   full,
@@ -174,7 +177,7 @@ export function GriffinLyricsView({
   const status = usePlayer((s) => s.status);
   const mixing = usePlayer((s) => s.mixing);
   const liveVideoId = usePlayer((s) => s.nowPlaying?.videoId);
-  const { offsetMs, offsetRef, offsetEpochRef } = useEffectiveOffset(trackId ?? liveVideoId ?? '', lines);
+  const { offsetMs, offsetRef, offsetEpochRef } = useEffectiveOffset(trackId ?? liveVideoId ?? '', sourceLines);
   /** Draws the words again where they stand; null while frames do that. */
   const redrawHeldRef = useRef<(() => void) | null>(null);
 
@@ -302,9 +305,14 @@ export function GriffinLyricsView({
     };
 
     if (!audio) {
-      applyTime(currentAudibleMs());
+      const redraw = () => applyTime(currentAudibleMs());
+      redraw();
       if (isRemote()) frame = requestAnimationFrame(tick);
-      return () => cancelAnimationFrame(frame);
+      else redrawHeldRef.current = redraw; // a song restored paused, before anything is loaded
+      return () => {
+        redrawHeldRef.current = null;
+        cancelAnimationFrame(frame);
+      };
     }
 
     const onSeeking = () => {

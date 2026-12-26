@@ -85,6 +85,7 @@ describe('lyrics diagnostics line', () => {
     expect(bodyDurationMs(result())).toBe(226_500);
     expect(bodyDurationMs(result({ ttml: '<tt><body><div dur="9.0"/></body></tt>' }))).toBeNull();
     expect(bodyDurationMs(result({ rawFormat: 'lrc' }))).toBeNull();
+    for (const dur of ['0', '0:00.000', '-5.0']) expect(bodyDurationMs(result({ ttml: `<tt><body dur="${dur}"/></tt>` }))).toBeNull();
   });
 
   it('shows provider, last-line gap, document length and the global offset in Developer Stats', () => {
