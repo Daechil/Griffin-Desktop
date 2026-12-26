@@ -110,6 +110,7 @@ export const ko: Record<I18nKey, string> = {
   'player.lyrics': '가사',
   'player.upNext': '다음 재생',
   'player.mixing': '믹싱 중',
+  'player.streamStopped': '재생이 끊겨서 멈췄어요. 잠시 뒤 다시 재생하거나 다른 곡을 골라 주세요',
   'player.volume': '볼륨',
   'player.volumeExclusiveTooltip': 'WASAPI 단독 패스스루 중이에요. 외장 DAC나 스피커에서 볼륨을 조절해 주세요',
   'player.dacDisconnected': '외장 DAC 연결이 끊겨 시스템 출력으로 바꿨어요',

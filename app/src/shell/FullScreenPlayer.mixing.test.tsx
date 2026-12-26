@@ -1,0 +1,73 @@
+// @vitest-environment happy-dom
+// GRIFFIN: "Mixing" was drawn over the quality badge in the full-screen player.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router';
+import { expect, it, vi } from 'vitest';
+import { setLocale } from '@/i18n';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mix = vi.hoisted(() => ({ beat: null as { phase: number | null } | null }));
+vi.mock('@/state/player', async (original) => {
+  const audio = Object.assign(new EventTarget(), { currentTime: 100, duration: 210, paused: false });
+  return { ...(await original<typeof import('@/state/player')>()), getAudio: () => audio, getMixBeat: () => mix.beat };
+});
+vi.mock('./LyricsPanel', () => ({ LyricsPanel: () => null, preloadLyricFont: () => {} }));
+const { usePlayer } = await import('@/state/player');
+const { useUi } = await import('@/state/ui');
+const { FullScreenPlayer } = await import('./FullScreenPlayer');
+
+it('shows the mixing label or the quality badge, never one over the other', async () => {
+  setLocale('ko');
+  usePlayer.setState({
+    status: 'playing',
+    nowPlaying: {
+      videoId: 'song',
+      title: 'Song',
+      artist: 'Artist',
+      artworkUrl: null,
+      durationSec: 210,
+      streamInfo: '774 opus 279kbps',
+      stream: { codec: 'Opus', sampleRateHz: 48000, bitrateKbps: 279, channels: 2, itag: '774', client: 'YTMUSIC', mode: 'direct' },
+    } as never,
+  });
+  useUi.setState({ fullScreen: true, fullScreenPhase: 'open', fullScreenPanel: null });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <FullScreenPlayer />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  );
+  // Looked up each time: the player draws its controls anew once it has opened.
+  const label = () => [...host.querySelectorAll('span')].find((s) => s.textContent === '믹싱 중')!;
+  const badge = () => label().previousElementSibling as HTMLElement;
+  const frame = () => act(async () => void (await new Promise((r) => setTimeout(r, 40))));
+  expect(badge().textContent).toContain('고음질');
+  expect(badge().style.opacity).toBe('');
+
+  mix.beat = { phase: 0.25 };
+  await act(async () => usePlayer.setState({ mixing: true }));
+  await vi.waitFor(async () => {
+    await frame();
+    expect(Number(badge().style.opacity || 1)).toBeLessThan(0.05);
+  }, 3000);
+  expect(Number(label().style.opacity)).toBeGreaterThan(0.3);
+
+  mix.beat = null;
+  await act(async () => usePlayer.setState({ mixing: false }));
+  await vi.waitFor(async () => {
+    await frame();
+    expect(badge().style.opacity).toBe('');
+  }, 3000);
+  expect(label().style.opacity).toBe('0');
+  act(() => root.unmount());
+  host.remove();
+});

@@ -106,6 +106,9 @@ export interface MixWindow {
 const PRELOAD_WINDOW_SEC = 60;
 /** BitChord: the loop mix is prepared (bars chosen, decks loaded) from this far before the end. */
 const LOOP_PREPARE_SEC = OUT_SEARCH_SEC + 40;
+/** GRIFFIN: a loop mix that couldn't be prepared is tried this often, this far apart; the plain blend stands in for it. */
+const LOOP_ATTEMPTS = 2;
+const LOOP_RETRY_MS = 30_000;
 /** BitChord: the outgoing loop starts at least this far ahead of the playhead when it's planned. */
 const LOOP_SETUP_SEC = 15;
 const SCHEDULE_WINDOW_SEC = 12;
@@ -139,6 +142,8 @@ export class AutoDJ {
   /** BitChord: the loop mix for the coming pair, once its bars are chosen and loaded on the decks. */
   private loopPlan: LoopMixPlan | null = null;
   private loopPreparing: string | null = null;
+  /** GRIFFIN: the pair whose loop mix couldn't be prepared: the loop below runs every second, and would ask for both songs' audio each time. */
+  private loopFailed: { key: string; count: number; at: number } | null = null;
   private loopTimes: LoopMixTimes | null = null;
   private loopDecks: [LoopDeck, LoopDeck] | null = null;
   private beatSec: number | null = null;
@@ -471,6 +476,8 @@ export class AutoDJ {
   private async prepareLoopMix(cur: TrackAnalysis, next: TrackAnalysis): Promise<void> {
     const key = `${cur.fileKey}>${next.fileKey}`;
     if (this.loopPreparing === key) return;
+    const failed = this.loopFailed?.key === key ? this.loopFailed : null;
+    if (failed && (failed.count >= LOOP_ATTEMPTS || Date.now() - failed.at < LOOP_RETRY_MS)) return;
     this.loopPreparing = key;
     const stillWanted = () => this.loopPreparing === key && this.currentKey === cur.fileKey && this.nextKey === next.fileKey;
     try {
@@ -506,6 +513,7 @@ export class AutoDJ {
       this.loopPlan = plan;
     } catch (error) {
       console.warn('automix: loop mix not prepared', error);
+      this.loopFailed = { key, count: (failed?.count ?? 0) + 1, at: Date.now() };
     } finally {
       if (this.loopPreparing === key && !this.loopPlan) this.loopPreparing = null;
     }
@@ -582,7 +590,6 @@ export class AutoDJ {
       // releases itself once that is played out
       this.settling = blend.to;
       releaseWhenSettled(blend.to, () => this.settling === blend.to);
-      this.host.finished();
     }
     if (this.currentKey) this.history.unshift(this.currentKey);
     if (this.nextKey) this.history.unshift(this.nextKey);
@@ -596,6 +603,8 @@ export class AutoDJ {
     this.candidates = [];
 
     this.state = 'playing';
+    // GRIFFIN: last, once the mix no longer counts as running: the song in front may change its source now.
+    if (blend) this.host.finished();
   }
 
   private push(): void {

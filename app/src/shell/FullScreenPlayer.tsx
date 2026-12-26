@@ -114,7 +114,7 @@ function useWindowFullScreen(open: boolean): { maximized: boolean; fullscreen: b
 /** The seek line under the track's names: thicker on hover, with the times beneath its ends. */
 function Scrubber({ paused = false }: { paused?: boolean }) {
   const t = useT();
-  const { bar, elapsed, remaining, mixLabel, dragging, handlers } = useScrubber(paused);
+  const { bar, elapsed, remaining, mixLabel, mixCovered, dragging, handlers } = useScrubber(paused);
   const { sheenVisible } = useVersionSwitching();
   return (
     <div className="group/scrub" data-dragging={dragging || undefined}>
@@ -141,7 +141,7 @@ function Scrubber({ paused = false }: { paused?: boolean }) {
       <div className="relative mt-0.5 flex justify-between type-[500_11px/14px] tabular-nums text-tertiary">
         <span ref={elapsed} />
         {/* The phone's badge between the timestamps: Lossless, Hi-Res Lossless, High quality, Upgrading quality. */}
-        <span className="pointer-events-none absolute inset-x-0 flex justify-center">
+        <span ref={mixCovered} className="pointer-events-none absolute inset-x-0 flex justify-center">
           <QualityBadge />
         </span>
         <span

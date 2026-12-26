@@ -395,7 +395,8 @@ function getDecks(): Promise<Deck[]> {
       engine.onFatal = (videoId, message) => {
         if (decks?.[active] !== deck) return;
         trackLog.e(`stopped: ${message}`, videoId);
-        usePlayer.setState({ status: 'error', error: message });
+        // GRIFFIN: the log has the code; the listener is told what happened.
+        usePlayer.setState({ status: 'error', error: i18nT('player.streamStopped') });
       };
       engine.onRecovered = (track) => {
         if (decks?.[active] !== deck || isRemote()) return;
@@ -540,7 +541,13 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
           applyVolumes();
           const entry = usePlayer.getState().queue.find((e) => e.track.videoId === videoId);
           try {
-            const track = await back.engine.load(videoId, { autoplay: false, meta: entry ? metaOf(entry.track) : null, inParty: inParty() });
+            const track = await back.engine.load(videoId, {
+              autoplay: false,
+              meta: entry ? metaOf(entry.track) : null,
+              inParty: inParty(),
+              // GRIFFIN: no better source is swapped in on the waiting deck; promoteAfterMix looks once it plays alone.
+              prefetch: true,
+            });
             // GRIFFIN: AutoMix ended while this loaded.
             if (mixingHeld()) {
               void back.engine.stop().catch(() => {});
@@ -562,7 +569,7 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
           usePlayer.setState(on ? { status: 'playing', mixing: true } : { mixing: false });
         },
         finished: () => {
-          void all[1 - active]!.engine.stop().catch(() => {});
+          void promoteAfterMix(all[1 - active]!);
         },
       }),
       (snap) => usePlayer.setState({ automixState: snap }),
@@ -636,7 +643,28 @@ function automixHandoff(): boolean {
   applyTrack(loaded.track, next.entry.track);
   afterTrackStarted();
   intent();
+  restartIfEnded();
   return true;
+}
+
+/** GRIFFIN: stops the deck a blend is done with, then lets the one in front look for its better source. */
+async function promoteAfterMix(done: Deck) {
+  await done.engine.stop().catch(() => {});
+  const front = decks?.[active];
+  if (front && front !== done && !fade && !graph?.dj.mixing) front.engine.promotePrefetched();
+}
+
+/** GRIFFIN: a deck that ended before it was in front said so to nobody (bindElement), and would stay silent for good. */
+function restartIfEnded() {
+  const deck = decks?.[active];
+  if (!deck?.audio.ended) return;
+  const row = currentRow();
+  // Not from inside the mix loop's own call.
+  setTimeout(() => {
+    if (decks?.[active] !== deck || !deck.audio.ended || row !== currentRow() || usePlayer.getState().status !== 'playing') return;
+    trackLog.w('automix handed over to a deck that had already ended; starting the song again');
+    void startAt(usePlayer.getState().index, { auto: true });
+  }, 0);
 }
 
 /**
@@ -2067,7 +2095,7 @@ function endMix(): boolean {
   const had = Boolean(graph?.dj.mixing || mixLoaded);
   mixLoaded = null;
   graph?.dj.cancel();
-  if (had && decks) void decks[1 - active]!.engine.stop().catch(() => {});
+  if (had && decks) void promoteAfterMix(decks[1 - active]!);
   return had;
 }
 
@@ -2349,6 +2377,9 @@ async function swapSourceUpgrade(
   meta: TrackMeta,
   stream: ResolvedAddonStream,
 ): Promise<SourceMergeResult> {
+  // GRIFFIN: a deck that AutoMix has cued or is blending isn't loaded anew: were that to fail, or run out, nobody
+  // would hear of it (only the deck in front is listened to). The upgrade waits (promoteAfterMix).
+  if (decks && !fade && (graph?.dj.mixing || decks[active] !== fromDeck)) return 'deferred';
   if (!decks || decks[active] !== fromDeck || fade || graph?.dj.mixing || mixLoaded) {
     return 'unavailable';
   }

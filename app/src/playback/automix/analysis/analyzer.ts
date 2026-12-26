@@ -5,6 +5,7 @@
 // kept in memory as well as IndexedDB so the mix loop can read them synchronously.
 import { collectGarbage } from '@/lib/gc';
 import { trackLog } from '@/playback/trackLog';
+import { premiumRouteActive } from '@/playback/youtube/premium';
 import { getAnalysis, putAnalysis } from '../db';
 import { fetchTrackAudio, type TrackAudio } from '../fetchAudio';
 import type { AnalyzeRequest, AnalyzeResponse } from './analysis.worker';
@@ -17,6 +18,8 @@ export type AnalysisStatus = 'pending' | 'analyzing' | 'done' | 'error';
 
 /** A failed analysis is asked for again after this long. */
 const RETRY_FAILED_MS = 60_000;
+/** GRIFFIN: audio that couldn't be fetched is asked for again after RETRY_FAILED_MS, then twice as long each time, up to this. */
+const MAX_RETRY_FAILED_MS = 10 * 60_000;
 const ANALYSIS_SR = 44100; // RhythmExtractor2013 assumes 44.1 kHz
 /** BitChord: Beat This! is run over this much of the opening and of the end: two model chunks. */
 const BEAT_WINDOW_SEC = 59;
@@ -81,6 +84,9 @@ class Analyzer {
   /** BitChord: each recent track's compressed audio (~5 MB), so a mix can decode the bars it loops. */
   private readonly bytes = new Map<string, Promise<TrackAudio>>();
 
+  /** GRIFFIN: tracks whose audio couldn't be fetched, and when it may be asked for again: everyone here shares the wait. */
+  private readonly audioFailed = new Map<string, { count: number; until: number }>();
+
   /** The track's compressed audio: fetched once, kept for the last few tracks. */
   audioBytes(videoId: string): Promise<ArrayBuffer> {
     return this.trackAudio(videoId).then((a) => a.bytes);
@@ -93,11 +99,25 @@ class Analyzer {
       this.bytes.set(videoId, held);
       return held;
     }
-    held = fetchTrackAudio(videoId);
-    held.catch(() => this.bytes.delete(videoId));
+    if (this.audioWaits(videoId)) return Promise.reject(new Error('track audio failed a moment ago; not asked for again yet'));
+    // GRIFFIN: the route the player itself uses: signed in with YouTube Premium audio on, anonymous otherwise.
+    held = fetchTrackAudio(videoId, undefined, { premium: premiumRouteActive() });
+    held.then(
+      () => this.audioFailed.delete(videoId),
+      () => {
+        this.bytes.delete(videoId);
+        const count = (this.audioFailed.get(videoId)?.count ?? 0) + 1;
+        const wait = Math.min(MAX_RETRY_FAILED_MS, RETRY_FAILED_MS * 2 ** (count - 1));
+        setBounded(this.audioFailed, videoId, { count, until: Date.now() + wait }, MAX_ANALYZED_IN_MEMORY);
+      },
+    );
     this.bytes.set(videoId, held);
     while (this.bytes.size > KEEP_BYTES_FOR) this.bytes.delete(this.bytes.keys().next().value!);
     return held;
+  }
+
+  private audioWaits(videoId: string): boolean {
+    return Date.now() < (this.audioFailed.get(videoId)?.until ?? 0);
   }
 
   /** The analysis of [videoId], if it is done. */
@@ -125,7 +145,7 @@ class Analyzer {
     const known = this.status.get(videoId);
     if (known === 'done' || known === 'analyzing') return;
     // a failure (a refused download, a network blip) is tried again after a while, not given up on
-    if (known === 'error' && Date.now() - (this.failedAt.get(videoId) ?? 0) < RETRY_FAILED_MS) return;
+    if (known === 'error' && (Date.now() - (this.failedAt.get(videoId) ?? 0) < RETRY_FAILED_MS || this.audioWaits(videoId))) return;
     if (known === 'pending') {
       if (urgent) {
         const at = this.queue.findIndex((q) => q.videoId === videoId);

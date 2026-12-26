@@ -1,7 +1,9 @@
 import { loadWholePlaylist, playlistCachedTracks } from '@/data/music/queries';
 import type { ArtistRef, MusicItem, Track } from '@/data/music/types';
+import { playableId } from './links';
 import { musicCacheEpoch } from '@/extension/useYtAuth';
 import type { QueueSource } from '@/playback/queue/timeline';
+import { trackLog } from '@/playback/trackLog';
 import { canExtendQueue, queueGeneration, usePlayer } from '@/state/player';
 
 // GRIFFIN: upstream BitChord-PC ed2a212b + 51ab086b (a long playlist plays past its loaded pages)
@@ -62,7 +64,7 @@ export function resumePlaylistFill(id: string): void {
 export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null): Track {
   if ('videoId' in item) return item.thumbnail || !fallbackArtwork ? item : { ...item, thumbnail: fallbackArtwork };
   return {
-    videoId: item.id,
+    videoId: playableId(item.id) ?? item.id, // GRIFFIN: an episode's page id
     title: item.title,
     artists: item.artists,
     album: item.album,
@@ -77,7 +79,10 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
 /** One song on its own (Search, Home, a shelf): the queue is that song, then AutoPlay. */
 export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | null, source?: QueueSource) {
   const track = toTrack(item, fallbackArtwork);
-  usePlayer.getState().playTrack(track, source ?? { title: track.title, type: 'other' });
+  // GRIFFIN: an album, playlist or channel is no song: the player would ask YouTube for a video by that id.
+  const videoId = playableId(track.videoId);
+  if (!videoId) return trackLog.w('not a song or video; nothing to play', track.videoId);
+  usePlayer.getState().playTrack(videoId === track.videoId ? track : { ...track, videoId }, source ?? { title: track.title, type: 'other' });
 }
 
 export interface ListContext {

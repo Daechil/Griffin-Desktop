@@ -49,7 +49,7 @@ import {
   useUpgrades,
   worthSwapping,
 } from '@/addons/upgrade';
-import { getInnertube, getSignedInnertube } from './innertube';
+import { getInnertube, getSignedInnertube, renewAnonymousSession } from './innertube';
 import { premiumRouteActive } from './premium';
 import {
   CLIENT_ATTEMPTS,
@@ -162,7 +162,8 @@ export interface VideoStream {
  */
 const MIN_VIDEO_ASPECT = 1.2;
 
-export type SourceMergeResult = 'merged' | 'cancelled' | 'unavailable' | 'failed';
+/** GRIFFIN: 'deferred': AutoMix has the deck; the upgrade is kept for promotePrefetched. */
+export type SourceMergeResult = 'merged' | 'cancelled' | 'unavailable' | 'deferred' | 'failed';
 
 export class SupersededError extends Error {
   override readonly name = 'SupersededError';
@@ -173,6 +174,8 @@ const RETRY_STREAMING_SECONDS = 2;
 
 /** Waiting longer than this for the first audio means the client's stream isn't going to start. */
 const FIRST_AUDIO_TIMEOUT_MS = 15_000;
+/** GRIFFIN: failed requests in a row (about 3 s apart), with nothing left to play, before a SABR stream is given up on. */
+const STARVED_ERRORS = 4;
 
 /**
  * YouTube playback in the browser (prompt §5.2): a player request through
@@ -194,6 +197,10 @@ export class YouTubeEngine {
   private current: { videoId: string; client: PlayerClientName; signed: boolean } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
+  /** GRIFFIN: googlevideo's refusal of the stream still being loaded: [firstAudio] needn't wait for its timeout. */
+  private loadRefused: { error: shaka.util.Error | null; raise: (() => void) | null } = { error: null, raise: null };
+  /** GRIFFIN: how often in a row the SABR stream failed with nothing buffered ahead, and where the buffer ended. */
+  private starved = { errors: 0, end: -1 };
   /** An addon stream is loaded: Shaka's requests go through bitchord-media:// (addons/media.ts). */
   private proxyMedia = false;
   /** The addon stream playing, for recovering from its failure. */
@@ -496,7 +503,8 @@ export class YouTubeEngine {
       }
       this.proxyMedia = false;
       this.addonPlaying = null;
-      this.yt ??= await timed('InnerTube session', videoId, getInnertube);
+      // GRIFFIN: asked for on every load: a refused session may have been replaced since (renewAnonymousSession).
+      this.yt = this.yt ? await getInnertube() : await timed('InnerTube session', videoId, getInnertube);
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed (${describe(error)})`, videoId));
 
       const skip = new Set<PlayerClientName>();
@@ -575,6 +583,16 @@ export class YouTubeEngine {
           if (error instanceof SupersededError) throw error;
           this.checkCurrent(generation); // GRIFFIN
           lastError = error;
+          // GRIFFIN: the anonymous session is what is refused, not the client: the same one again, on a new session.
+          if (!resolved.signed && isDirectRefusal(error)) {
+            const fresh = await renewAnonymousSession(resolved.yt);
+            this.checkCurrent(generation);
+            if (fresh) {
+              yt = this.yt = fresh;
+              attempt--;
+              continue;
+            }
+          }
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
           if (premiumRoute && attempt === CLIENT_ATTEMPTS - 1) {
@@ -933,6 +951,13 @@ export class YouTubeEngine {
         return 'merged';
       }
       if (merged === 'cancelled' || before !== this.generation) return 'stopped';
+      // GRIFFIN: a waiting or blending deck is never loaded anew under AutoMix; promotePrefetched picks this up after.
+      if (merged === 'deferred') {
+        if (this.onYouTube?.videoId === videoId) {
+          this.deferredSecondLook = { videoId, meta, kbps: this.onYouTube.kbps, inFlight: Promise.resolve(stream) };
+        }
+        return 'stopped';
+      }
       if (merged === 'failed') {
         noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
         noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
@@ -1415,6 +1440,8 @@ export class YouTubeEngine {
     this.adapter = null;
     this.current = { videoId, client, signed };
     this.direct = null;
+    this.loadRefused = { error: null, raise: null };
+    this.starved = { errors: 0, end: -1 };
     this.proxyMedia = false;
     this.addonPlaying = null;
     // Keep preloaded/paused decks muted during MSE/Shaka attach & seek so buffer init cannot click on startup.
@@ -1444,6 +1471,8 @@ export class YouTubeEngine {
       });
     }
     await this.firstAudio(generation);
+    // GRIFFIN: refused while loading, though some audio came first: nothing would ask for the rest.
+    if (this.loadRefused.error) throw this.loadRefused.error;
 
     const basic = info.basic_info;
     return {
@@ -1617,7 +1646,15 @@ export class YouTubeEngine {
   private firstAudio(generation: number): Promise<void> {
     const audio = this.audio;
     if (audio.readyState >= (HTMLMediaElement.HAVE_FUTURE_DATA ?? 3)) return Promise.resolve();
+    // GRIFFIN: only this stream's own refusal; an addon's failure isn't recorded there.
+    const refused = this.loadRefused;
+    if (refused.error) return Promise.reject(refused.error);
     return new Promise((resolve, reject) => {
+      refused.raise = () => {
+        clearTimeout(timer);
+        audio.removeEventListener('canplay', done);
+        reject(refused.error);
+      };
       const done = () => {
         clearTimeout(timer);
         audio.removeEventListener('canplay', done);
@@ -1637,23 +1674,51 @@ export class YouTubeEngine {
    * or stream protection saying a token is required), exclude it and pick the
    * track up on the next client where it stopped. Anything else is the
    * server's pacing or a transient failure, which the failure callback retries.
+   * GRIFFIN: until the audio has run out and it still fails (streamStarved): a client YouTube stops serving
+   * (about a minute in, without attestation) answers every retry with nothing, for ever.
    */
   private onShakaError(error: shaka.util.Error) {
     if (this.addonPlaying) return this.recoverAddon(error);
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
-    if (!isRefusal(error)) {
+    if (!isRefusal(error) && !this.streamStarved()) {
       trackLog.d(line, current?.videoId ?? null);
       return;
     }
     trackLog.w(line, current?.videoId ?? null);
-    if (this.loading || !current || error.severity !== shaka.util.Error.Severity.CRITICAL) return;
+    if (!current || error.severity !== shaka.util.Error.Severity.CRITICAL) return;
+    if (this.loading) {
+      this.loadRefused.error ??= error;
+      this.loadRefused.raise?.();
+      return;
+    }
     // Recover once per track and client; later errors from the same stream are echoes.
     this.current = null;
-    excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
-    const resumeAt = this.audio.currentTime;
-    const wasPlaying = !this.audio.paused;
-    this.reload(current.videoId, { startSec: resumeAt, autoplay: wasPlaying });
+    const resume = (exclude: boolean) => {
+      if (exclude) excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
+      const resumeAt = this.audio.currentTime;
+      const wasPlaying = !this.audio.paused;
+      this.reload(current.videoId, { startSec: resumeAt, autoplay: wasPlaying });
+    };
+    // GRIFFIN: a refused anonymous session is replaced, and the same client asked again; what is buffered plays on.
+    if (this.direct && !current.signed && isDirectRefusal(error)) {
+      const generation = this.generation;
+      void renewAnonymousSession(this.direct.yt).then((fresh) => {
+        if (generation === this.generation) resume(!fresh);
+      });
+      return;
+    }
+    resume(true);
+  }
+
+  /** GRIFFIN: whether the SABR stream has run dry and stays so: [STARVED_ERRORS] failures without a second to play. */
+  private streamStarved(): boolean {
+    if (this.loading || !this.current || this.direct || navigator.onLine === false) return false;
+    const { buffered, currentTime, duration } = this.audio;
+    const end = buffered?.length ? buffered.end(buffered.length - 1) : currentTime;
+    const dry = end - currentTime < 1 && !(end >= duration - 1);
+    this.starved = { errors: dry ? (end > this.starved.end + 0.5 ? 1 : this.starved.errors + 1) : 0, end };
+    return this.starved.errors >= STARVED_ERRORS;
   }
 
   private clearLocalAudio(): void {
@@ -1831,6 +1896,11 @@ function isRefusal(error: shaka.util.Error): boolean {
   if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (status === 401 || status === 403)) return true;
   // The adapter's "Server streaming error": stream protection status 3, a token is required.
   return error.code === shaka.util.Error.Code.HTTP_ERROR && error.data?.[0] === 'Server streaming error';
+}
+
+/** GRIFFIN: HTTP 403 on a direct media URL. */
+function isDirectRefusal(error: unknown): boolean {
+  return error instanceof shaka.util.Error && error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && error.data?.[1] === 403;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

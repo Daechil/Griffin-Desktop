@@ -56,10 +56,11 @@ function MiniplayerHarness() {
 }
 
 function FullscreenHarness() {
-  const { bar, elapsed, remaining, mixLabel } = useScrubber(false);
+  const { bar, elapsed, remaining, mixLabel, mixCovered } = useScrubber(false);
   return (
     <div>
       <span ref={elapsed} data-testid="fs-elapsed" />
+      <span ref={mixCovered} data-testid="fs-covered" />
       <span ref={mixLabel} data-testid="fs-mixlabel" />
       <span ref={remaining} data-testid="fs-remaining" />
       <div ref={bar} data-testid="fs-bar" />
@@ -107,6 +108,25 @@ describe('useScrubber Automix timestamp visibility', () => {
     });
     expect(elapsed.style.opacity).toBe('');
     expect(remaining.style.opacity).toBe('');
+  });
+
+  // GRIFFIN: the quality badge sits in the label's place.
+  it('fades what the mixing label covers as the label shows, and brings it back after', async () => {
+    const frame = () => act(async () => void (await new Promise((r) => setTimeout(r, 40))));
+    await act(async () => root.render(<FullscreenHarness />));
+    const opacity = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.style.opacity;
+    await vi.waitFor(async () => {
+      await frame();
+      expect(Number(opacity('fs-covered'))).toBeLessThan(0.05);
+    });
+    expect(Number(opacity('fs-mixlabel'))).toBeGreaterThan(0.3);
+    expect(opacity('fs-covered')).toBe(opacity('fs-elapsed'));
+    mockBeat = null;
+    await vi.waitFor(async () => {
+      await frame();
+      expect(opacity('fs-covered')).toBe('');
+    }, 3000);
+    expect(opacity('fs-mixlabel')).toBe('0');
   });
 
   it('clears fullscreen timestamp and mixLabel inline opacity when effect restarts', async () => {

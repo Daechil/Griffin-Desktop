@@ -4,8 +4,8 @@ import { buildSabrFormat, EnabledTrackTypes } from 'googlevideo/utils';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { readResponseBytesWithMeta } from '@/playback/manifestFile';
 import { botguard } from '@/playback/youtube/botguard';
-import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
-import { resolvePlayer, UnplayableError, usesWebPo, type PlayerClientName, type ResolvedPlayer } from '@/playback/youtube/resolver';
+import { getInnertube, getSignedInnertube, renewAnonymousSession } from '@/playback/youtube/innertube';
+import { CLIENT_ORDER, resolvePlayer, UnplayableError, usesWebPo, type PlayerClientName, type ResolvedPlayer } from '@/playback/youtube/resolver';
 
 /**
  * A picture wider than this is a music video; a square one is YouTube's art
@@ -28,7 +28,7 @@ export interface FetchAudioOptions {
   maxBytes?: number;
   /** Bytes read so far, and the file's size when YouTube states it. */
   onProgress?: (read: number, total: number) => void;
-  /** Ask as the signed-in user first, for YouTube Premium's ~256 kbps Opus (downloads; analysis doesn't need it). */
+  /** Ask as the signed-in user first, for YouTube Premium's ~256 kbps Opus (downloads, and analysis while YouTube Premium audio is on). */
   premium?: boolean;
   /** Prefer AAC in MP4 (`.m4a`) over WebM/Opus (used by audio downloads). */
   preferM4a?: boolean;
@@ -107,8 +107,10 @@ async function resolveDirectOrSabr(
   premium = false,
   preferM4a = false,
   maxBitrate?: number,
+  /** GRIFFIN: clients already refused this track's audio, as [refusalKey]s. */
+  refused: ReadonlySet<string> = new Set(),
 ): Promise<
-  | { kind: 'direct'; url: URL; total: number; itag: number; musicVideo: boolean; mime: string }
+  | { kind: 'direct'; resolved: ResolvedPlayer; url: URL; total: number; itag: number; musicVideo: boolean; mime: string }
   | { kind: 'sabr'; resolved: ResolvedPlayer }
 > {
   let sabrFallback: ResolvedPlayer | null = null;
@@ -124,6 +126,7 @@ async function resolveDirectOrSabr(
         ];
 
   for (const attempt of attempts) {
+    for (const client of CLIENT_ORDER) if (refused.has(refusalKey(client, attempt.signed))) attempt.skip.add(client);
     for (let walk = 0; walk < 4; walk++) {
       let resolved: ResolvedPlayer;
       try {
@@ -143,6 +146,7 @@ async function resolveDirectOrSabr(
         }
         return {
           kind: 'direct',
+          resolved,
           url,
           total: Number(format.content_length) || 0,
           itag: format.itag,
@@ -162,6 +166,8 @@ async function resolveDirectOrSabr(
   if (sabrFallback) return { kind: 'sabr', resolved: sabrFallback };
   throw new Error('no downloadable YouTube audio found');
 }
+
+const refusalKey = (client: PlayerClientName, signed: boolean) => `${client}:${signed}`;
 
 async function fetchSabrAudio(
   resolved: ResolvedPlayer,
@@ -300,6 +306,7 @@ export async function fetchTrackAudio(
   let at = 0;
   let total = source.total;
   let refusals = 0;
+  const refused = new Set<string>();
   let truncated = false;
 
   for (;;) {
@@ -309,10 +316,15 @@ export async function fetchTrackAudio(
     const response = await fetch(url, { signal, credentials: 'omit' });
     if (response.status === 403 && refusals < MAX_REFUSALS) {
       refusals++;
-      const retried = await resolveDirectOrSabr(videoId, source.itag, premium, preferM4a, maxBitrate);
+      // GRIFFIN: asking the same client on the same session again only gets the same 403: a refused anonymous
+      // session is replaced, and failing that the next client is asked (in any format while nothing is read).
+      const { client, signed, yt } = source.resolved;
+      if (signed || !(await renewAnonymousSession(yt))) refused.add(refusalKey(client, signed));
+      signal?.throwIfAborted();
+      const retried = await resolveDirectOrSabr(videoId, at ? source.itag : undefined, premium, preferM4a, maxBitrate, refused);
       if (retried.kind !== 'direct') throw new Error('the format changed to SABR mid-download');
       source = retried;
-      if (!total) total = source.total;
+      if (!total || !at) total = source.total;
       continue;
     }
     if (!response.ok) throw new Error(`audio fetch HTTP ${response.status} at byte ${at}`);

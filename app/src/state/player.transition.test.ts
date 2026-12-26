@@ -13,9 +13,9 @@ import { deferred, type Deferred } from '@/testing/deferred';
 import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
 
 /** Lets the test have a playing song's better source found, as its engine does. */
-const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string> }[]);
+const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; promotePrefetched: () => void; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string> }[]);
 /** Every load waits here for the test to answer it. */
-const loads = vi.hoisted(() => [] as { videoId: string; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
+const loads = vi.hoisted(() => [] as { videoId: string; options: { prefetch?: boolean }; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
@@ -28,9 +28,9 @@ vi.mock('@/playback/youtube/engine', () => ({
       engines.push(this);
     }
     loadAddonStream = async (videoId: string) => ({ videoId, durationSec: 100 });
-    load(videoId: string) {
+    load(videoId: string, options: { prefetch?: boolean } = {}) {
       const done = deferred<LoadedTrack>();
-      loads.push({ videoId, audio: this.audio, done });
+      loads.push({ videoId, options, audio: this.audio, done });
       return done.promise;
     }
     stop = async () => void stopped.push(this.audio);
@@ -95,6 +95,7 @@ async function loading(videoId: string) {
   const track = { videoId, title: videoId, author: '', durationSec: 100, thumbnails: [], client: 'test', format: '', stream: {}, loudnessDb: null };
   return {
     audio: load!.audio,
+    options: load!.options,
     answer: () => load!.done.resolve(track as never),
     fail: (error: Error = new Error('gone')) => load!.done.reject(error),
   };
@@ -372,6 +373,71 @@ it('Next plays a prefetch that is ready at once', async () => {
   expect(playing()).toBe('b');
   expect(usePlayer.getState().status).toBe('playing');
   expect(loads).toEqual([]);
+});
+
+// GRIFFIN: a better source swapped in on the deck AutoMix had cued left the next song silent.
+describe('a better source for AutoMix’s next song', () => {
+  const cue = async () => {
+    await playList('a', 'b', 'c');
+    usePlayer.setState({ automix: true });
+    await karaokeRoute();
+    const loaded = automix.host!.loadBack('b');
+    const back = await loading('b');
+    const engine = engines.find((e) => e.audio === back.audio)!;
+    const promote = vi.spyOn(engine, 'promotePrefetched');
+    const upgrade = () => engine.onMergeSource!('b', {}, { sourceName: 'Tidal', format: { codec: 'flac' } });
+    back.answer();
+    await loaded;
+    return { back, promote, upgrade };
+  };
+
+  it('is not looked for, nor swapped in, while the song waits or blends', async () => {
+    const { back, promote, upgrade } = await cue();
+    expect(back.options.prefetch).toBe(true);
+    expect(await upgrade()).toBe('deferred');
+    automix.dj.mixing = true;
+    expect(await upgrade()).toBe('deferred');
+    expect(automix.host!.handoff()).toBe(true);
+    expect(await upgrade()).toBe('deferred');
+    expect(promote).not.toHaveBeenCalled();
+    expect(loads).toEqual([]);
+  });
+
+  it('is looked for once the blend is over and the other deck has stopped', async () => {
+    const { back, promote, upgrade } = await cue();
+    automix.dj.mixing = true;
+    automix.host!.handoff();
+    stopped.length = 0;
+    automix.dj.mixing = false;
+    automix.host!.finished();
+    expect(promote).not.toHaveBeenCalled();
+    await settle();
+    expect(promote).toHaveBeenCalledTimes(1);
+    expect(stopped).toEqual([front]);
+    expect(stopped).not.toContain(back.audio);
+    // The swap goes ahead then: this one gets as far as a source that won't load.
+    Object.assign(engines.find((e) => e.audio === front)!, { loadAddonStream: async () => Promise.reject(new Error('gone')) });
+    expect(await upgrade()).toBe('failed');
+  });
+
+  it('is looked for as well when the blend is cut short after the hand-over', async () => {
+    const { promote } = await cue();
+    automix.dj.mixing = true;
+    automix.host!.handoff();
+    usePlayer.getState().setAutomix(false);
+    await settle();
+    expect(promote).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the song again when its deck had ended before it was handed over', async () => {
+    const { back } = await cue();
+    automix.dj.mixing = true;
+    Object.defineProperty(back.audio, 'ended', { value: true, configurable: true });
+    automix.host!.handoff();
+    const again = await loading('b');
+    expect(again.audio).toBe(back.audio);
+    expect(playing()).toBe('b');
+  });
 });
 
 describe('AutoMix’s hand-over', () => {

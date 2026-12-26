@@ -76,6 +76,8 @@ export function useScrubber(pausedByHost = false) {
   const remaining = useRef<HTMLSpanElement>(null);
   /** "Mixing", in the times' place while an Automix blend runs (the phone's MixingLabel). */
   const mixLabel = useRef<HTMLSpanElement>(null);
+  /** GRIFFIN: what else sits where the label shows (the quality badge): it makes way for it as the times do. */
+  const mixCovered = useRef<HTMLSpanElement>(null);
   const pulse = useRef<Pulse>({ cover: 0, depth: 0, phase: 0, locked: false, last: performance.now() });
   const status = usePlayer((s) => s.status);
   const deck = usePlayer((s) => s.deck);
@@ -108,7 +110,7 @@ export function useScrubber(pausedByHost = false) {
       if (mix.active || lastMixActive) {
         element.style.opacity = mix.active ? String(mix.alpha) : '';
         if (mixLabel.current) {
-          for (const span of [elapsed.current, remaining.current]) {
+          for (const span of [elapsed.current, remaining.current, mixCovered.current]) {
             if (span) span.style.opacity = mix.active ? String(1 - mix.cover) : '';
           }
           mixLabel.current.style.opacity = mix.active ? String(mix.cover * (0.35 + 0.65 * mix.alpha)) : '0';
@@ -133,7 +135,7 @@ export function useScrubber(pausedByHost = false) {
     const resetMixStyles = () => {
       element.style.opacity = '';
       if (mixLabel.current) {
-        for (const span of [elapsed.current, remaining.current]) {
+        for (const span of [elapsed.current, remaining.current, mixCovered.current]) {
           if (span) span.style.opacity = '';
         }
         mixLabel.current.style.opacity = '0';
@@ -184,5 +186,5 @@ export function useScrubber(pausedByHost = false) {
     onPointerCancel: () => setDragging(null),
   };
 
-  return { bar, elapsed, remaining, mixLabel, dragging: dragging !== null, handlers };
+  return { bar, elapsed, remaining, mixLabel, mixCovered, dragging: dragging !== null, handlers };
 }

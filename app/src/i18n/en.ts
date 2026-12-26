@@ -108,6 +108,7 @@ export const en = {
   'player.lyrics': 'Lyrics',
   'player.upNext': 'Up Next',
   'player.mixing': 'Mixing',
+  'player.streamStopped': 'Playback stopped because the stream failed. Try again in a moment, or pick another song',
   'player.volume': 'Volume',
   'player.volumeExclusiveTooltip': 'WASAPI Exclusive pass-through: adjust volume on your external DAC or speaker',
   'player.dacDisconnected': 'External DAC disconnected — switched to system output',

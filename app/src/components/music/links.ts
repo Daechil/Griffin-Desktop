@@ -1,5 +1,19 @@
 import type { BrowseLink, MusicItem } from '@/data/music/types';
 
+/** GRIFFIN: YouTube's ids for pages: albums, podcasts and episodes, playlists, channels, and its own browse pages. */
+const PAGE_ID = /^(MPREb_|MPED|MPSP|MPLA|OLAK5uy_|VL|PL|RD|UC|FE)/;
+
+/**
+ * GRIFFIN: the id that plays [id], or null when it is a page's. A podcast episode's page is its video's
+ * id after MPED. Video ids are 11 characters and may start with anything; other keys (addons, files) stay.
+ */
+export function playableId(id: string): string | null {
+  if (id.length === 11) return id;
+  const episode = /^MPED([\w-]{11})$/.exec(id);
+  if (episode) return episode[1]!;
+  return !id || PAGE_ID.test(id) ? null : id;
+}
+
 /** Where tapping an item goes; null for songs and videos, which play instead. */
 export function hrefFor(item: Pick<MusicItem, 'kind' | 'id'>): string | null {
   switch (item.kind) {
@@ -14,7 +28,8 @@ export function hrefFor(item: Pick<MusicItem, 'kind' | 'id'>): string | null {
     case 'podcast':
       return `/browse/${encodeURIComponent(item.id)}`;
     default:
-      return null;
+      // GRIFFIN: an item of no known kind (or labelled a song) whose id is a page's opens it.
+      return item.id && !playableId(item.id) ? browseHref({ browseId: item.id, params: null }) : null;
   }
 }
 
@@ -28,7 +43,7 @@ export function albumHref(id: string | null): string | null {
 
 /** See All and mood/genre pages. Playlists open as playlists. */
 export function browseHref(link: BrowseLink): string {
-  if (link.browseId.startsWith('VL')) return `/playlist/${encodeURIComponent(link.browseId)}`;
+  if (/^(VL|PL|RD|OLAK5uy_)/.test(link.browseId)) return `/playlist/${encodeURIComponent(link.browseId)}`;
   if (link.browseId.startsWith('MPREb_')) return `/album/${encodeURIComponent(link.browseId)}`;
   if (link.browseId.startsWith('UC')) return `/artist/${encodeURIComponent(link.browseId)}`;
   const query = link.params ? `?params=${encodeURIComponent(link.params)}` : '';

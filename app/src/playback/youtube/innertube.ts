@@ -19,6 +19,42 @@ export function getInnertube(): Promise<Innertube> {
   return instance;
 }
 
+// GRIFFIN: YouTube refuses some anonymous sessions their streams past the first ~1 MB (HTTP 403, every
+// song, every time), and YouTube.js keeps the session on disk, so it would be used again after a restart.
+/** What YouTube.js stores its session under (Session.fromCache). */
+const SESSION_CACHE_KEY = 'innertube_session_data';
+/** New sessions asked for in [RENEW_WINDOW_MS] at most, whoever asks: past that the refusal isn't the session's. */
+const MAX_RENEWALS = 4;
+const RENEW_WINDOW_MS = 10 * 60_000;
+let renewedAt: number[] = [];
+
+/**
+ * GRIFFIN: a new anonymous session in place of [refused], whose streams googlevideo answers with 403.
+ * One already made meanwhile (the other deck, AutoMix's analysis) is shared rather than made again.
+ * Null when there is none to be had: the caller then moves to another client.
+ */
+export async function renewAnonymousSession(refused: Innertube): Promise<Innertube | null> {
+  const before = instance;
+  const held = await before?.catch(() => null);
+  if (instance !== before) return (await instance?.catch(() => null)) ?? null;
+  if (held && held !== refused) return held;
+  const now = Date.now();
+  renewedAt = renewedAt.filter((at) => now - at < RENEW_WINDOW_MS);
+  if (renewedAt.length >= MAX_RENEWALS) return null;
+  renewedAt.push(now);
+  trackLog.w('YouTube refused this anonymous session its stream; starting a new one');
+  instance = null;
+  const renewed = (async () => {
+    await refused.session.cache?.remove(SESSION_CACHE_KEY).catch(() => {});
+    return create();
+  })().catch((error: unknown) => {
+    if (instance === renewed) instance = null;
+    throw error;
+  });
+  instance = renewed;
+  return renewed.catch(() => null);
+}
+
 /**
  * A second instance for signed-in requests (prompt §5.3). Its InnerTube calls
  * go through the extension (`yt.fetch` with `auth`), which adds the user's

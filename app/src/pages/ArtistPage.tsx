@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type CSSProperties } from 'react';
-import { useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { BackButton, overlayGlassButtonClass } from '@/components/BackButton';
 import { ShareIcon } from '@/components/icons/MenuIcons';
@@ -159,6 +159,7 @@ function useLatestRelease(item: MusicItem): {
   onPlay: () => Promise<void>;
 } {
   const { ready } = useYouTubeReady();
+  const navigate = useNavigate();
   const [playing, setPlaying] = useState(false);
   const album = useQuery({
     ...albumQuery(item.id),
@@ -207,7 +208,10 @@ function useLatestRelease(item: MusicItem): {
           return;
         }
       }
-      playTrack(item);
+      // GRIFFIN: a release with no songs to play here opens its page: its id is an album's, not a video's.
+      const href = hrefFor(item);
+      if (href) void navigate(href);
+      else playTrack(item);
     } finally {
       setPlaying(false);
     }
