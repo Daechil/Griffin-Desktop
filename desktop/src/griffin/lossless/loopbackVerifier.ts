@@ -31,6 +31,22 @@ export class VerificationCancelledError extends Error {
   }
 }
 
+/** The user closed the in-app verification window before finishing the check. */
+export class VerificationWindowClosedError extends Error {
+  constructor(message = 'Verification window closed') {
+    super(message);
+    this.name = 'VerificationWindowClosedError';
+  }
+}
+
+/** The in-app verification window could not be opened or could not load the check. */
+export class VerificationWindowLoadError extends Error {
+  constructor(message = 'VERIFY_WINDOW_LOAD_FAILED') {
+    super(message);
+    this.name = 'VerificationWindowLoadError';
+  }
+}
+
 export const PREFERRED_LOOPBACK_PORT = 47291;
 export const MONITOR_POLL_MS = 500;
 export const FIRST_LOAD_TIMEOUT_MS = 15_000;
@@ -64,6 +80,8 @@ export interface LoopbackVerificationOptions {
   authMode?: LosslessAuthMode;
   locale?: Locale;
   onRelayReady?: (relayUrl: string) => void;
+  /** The isolated in-app window opened, by choice or because the external browser failed to launch. */
+  onInAppWindow?: () => void;
   onStage?: (stage: LosslessVerifyStage) => void;
   signal?: AbortSignal;
   preferredPort?: number;
@@ -316,8 +334,9 @@ function closeServer(server: Server): Promise<void> {
 }
 
 /**
- * Runs a user-driven manual Turnstile verification via local loopback relay (primary)
- * or an isolated manual BrowserWindow (fallback / `authMode === 'in-app'`).
+ * Runs a user-driven manual Turnstile verification in an isolated manual BrowserWindow
+ * (`authMode === 'in-app'`, or when the external browser fails to launch) or via the local
+ * loopback relay in the external browser. The window and the loopback server never outlive this call.
  * Never automates, spoofs, or injects into Turnstile.
  */
 export async function runLoopbackVerification(
@@ -332,6 +351,7 @@ export async function runLoopbackVerification(
     authMode = 'external',
     locale = DEFAULT_LOCALE,
     onRelayReady,
+    onInAppWindow,
     onStage,
     signal,
     preferredPort = PREFERRED_LOOPBACK_PORT,
@@ -362,6 +382,15 @@ export async function runLoopbackVerification(
   let tabClosedAtMs = 0;
   let usingInAppWindow = false;
   const inAppRef: { handle: InAppWindowHandle | null } = { handle: null };
+  const closeInAppWindow = () => {
+    const handle = inAppRef.handle;
+    inAppRef.handle = null;
+    try {
+      handle?.close();
+    } catch {
+      // Ignore close errors.
+    }
+  };
 
   let grantSettled = false;
   let resolveGrant!: (grant: string) => void;
@@ -621,11 +650,10 @@ export async function runLoopbackVerification(
           callbackUrl,
           attemptNonce: token,
           onGrant: (g) => resolveGrant(g),
-          onClosed: () => {
-            if (!grantSettled) reportStage('TAB_CLOSED');
-          },
+          onClosed: () => rejectGrant(new VerificationWindowClosedError()),
           onError: (err) => rejectGrant(err),
         });
+        onInAppWindow?.();
         return true;
       } catch {
         usingInAppWindow = false;
@@ -635,9 +663,7 @@ export async function runLoopbackVerification(
 
     const openedAt = now();
     if (authMode === 'in-app' && openInAppWindow) {
-      if (!launchInApp()) {
-        reportStage('BROWSER_UNREACHABLE');
-      }
+      if (!launchInApp()) throw new VerificationWindowLoadError();
     } else {
       try {
         await raceWithAbort(openBrowser(relayUrl), signal);
@@ -674,6 +700,8 @@ export async function runLoopbackVerification(
     overallTimer.unref?.();
 
     const receivedGrant = await grantPromise;
+    // Close now: a grant that arrived over the loopback server leaves the window open during the exchange.
+    closeInAppWindow();
     if (signal?.aborted) throw new VerificationCancelledError();
 
     reportStage('EXCHANGING');
@@ -683,14 +711,7 @@ export async function runLoopbackVerification(
     signal?.removeEventListener('abort', onAbort);
     if (monitorTimer) clearInterval(monitorTimer);
     if (overallTimer) clearTimeout(overallTimer);
-    if (inAppRef.handle) {
-      try {
-        inAppRef.handle.close();
-      } catch {
-        // Ignore close errors.
-      }
-      inAppRef.handle = null;
-    }
+    closeInAppWindow();
     await closeServer(server);
   }
 }

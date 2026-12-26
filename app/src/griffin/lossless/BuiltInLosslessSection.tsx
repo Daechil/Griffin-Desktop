@@ -29,6 +29,7 @@ export function BuiltInLosslessSection() {
   const snapshot = useGriffinLossless((s) => s.snapshot);
   const setEnabled = useGriffinLossless((s) => s.setEnabled);
   const setAutoVerify = useGriffinLossless((s) => s.setAutoVerify);
+  const setAuthMode = useGriffinLossless((s) => s.setAuthMode);
   const verify = useGriffinLossless((s) => s.verify);
   const verifyAll = useGriffinLossless((s) => s.verifyAll);
   const renewNow = useGriffinLossless((s) => s.renewNow);
@@ -168,6 +169,13 @@ export function BuiltInLosslessSection() {
           detail={t('lossless.autoReverifyDetail')}
           checked={snapshot.autoVerify}
           onChange={(on) => void setAutoVerify(on)}
+        />
+
+        <Toggle
+          label={t('lossless.externalBrowserLabel')}
+          detail={t('lossless.externalBrowserDetail')}
+          checked={snapshot.authMode === 'external'}
+          onChange={(on) => void setAuthMode(on ? 'external' : 'in-app')}
         />
       </section>
 

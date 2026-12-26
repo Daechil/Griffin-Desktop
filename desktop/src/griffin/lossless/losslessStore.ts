@@ -21,6 +21,8 @@ export interface LosslessStoreFile {
   version: 1;
   autoVerify: boolean;
   authMode: LosslessAuthMode;
+  /** Set once the user picks `authMode`; without it a stored `'external'` is only the old default. */
+  authModeChosen?: true;
   providers: Record<LosslessProviderId, LosslessProviderPersisted>;
   /** Encrypted Muzo personal API keys indexed by addon configId (`safeStorage` ONLY). */
   muzoKeys?: Record<string, Sealed>;
@@ -68,7 +70,7 @@ function defaultFile(): LosslessStoreFile {
   return {
     version: 1,
     autoVerify: false,
-    authMode: 'external',
+    authMode: 'in-app',
     providers: {
       tidal: { enabled: false, priority: 0 },
       qobuz: { enabled: false, priority: 1 },
@@ -80,7 +82,9 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
   const base = defaultFile();
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<LosslessStoreFile>;
-  const authMode: LosslessAuthMode = obj.authMode === 'in-app' ? 'in-app' : 'external';
+  // GRIFFIN: up to v3.0.0-beta.14 every file stored `'external'` with no UI to pick it, so only a marked choice counts.
+  const authModeChosen = obj.authModeChosen === true;
+  const authMode: LosslessAuthMode = authModeChosen && obj.authMode === 'external' ? 'external' : 'in-app';
   const providers = (obj.providers ?? {}) as Partial<Record<LosslessProviderId, Partial<LosslessProviderPersisted>>>;
 
   const readProvider = (id: LosslessProviderId, fallbackPriority: number): LosslessProviderPersisted => {
@@ -116,6 +120,7 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
     version: 1,
     autoVerify: obj.autoVerify === true,
     authMode,
+    ...(authModeChosen ? { authModeChosen } : {}),
     providers: {
       tidal: readProvider('tidal', 0),
       qobuz: readProvider('qobuz', 1),
@@ -175,8 +180,8 @@ export class LosslessConfigStore implements ZarzSessionStorage {
   }
 
   setAuthMode(mode: LosslessAuthMode): void {
-    if (this.data.authMode === mode) return;
-    this.data = { ...this.data, authMode: mode };
+    if (this.data.authMode === mode && this.data.authModeChosen) return;
+    this.data = { ...this.data, authMode: mode, authModeChosen: true };
     this.flushToDisk();
   }
 
@@ -347,13 +352,11 @@ export class LosslessConfigStore implements ZarzSessionStorage {
   deleteMuzoKey(configId: string): boolean {
     const id = configId.trim();
     if (!id || !this.data.muzoKeys?.[id]) return true;
-    const nextMuzoKeys = { ...this.data.muzoKeys };
+    const { muzoKeys, ...rest } = this.data;
+    const nextMuzoKeys = { ...muzoKeys };
     delete nextMuzoKeys[id];
     const nextData: LosslessStoreFile = {
-      version: this.data.version,
-      autoVerify: this.data.autoVerify,
-      authMode: this.data.authMode,
-      providers: this.data.providers,
+      ...rest,
       ...(Object.keys(nextMuzoKeys).length > 0 ? { muzoKeys: nextMuzoKeys } : {}),
     };
     if (!this.writeDataToDisk(nextData)) {

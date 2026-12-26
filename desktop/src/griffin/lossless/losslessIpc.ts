@@ -5,6 +5,7 @@ import { defaultGriffinUserAgent, sanitizeUserAgent } from '@bitchord/shared/gri
 import { desktopT } from '../../i18n';
 import { settingsNow } from '../../tray';
 import {
+  VerificationWindowLoadError,
   isAllowedVerifyUrl,
   runLoopbackVerification,
   type InAppWindowHandle,
@@ -62,8 +63,9 @@ export function extractGrantFromNavigation(url: string, callbackUrl: string, att
 }
 
 /**
- * Opens an isolated manual BrowserWindow for Cloudflare Turnstile ONLY when the user
- * selects in-app verification or the OS default browser fails to launch.
+ * Opens an isolated manual BrowserWindow for Cloudflare Turnstile (the default), or when the
+ * OS default browser fails to launch in external mode. It closes itself on grant, load failure
+ * and `close()`; `onClosed` fires only when something else (the user) closes it.
  * Never injects scripts, auto-clicks, or modifies headers/cookies.
  */
 export function openIsolatedVerifyWindow(
@@ -88,18 +90,25 @@ export function openIsolatedVerifyWindow(
   });
 
   let settled = false;
+  let pageShown = false;
+  // `destroy()`, not `close()`: a page's `beforeunload` handler can veto `close()` and orphan the window.
+  // Deferred, because this also runs inside the window's own navigation events.
+  const closeWindow = () => {
+    settled = true;
+    setImmediate(() => {
+      if (!win.isDestroyed()) win.destroy();
+    });
+  };
   const deliverGrant = (grant: string) => {
     if (settled) return;
-    settled = true;
+    closeWindow();
     opts.onGrant(grant);
-    if (!win.isDestroyed()) win.close();
   };
 
   const failLoad = () => {
     if (settled) return;
-    settled = true;
-    opts.onError?.(new Error('VERIFY_WINDOW_LOAD_FAILED'));
-    if (!win.isDestroyed()) win.close();
+    closeWindow();
+    opts.onError?.(new VerificationWindowLoadError());
   };
 
   const checkNavigation = (event: Electron.Event, url: string) => {
@@ -121,23 +130,26 @@ export function openIsolatedVerifyWindow(
   });
   win.webContents.on('will-navigate', checkNavigation);
   win.webContents.on('will-redirect', checkNavigation);
+  win.webContents.on('did-navigate', () => {
+    pageShown = true;
+  });
   win.on('closed', () => {
-    if (!settled) opts.onClosed();
+    if (settled) return;
+    settled = true;
+    opts.onClosed();
   });
 
   if (isAllowedVerifyUrl(opts.challengeUrl)) {
-    void win.loadURL(opts.challengeUrl).catch(() => {
+    void win.loadURL(opts.challengeUrl).catch((error: unknown) => {
+      // `loadURL` also rejects when the shown page itself moves on (e.g. Cloudflare reloading it): not a failure.
+      if (pageShown && (error as { code?: unknown } | null)?.code === 'ERR_ABORTED') return;
       failLoad();
     });
   } else {
     failLoad();
   }
 
-  return {
-    close() {
-      if (!win.isDestroyed()) win.close();
-    },
-  };
+  return { close: closeWindow };
 }
 
 /** Registers `griffin-lossless:*` IPC handlers and starts the built-in Tidal/Qobuz manager. */
@@ -182,7 +194,7 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
     store,
     tidal,
     qobuz,
-    verifyRunner: ({ provider, authMode, signal, onRelayReady, onStage }) =>
+    verifyRunner: ({ provider, authMode, signal, onRelayReady, onInAppWindow, onStage }) =>
       runLoopbackVerification({
         label: provider.label,
         authMode,
@@ -193,6 +205,7 @@ export function serveLossless(getWindow: () => BrowserWindow | null, fromPage: F
         openBrowser: (url) => shell.openExternal(url),
         openInAppWindow: (opts) => openIsolatedVerifyWindow(opts, getWindow()),
         onRelayReady,
+        onInAppWindow,
         onStage,
       }),
     openExternal: (url) => shell.openExternal(url),

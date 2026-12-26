@@ -62,6 +62,8 @@ export const desktopKo: Record<DesktopI18nKey, string> = {
   'lossless.noticeExpired': '{label} 인증이 만료됐어요. 무손실을 계속 쓰려면 애드온에서 다시 켜 주세요.',
   'lossless.noticeExpiring': '{label} 인증이 약 {minutes}분 뒤에 만료돼요. 무손실을 유지하려면 애드온에서 연장해 주세요.',
   'lossless.errorTimeout': '인증 시간이 초과됐어요. 다시 시도해 주세요.',
+  'lossless.errorWindowClosed': '인증을 마치기 전에 인증 창이 닫혔어요. 다시 시도하거나 외부 브라우저로 열어 주세요.',
+  'lossless.errorWindowLoad': '인증 창을 열지 못했어요. 다시 시도하거나 외부 브라우저로 열어 주세요.',
   'lossless.errorUnreachable': '인증 서버에 연결하지 못했어요',
   'lossless.errorFailed': '인증에 실패했어요',
 
