@@ -244,11 +244,15 @@ export function takeMarkers(text: string): Set<string> {
   return marks;
 }
 
-/** What is printed ahead of a singer's name. "Vo" needs its dot or colon to be the label. */
-const VOICE_AFTER =
-  /(?<![\p{L}\p{N}])(?:(?:vocal\s+by|vocal|보컬|ボーカル|cv|성우|声優)(?![\p{L}\p{N}])|vo\s*[.:])(.*)/u;
+/** "Vocals" and "Vo", which need their dot or colon to be the label: "Vocals Only" names nobody. */
+const VOCAL_SPELLINGS = /(?<![\p{L}\p{N}])(?:vocals(?=\s*[.:]|\s+by(?![\p{L}\p{N}]))|vo(?=\s*[.:]))/gu;
+/** What is printed ahead of a singer's name. */
+const VOICE_LABEL = String.raw`(?<![\p{L}\p{N}])(?:vocal|보컬|ボーカル|cv|성우|声優)(?:[\s.:]+by)?(?![\p{L}\p{N}])`;
+const VOICE_AFTER = new RegExp(`${VOICE_LABEL}(.*)`, 'gu');
+/** The label printed again ahead of the next name: "Vo. 이스마엘 / Vo. 히스클리프". */
+const VOICE_LABEL_AGAIN = new RegExp(String.raw`^[^\p{L}\p{N}]*${VOICE_LABEL}(?=.*[\p{L}\p{N}])`, 'u');
 /** What is printed after it. */
-const VOICE_BEFORE = /(.*?)(?<![\p{L}\p{N}])(?:ver|version|버전|バージョン)(?![\p{L}\p{N}])/u;
+const VOICE_BEFORE = /(.*?)(?<![\p{L}\p{N}])(?:ver|version|버전|バージョン)(?![\p{L}\p{N}])/gu;
 const VOICE_SEPARATORS = /[,/·、×+]|\band\b/u;
 
 /** The take words that can stand beside a singer's name without naming another take. */
@@ -263,20 +267,27 @@ const NOT_VOICES = new Set([
 
 /**
  * The singers or characters a normalized [segment], without its feat. credit, says a version is
- * by (`TrackMatcher.voicesIn`, Android `cd7b13ce9`): "이스마엘" in "Vocal. 이스마엘" and "이스마엘 ver.".
+ * by (`TrackMatcher.voicesIn`, Android `33ce31617`): "이스마엘" in "Vocal. 이스마엘" and "이스마엘 ver.".
  * None when it names another take ("Live ver.") or nobody ("Vocal", "Album Ver.").
  */
 export function voicesIn(segment: string, wordsOf: (text: string) => string[], noise: ReadonlySet<string>): string[] {
-  const text = segment.replaceAll('vocals by', 'vocal by');
+  const text = segment.replace(VOCAL_SPELLINGS, 'vocal');
   if ([...takeMarkers(text)].some((mark) => !VOICE_WORDS.has(mark))) return [];
-  for (const label of [VOICE_AFTER, VOICE_BEFORE]) {
-    const names = (label.exec(text)?.[1] ?? '')
-      .split(VOICE_SEPARATORS)
-      .map((name) => wordsOf(name).filter((w) => !noise.has(w) && !NOT_VOICES.has(w) && !/^\p{Nd}+$/u.test(w)).join(' '))
+  const namesIn = (label: RegExp) =>
+    [...text.matchAll(label)]
+      .flatMap((m) => m[1]!.split(VOICE_SEPARATORS))
+      .map((name) =>
+        wordsOf(name.replace(VOICE_LABEL_AGAIN, ''))
+          .filter((w) => !noise.has(w) && !NOT_VOICES.has(w) && !/^\p{Nd}+$/u.test(w))
+          .join(' '),
+      )
       .filter(Boolean);
-    if (names.length) return names;
-  }
-  return [];
+  const after = namesIn(VOICE_AFTER);
+  const before = namesIn(VOICE_BEFORE);
+  // "ver." more than once is printed after each name: "이스마엘 Vocal ver. / 히스클리프 Vocal ver."
+  const repeated = [...text.matchAll(VOICE_BEFORE)].length > 1;
+  const [first, second] = repeated ? [before, after] : [after, before];
+  return first.length ? first : second;
 }
 
 /**

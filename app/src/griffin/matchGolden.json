@@ -624,6 +624,111 @@
       "target": { "title": "사라지네", "artist": "ProjectMoon", "durationSec": 207 },
       "candidate": { "title": "사라지네 (Album Ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
       "expectedMatch": true
+    },
+    {
+      "id": "voice-ver-repeated-vs-solo-rejected",
+      "name": "A solo version is rejected for a duet that repeats ver.",
+      "target": { "title": "사라지네 (이스마엘 ver. / 히스클리프 ver.)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-solo-vs-ver-repeated-rejected",
+      "name": "A duet that repeats ver. is rejected for a solo version",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (이스마엘 ver. / 히스클리프 ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-ver-repeated-same",
+      "name": "ver. after each name is the same duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (이스마엘 ver. / 히스클리프 ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-version-repeated-same",
+      "name": "Version and 버전 after each name are the same duet",
+      "target": { "title": "사라지네 (이스마엘 Version / 히스클리프 Version)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (히스클리프 버전, 이스마엘 버전)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-vocal-ver-repeated-same",
+      "name": "Vocal ver. after each name is the same duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (이스마엘 Vocal ver. / 히스클리프 Vocal ver.)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-vo-repeated-same",
+      "name": "Vo. before each name is the same duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vo. 이스마엘 / Vo. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-cv-repeated-same",
+      "name": "CV. before each name is the same duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (CV. 이스마엘 / CV. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-hangul-repeated-same",
+      "name": "보컬: before each name is the same duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (보컬: 이스마엘, 보컬: 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-by-repeated-same",
+      "name": "Vocal by before each name is the same duet",
+      "target": { "title": "사라지네 (Vocal. 이스마엘 & 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal by 이스마엘 / Vocal by 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-vo-repeated-vs-solo-rejected",
+      "name": "A solo version is rejected for a duet that repeats Vo.",
+      "target": { "title": "사라지네 (Vo. 이스마엘 / Vo. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-dot-by-same",
+      "name": "Vocal. by names the same singer as Vocal.",
+      "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. by 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-vocals-dot-other-rejected",
+      "name": "Different names after Vocals. are rejected",
+      "target": { "title": "사라지네 (Vocals. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocals. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-vocals-colon-other-rejected",
+      "name": "Different names after Vocals: are rejected",
+      "target": { "title": "사라지네 (Vocals: 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocals. 히스클리프)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "voice-vocals-same",
+      "name": "Vocals. and Vocals: name the same singer as Vocal.",
+      "target": { "title": "사라지네 (Vocals: 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "voice-vocals-only-same",
+      "name": "Vocals Only names no singer and matches itself",
+      "target": { "title": "사라지네 (Vocals Only)", "artist": "ProjectMoon", "durationSec": 207 },
+      "candidate": { "title": "사라지네 (Vocals Only)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
+      "expectedMatch": true
     }
   ],
   "sharesArtist": [
@@ -675,7 +780,10 @@
     { "id": "lo-slash-fi", "name": "Song (Lo/Fi) yields no version markers", "raw": "Song (Lo/Fi)", "expectedCore": "song", "expectedVersions": [] },
     { "id": "a-cappella", "name": "Song (A Cappella) yields acappella", "raw": "Song (A Cappella)", "expectedCore": "song", "expectedVersions": ["acappella"] },
     { "id": "a-capella", "name": "Song (A Capella) yields acapella", "raw": "Song (A Capella)", "expectedCore": "song", "expectedVersions": ["acapella"] },
-    { "id": "mash-up", "name": "Song (Mash Up) yields mashup", "raw": "Song (Mash Up)", "expectedCore": "song", "expectedVersions": ["mashup"] }
+    { "id": "mash-up", "name": "Song (Mash Up) yields mashup", "raw": "Song (Mash Up)", "expectedCore": "song", "expectedVersions": ["mashup"] },
+    { "id": "vocals-only", "name": "Song (Vocals Only) yields vocals", "raw": "Song (Vocals Only)", "expectedCore": "song", "expectedVersions": ["vocals"] },
+    { "id": "vocal-only", "name": "Song (Vocal Only) yields vocal", "raw": "Song (Vocal Only)", "expectedCore": "song", "expectedVersions": ["vocal"] },
+    { "id": "vocals-dot-name", "name": "Song (Vocals. Ishmael) names a singer, not a take", "raw": "Song (Vocals. Ishmael)", "expectedCore": "song", "expectedVersions": [] }
   ],
   "searchableTitle": [
     { "id": "artist-prefix-upload", "name": "Artist - Title upload convention", "title": "Mithoon - Tera Mera Rishta (Official Video)", "artist": "Mithoon", "expected": "tera mera rishta" },

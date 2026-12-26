@@ -179,15 +179,23 @@ describe("GRIFFIN: one singer's version of a song (TrackMatcherAccentsTest)", ()
   it.each([
     '(Vocal. 이스마엘)', '(Vocal by 이스마엘)', '(Vocals by 이스마엘)', '(Vo: 이스마엘)', '(보컬: 이스마엘)', '(ボーカル 이스마엘)',
     '(CV.이스마엘)', '(성우 이스마엘)', '(声優：이스마엘)', '(이스마엘 버전)', '(이스마엘 バージョン)', '(이스마엘 Vocal Ver.)',
-    '(Main Vocal. 이스마엘)', '(Vocal. 이스마엘 feat. 단테)', '[Vocal. 이스마엘', '- Vo. 이스마엘', '| 이스마엘 ver.',
+    '(Main Vocal. 이스마엘)', '(Vocals. 이스마엘)', '(Vocals: 이스마엘)', '(Vocal. by 이스마엘)', '(Vocal. 이스마엘 feat. 단테)', '[Vocal. 이스마엘', '- Vo. 이스마엘', '| 이스마엘 ver.',
   ])('reads the singer out of %s', (label) => {
     expect(named(label)).toMatchObject({ core: '노래', voices: new Set(['이스마엘']), versions: new Set() });
   });
 
-  it.each(['(Vocal. A, B)', '(A & B ver.)', '(CV. A/B)', '(Vocal. B×A)', '(Vo. A、B)', '(A + B Version)', '(Vocal. A·B)'])(
-    'reads both singers out of %s',
-    (label) => expect([...(named(label).voices ?? [])].sort()).toEqual(['a', 'b']),
-  );
+  it.each([
+    '(Vocal. A, B)', '(A & B ver.)', '(CV. A/B)', '(Vocal. B×A)', '(Vo. A、B)', '(A + B Version)', '(Vocal. A·B)',
+    '(A ver. / B ver.)', '(A ver. B ver.)', '(A Vocal Ver. / B Vocal Ver.)', '(CV. A ver. / CV. B ver.)', '(A バージョン、B バージョン)',
+    '(Vo. A / Vo. B)', '(CV. A / CV. B)', '(보컬: A, 보컬: B)', '(성우 A / 성우 B)', '(Vocal by A / Vocal by B)', '(Vocals. A / Vocals. B)',
+  ])('reads both singers out of %s', (label) => expect([...(named(label).voices ?? [])].sort()).toEqual(['a', 'b']));
+
+  it.each([
+    ['(성우 ver.)', ['성우']], ['(보컬 버전)', ['보컬']],
+    ['(Vocal. Vo Ha Tram)', ['vo ha tram']], ['(Vocal. Vo Ha Tram, Byron)', ['vo ha tram', 'byron']],
+  ])('drops a label only where a name follows it, and never a part of a name: %s', (label, names) => {
+    expect(named(label)).toMatchObject({ core: '노래', voices: new Set(names), versions: new Set() });
+  });
 
   it.each([
     ['(Vocal)', 'vocal'], ['(Vocals Only)', 'vocals'], ['(Vocal Only)', 'vocal'], ['(New Version)', 'version'], ['(Live ver.)', 'live'],
