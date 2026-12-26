@@ -1,4 +1,5 @@
 import type { BiniHit, LyricsQuery } from '@/lyrics/providers';
+import { bodySeconds } from '@/lyrics/parse';
 import { lengthFit, type StatedCut } from './lyricsFit';
 import { sameArtists, sameNames, sameSong, type FoundSong } from './songMatch';
 
@@ -8,14 +9,23 @@ import { sameArtists, sameNames, sameSong, type FoundSong } from './songMatch';
  * things its own way; [foundSong] reads them all.
  */
 
-type Named = Partial<Record<'track_name' | 'artist_name', string>> & { duration?: number };
+type Named = Partial<Record<'track_name' | 'trackName' | 'songname' | 'song' | 'artist_name' | 'artistName' | 'singername' | 'singer', string>> & {
+  duration?: number;
+};
 
 /** A length as seconds: some answers state it in ms, and no song lasts 10,000 s. */
 const inSeconds = (length: number | null | undefined) => (length && length > 0 ? (length > 10_000 ? length / 1000 : length) : null);
 
+/** KuGou marks the matched words in its names: `<em>Lemon</em>`. */
+const unmarked = (name: string | undefined) => name?.replace(/<[^>]+>/g, '');
+
 function foundSong(hit: object): FoundSong {
   const h = hit as Named;
-  return { title: h.track_name, artist: h.artist_name, durationSec: inSeconds(h.duration) };
+  return {
+    title: unmarked(h.track_name ?? h.trackName ?? h.songname ?? h.song),
+    artist: unmarked(h.artist_name ?? h.artistName ?? h.singername ?? h.singer),
+    durationSec: inSeconds(h.duration),
+  };
 }
 
 /** Whether a hit is the song asked about. */
@@ -27,7 +37,23 @@ export function statedCut(hit: object, q: LyricsQuery): StatedCut {
   return { ...(found.durationSec && { matchedDurationSec: found.durationSec }), matchedExactly: sameNames(q, found) };
 }
 
+/** KuGou's test: an answer that names no song is let through, as on the phone. */
+export const isSongOrUnnamed = (hit: object, q: LyricsQuery) => !foundSong(hit).title?.trim() || isSong(hit, q);
+
+// Handed on so providers.ts, which already imports this file, needs no second changed import.
+export { bodySeconds };
+
+/** The words with what their hit says about its cut. */
+export const withCut = <T extends object>(words: T | null, hit: object, q: LyricsQuery) => words && { ...words, ...statedCut(hit, q) };
+
 const gapTo = (hit: object, q: LyricsQuery) => Math.abs((foundSong(hit).durationSec ?? 0) - q.durationMs / 1000);
+
+/**
+ * The nearest in length among this song's own entries: a search answers with
+ * anything that shares a word, and the nearest of those can be another song.
+ */
+export const nearestSong = <T extends object>(hits: T[], q: LyricsQuery): T | undefined =>
+  hits.filter((hit) => isSong(hit, q)).sort((a, b) => gapTo(a, q) - gapTo(b, q))[0];
 
 /**
  * BiniLyrics' answer that is this recording (BiniLyrics.kt's identify). Asked

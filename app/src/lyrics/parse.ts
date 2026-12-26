@@ -10,6 +10,7 @@ import {
   type LyricWord,
   type TimedRun,
 } from './model';
+import type { StatedCut } from '@/griffin/lyrics/lyricsFit'; // GRIFFIN
 
 /**
  * Every wire format the providers use, read into the lyric model: ports of
@@ -392,7 +393,9 @@ function plain(content: string): LyricLine[] {
     .map((l) => line(0, l));
 }
 
-export interface Parsed {
+/** GRIFFIN: how long the cut is that a TTML document is timed to, by its `<body dur>`; undefined where it says nothing usable. */
+export const bodySeconds = (ttml: string | null) => Math.max(0, ttmlTime(/<body\b[^>]*\sdur\s*=\s*["']([^"']+)["']/.exec(ttml ?? '')?.[1]) ?? 0) / 1000 || undefined;
+export interface Parsed extends StatedCut {
   lines: LyricLine[];
   /** The original document, when it was TTML: am-lyrics renders it as is. */
   ttml: string | null;
@@ -419,7 +422,7 @@ export function parseProvider(raw: string): Parsed | null {
     if (lines.length) lrc = content;
     else lines = plain(content);
   }
-  return lines.some((l) => l.text.trim()) ? { lines, ttml, ...(lrc ? { lrc } : {}) } : null;
+  return lines.some((l) => l.text.trim()) ? { lines, ttml, matchedDurationSec: bodySeconds(ttml), ...(lrc ? { lrc } : {}) } : null;
 }
 
 /** Parses a locally saved sidecar lyrics file (`.ttml` or `.lrc`). */

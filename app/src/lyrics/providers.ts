@@ -27,7 +27,7 @@ export type SharedGet = (url: string) => Promise<string | null>;
 const fromTtml = (ttml: string | null): Parsed | null => {
   if (!ttml) return null;
   const lines = parseTtml(ttml);
-  return lines.length ? { lines, ttml } : null;
+  return lines.length ? { lines, ttml, matchedDurationSec: match.bodySeconds(ttml) } : null; // GRIFFIN: its length
 };
 const fromLines = (lines: LyricLine[] | null | undefined, lrc?: string | null): Parsed | null =>
   lines?.some((l) => l.text.trim()) ? { lines, ttml: null, ...(lrc ? { lrc } : {}) } : null;
@@ -351,7 +351,7 @@ export async function kugou(q: LyricsQuery): Promise<Parsed | null> {
     await lyricsGet(urlWith('https://mobileservice.kugou.com/api/v3/search/song', { version: 9108, plat: 0, pagesize: 8, showtype: 0, keyword }), ext),
   );
   const hashes = (songs?.data?.info ?? [])
-    .filter((s) => secs <= 0 || Math.abs((s.duration ?? -1) - secs) <= 8)
+    .filter((s) => (secs <= 0 || Math.abs((s.duration ?? -1) - secs) <= 8) && match.isSongOrUnnamed(s, q)) // GRIFFIN: by name too
     .sort((a, b) => Math.abs((a.duration ?? 0) - secs) - Math.abs((b.duration ?? 0) - secs))
     .map((s) => s.hash);
   type Candidates = { candidates?: { id: string; accesskey: string }[] };
@@ -362,7 +362,7 @@ export async function kugou(q: LyricsQuery): Promise<Parsed | null> {
   }
   candidate ??= json<Candidates>(
     await lyricsGet(urlWith('https://lyrics.kugou.com/search', { ver: 1, man: 'yes', client: 'pc', keyword, duration: secs > 0 ? secs * 1000 : null }), ext),
-  )?.candidates?.[0];
+  )?.candidates?.find((c) => match.isSongOrUnnamed(c, q)); // GRIFFIN: not just the first
   if (!candidate) return null;
   const download = json<{ content?: string }>(
     await lyricsGet(urlWith('https://lyrics.kugou.com/download', { fmt: 'lrc', charset: 'utf8', client: 'pc', ver: 1, id: candidate.id, accesskey: candidate.accesskey }), ext),
@@ -372,7 +372,7 @@ export async function kugou(q: LyricsQuery): Promise<Parsed | null> {
     const lrc = new TextDecoder().decode(Uint8Array.from(atob(download.content), (c) => c.charCodeAt(0)));
     const stripped = stripKugouCredits(lrc);
     if (isKugouInstrumentalNotice(stripped)) return null;
-    return fromLines(parseLrc(stripped), stripped);
+    return match.withCut(fromLines(parseLrc(stripped), stripped), candidate, q); // GRIFFIN: with its length
   } catch {
     return null;
   }
@@ -393,9 +393,8 @@ export async function lrclib(q: LyricsQuery): Promise<Parsed | null> {
   let synced = exact;
   if (!synced) {
     const hits = json<{ syncedLyrics?: string; duration?: number }[]>(await lyricsGet(urlWith('https://lrclib.net/api/search', { track_name: title, artist_name: artist })));
-    synced = (hits ?? [])
-      .filter((h) => h.syncedLyrics?.trim())
-      .sort((a, b) => Math.abs((a.duration ?? 0) - secs) - Math.abs((b.duration ?? 0) - secs))[0]?.syncedLyrics;
+    const hit = match.nearestSong((hits ?? []).filter((h) => h.syncedLyrics?.trim()), q); // GRIFFIN: of this song's own entries
+    return hit ? match.withCut(fromLines(parseLrc(hit.syncedLyrics!), hit.syncedLyrics), hit, q) : null;
   }
   return synced ? fromLines(parseLrc(synced), synced) : null;
 }
