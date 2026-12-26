@@ -244,6 +244,8 @@ export function GriffinLyricsView({
       if (scrollIdx !== prevScrolled && scrollIdx >= 0 && performance.now() >= manualScrollUntilRef.current) {
         const targetEl = lineRefs.current[scrollIdx];
         if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+          // Menu.tsx closes on a scroll outside it, but not on one that carries this mark.
+          scrollerRef.current?.setAttribute('data-auto-scroll', '');
           try {
             targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
           } catch {
@@ -369,6 +371,9 @@ export function GriffinLyricsView({
     wordRefs.current.set(lineIndex, list);
   };
 
+  /** From here on a scroll is the listener's own, until the list next moves by itself. */
+  const takeScroll = () => scrollerRef.current?.removeAttribute('data-auto-scroll');
+
   // Clear word ref buckets before each React render so refs stay clean.
   wordRefs.current.clear();
 
@@ -439,8 +444,11 @@ export function GriffinLyricsView({
       className={`griffin-lyrics-view relative flex min-h-0 flex-1 flex-col overflow-y-auto px-5 ${topPaddingClass} ${bottomPaddingClass} ${surfaceTone}${full ? ` ${FULL_LYRICS_FADE_MASK_CLASS}` : ''}${lineBounds.length ? '' : ' [&_[data-line-index]]:opacity-100'}`}
       style={{ fontFamily: "'BitChord SF Pro Display', 'Pretendard', 'DM Sans', system-ui, sans-serif" }}
       onWheel={() => {
+        takeScroll();
         manualScrollUntilRef.current = performance.now() + 4_000;
       }}
+      onTouchMove={takeScroll}
+      onKeyDown={takeScroll}
     >
       {(statusMessage || engineBadge || loading) && (
         <div

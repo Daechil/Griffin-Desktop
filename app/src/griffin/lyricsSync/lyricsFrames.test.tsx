@@ -20,11 +20,13 @@ vi.mock('@/state/player', async (original) => ({
   isRemote: () => heard.remote,
 }));
 
+import { Menu } from '@/components/Menu';
 import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
 import { LyricsView } from '@/shell/LyricsPanel';
 import { useConnect } from '@/connect/session';
 import { usePlayer } from '@/state/player';
 import { clearManualOffset, setManualOffset, useSyncRecords } from './store';
+import { SyncSheet } from './SyncSheet';
 import { useAppliedOffset } from './useEffectiveOffset';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -155,6 +157,75 @@ describe('scrolling ahead in the translated lyrics', () => {
 });
 
 const here = { audioKey: null, lyricsId: null };
+
+describe('a menu open over the translated lyrics', () => {
+  const onClose = vi.fn();
+  const view = () => host.querySelector('[data-griffin-lyrics-view]')!;
+  const scrolls = (el: Element) => act(() => void el.dispatchEvent(new Event('scroll')));
+
+  beforeEach(() => {
+    onClose.mockClear();
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList); // it closes at once
+    // As in a browser: moving to a line scrolls the list it is in.
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledTo.push((this as HTMLElement).dataset.lineIndex ?? 'gap');
+      this.closest('[data-griffin-lyrics-view]')!.dispatchEvent(new Event('scroll'));
+    };
+  });
+
+  const open = async () => {
+    const anchor = document.createElement('button');
+    host.append(anchor);
+    await render(
+      <>
+        {griffinView()}
+        <div data-testid="elsewhere" />
+        <Menu anchor={anchor} label="menu" onClose={onClose}>
+          <SyncSheet trackId="song-a" onBack={() => {}} />
+        </Menu>
+      </>,
+    );
+    frame(0);
+    scrolledTo = [];
+  };
+
+  it('stays open when the song moves on to the next line', async () => {
+    heard.sec = 14.4;
+    await open();
+    frame(120); // 14.520: sets off for the second line
+    expect(scrolledTo).toEqual(['1']);
+    scrolls(view()); // a smooth move goes on for some frames
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('stays open when a new value moves the words of a held song', async () => {
+    heard.sec = 14;
+    heard.paused = true;
+    await open();
+    act(() => setManualOffset('song-a', -1_500, here));
+    expect(scrolledTo).toEqual(['1']);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(['wheel', 'touchmove', 'keydown'])('still closes when the lyrics are scrolled by hand (%s)', async (by) => {
+    heard.sec = 14.4;
+    await open();
+    frame(120);
+    act(() => void view().dispatchEvent(new Event(by, { bubbles: true })));
+    expect(onClose).not.toHaveBeenCalled();
+    scrolls(view());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('still closes when something else is scrolled', async () => {
+    heard.sec = 14.4;
+    await open();
+    frame(120);
+    expect(onClose).not.toHaveBeenCalled();
+    scrolls(host.querySelector('[data-testid="elsewhere"]')!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
 const seekedTo = () => {
   const seek = vi.fn();
   usePlayer.setState({ seek });

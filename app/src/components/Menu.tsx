@@ -241,6 +241,7 @@ export function Menu({
       if (!panel.current?.contains(event.target as Node)) requestClose();
     };
     const onScroll = (event: Event) => {
+      if ((event.target as Element).hasAttribute?.('data-auto-scroll')) return; // GRIFFIN: the lyrics following the song, not a hand
       if (!panel.current?.contains(event.target as Node)) requestClose();
     };
     const onResize = () => requestClose();
