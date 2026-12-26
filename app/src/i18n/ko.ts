@@ -368,6 +368,8 @@ export const ko: Record<I18nKey, string> = {
   'lyrics.thisProvider': '이 제공처',
   'lyrics.emptyProviderDetail': '이 제공처에는 해당 곡의 가사가 없어요. 위 목록에서 다른 제공처나 최적 제공처를 골라 보세요.',
   'lyrics.emptyNoneDetail': '어느 가사 제공처에서도 이 곡을 찾지 못했어요. 위 목록에서 다른 제공처를 골라 보세요.',
+  'lyrics.timingSuspect': '이 가사는 시각이 맞지 않아 시각 없이 보여 드려요',
+  'lyrics.timingSuspectPicked': '이 가사는 곡 길이와 달라서 시각이 어긋날 수 있어요',
   'lyrics.source.lrc-red': '녹음별로 맞춘 음절 단위 Apple 타이밍이에요',
   'lyrics.source.bini': '같은 Apple 타이밍을 녹음 원본에 직접 맞췄어요',
   'lyrics.source.better-lyrics': '단어 단위 Apple Music 타이밍이에요',

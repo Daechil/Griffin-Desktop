@@ -1,7 +1,23 @@
+import { isGap, type LyricLine } from '@/lyrics/model';
+import type { LyricsResult, LyricsResultSource } from '@/lyrics/repository';
+
 /**
  * Whether found lyrics are timed to the recording that is playing. Both apps
  * hold a provider's stated length against the song's by the same steps.
  */
+
+declare module '@/lyrics/repository' {
+  interface LyricsResult {
+    /**
+     * The words are probably timed to another cut. Their times are all still here:
+     * presentLyrics takes them off for the screen, and nothing may be written to a
+     * file or planned from them.
+     */
+    timingSuspect?: boolean;
+    /** The length of the cut the provider timed them to, where it said. */
+    matchedDurationSec?: number;
+  }
+}
 
 export type Fit = 'right' | 'suspect' | 'wrong';
 
@@ -32,3 +48,36 @@ export function lengthFit(
   if (gap <= RIGHT_MS || (exactly && gap <= RIGHT_FOR_SAME_NAMES_MS)) return 'right';
   return gap <= SUSPECT_MS || byRecording ? 'suspect' : 'wrong';
 }
+
+/** A last line that starts this long after the song ended was timed to a longer cut. */
+const PAST_END_MS = 2000;
+
+const runsPast = (lines: readonly LyricLine[], durationMs: number) =>
+  durationMs > 0 && lines.some((l) => !isGap(l) && l.timeMs > durationMs + PAST_END_MS);
+
+/** Asked by the id of the video that plays: whatever they answer is timed to it. */
+const BY_VIDEO: readonly LyricsResultSource[] = ['youtube-captions', 'youtube-music'];
+/** Asked by ISRC once it is known, not by name. */
+const BY_RECORDING: readonly LyricsResultSource[] = ['lrc-red', 'bini'];
+
+const suspectIf = (suspect: boolean, result: LyricsResult): LyricsResult => (suspect && result.synced ? { ...result, timingSuspect: true } : result);
+
+/** A provider's words, marked where their times are doubtful; null when they are another recording's. */
+export function judged(result: LyricsResult, cut: StatedCut, song: { durationMs: number; isrc: string | null }): LyricsResult | null {
+  if (BY_VIDEO.includes(result.source)) return result;
+  const seconds = cut.matchedDurationSec;
+  const fit = lengthFit(song.durationMs, seconds, { exactly: cut.matchedExactly, byRecording: !!song.isrc && BY_RECORDING.includes(result.source) });
+  if (fit === 'wrong') return null;
+  return suspectIf(fit === 'suspect' || runsPast(result.lines, song.durationMs), seconds ? { ...result, matchedDurationSec: seconds } : result);
+}
+
+/** Words no provider stated a length for, a saved file's or a phone's: only their own last line tells. */
+export function heldToLength<T extends LyricsResult | null | undefined>(result: T, durationMs: number): T | LyricsResult {
+  if (!result || BY_VIDEO.includes(result.source)) return result;
+  return suspectIf(runsPast(result.lines, durationMs), result);
+}
+
+export const isRight = (result: LyricsResult | null | undefined) => !!result && !result.timingSuspect;
+
+/** The first answer, unless a later one is right where it was not. */
+export const betterOf = (first: LyricsResult | null, later: LyricsResult | null) => (isRight(first) || !isRight(later) ? (first ?? later) : later);

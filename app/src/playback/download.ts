@@ -478,7 +478,7 @@ async function saveResolvedLyrics(
   fallbackName: string,
 ): Promise<'ttml' | 'lrc' | null> {
   const saveLyrics = desktop?.downloads?.saveLyrics;
-  if (!saveLyrics || !lyrics || !lyrics.lines.length) return null;
+  if (!saveLyrics || !lyrics || !lyrics.lines.length || lyrics.timingSuspect) return null; // GRIFFIN: a saved file is read first ever after
   try {
     const useTtml = lyrics.rawFormat === 'ttml' || (!lyrics.lrc && Boolean(lyrics.ttml));
     const ext: 'ttml' | 'lrc' = useTtml ? 'ttml' : 'lrc';

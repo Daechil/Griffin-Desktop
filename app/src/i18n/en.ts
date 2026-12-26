@@ -366,6 +366,8 @@ export const en = {
   'lyrics.thisProvider': 'this provider',
   'lyrics.emptyProviderDetail': 'This provider hasn’t got this song. Pick another, or Best available, in the list above.',
   'lyrics.emptyNoneDetail': 'None of the lyric providers has this song. Try another in the list above.',
+  'lyrics.timingSuspect': 'These lyrics are timed to another version, so they are shown without timing',
+  'lyrics.timingSuspectPicked': 'These lyrics don’t match the song’s length, so their timing may be off',
   'lyrics.source.lrc-red': 'Apple timings by recording, syllable by syllable',
   'lyrics.source.bini': 'The same Apple timings, matched on the recording itself',
   'lyrics.source.better-lyrics': 'Apple Music timings, word by word',

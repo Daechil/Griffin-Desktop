@@ -604,7 +604,7 @@ function askPhoneForLyrics(track: LyricsTrack): Promise<LyricsResult | null | un
     const listener = (answer: LyricsAnswer) => {
       if (!answer.found || !answer.lines?.length) return done(null);
       const source = (answer.source ?? 'phone') as LyricsSourceId;
-      done(sharedResult(source, answer.label ?? 'Phone', answer.lines.map(fromWire)));
+      done({ ...sharedResult(source, answer.label ?? 'Phone', answer.lines.map(fromWire)), timingSuspect: 'timingSuspect' in answer && answer.timingSuspect === true }); // GRIFFIN: the phone's own doubt
     };
     const timer = setTimeout(() => done(undefined), LYRICS_WAIT_MS);
     lyricsWaiting.set(track.videoId, listener);

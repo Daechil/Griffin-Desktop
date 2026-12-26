@@ -612,7 +612,7 @@ async function sungSpans(videoId: string) {
     }).catch(() => null),
     new Promise<null>((r) => setTimeout(() => r(null), LYRICS_WAIT_MS)),
   ]);
-  if (!found?.synced) return null;
+  if (!found?.synced || found.timingSuspect) return null; // GRIFFIN: doubtful times say nothing about this sound
   return sungSpansFromLines(
     found.lines.map((l) => ({ timeMs: l.timeMs, endMs: hasKnownEnd(l) ? endMs(l) : null, blank: isGap(l) })),
   );

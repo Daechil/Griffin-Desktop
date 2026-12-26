@@ -22,6 +22,7 @@ import { isWordSynced, type LyricLine } from '@/lyrics/model';
 import { parseTtml } from '@/lyrics/parse';
 // GRIFFIN: Option B hybrid AI lyrics view, modal, hook & settings
 import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
+import { PresentedLyrics } from '@/griffin/lyrics/PresentedLyrics';
 import { useEffectiveOffset } from '@/griffin/lyricsSync/useEffectiveOffset';
 import { SongMeaningModal } from '@/griffin/lyrics/SongMeaningModal';
 import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
@@ -1009,9 +1010,7 @@ export function LyricsPanel({
         </div>
       ) : displayResult ? (
         mountReady ? (
-          <LyricsView
-            ttml={displayResult.ttml}
-            lines={displayResult.lines}
+          <PresentedLyrics view={LyricsView} result={displayResult} picked={displayPicked} // GRIFFIN: doubtful times taken off for both views
             // GRIFFIN: pass pinned metadata & transition flag instead of live next-track metadata.
             title={displayTitle}
             artist={displayArtist}

@@ -186,6 +186,7 @@ export function GriffinLyricsView({
 
   // Precompute line end boundaries for fast active-line lookup inside rAF.
   const lineBounds = useMemo(() => {
+    if (!lines.some((l) => l.timeMs > 0 || l.words.length)) return []; // GRIFFIN: words without times have no current line
     return lines.map((l, i) => {
       const next = lines[i + 1];
       const computedEnd = l.words.length > 0 || l.sungUntilMs !== null ? endMs(l) : (next?.timeMs ?? l.timeMs + 5_000);
@@ -427,7 +428,7 @@ export function GriffinLyricsView({
       data-light={isLightPanel ? '' : undefined}
       data-full={full ? '' : undefined}
       data-no-blur={noBlur ? '' : undefined}
-      className={`griffin-lyrics-view relative flex min-h-0 flex-1 flex-col overflow-y-auto px-5 ${topPaddingClass} ${bottomPaddingClass} ${surfaceTone}${full ? ` ${FULL_LYRICS_FADE_MASK_CLASS}` : ''}`}
+      className={`griffin-lyrics-view relative flex min-h-0 flex-1 flex-col overflow-y-auto px-5 ${topPaddingClass} ${bottomPaddingClass} ${surfaceTone}${full ? ` ${FULL_LYRICS_FADE_MASK_CLASS}` : ''}${lineBounds.length ? '' : ' [&_[data-line-index]]:opacity-100'}`}
       style={{ fontFamily: "'BitChord SF Pro Display', 'Pretendard', 'DM Sans', system-ui, sans-serif" }}
       onWheel={() => {
         manualScrollUntilRef.current = performance.now() + 4_000;

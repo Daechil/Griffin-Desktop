@@ -795,3 +795,19 @@ it.each([
   (await loading('a')).finish.resolve();
   await settle();
 });
+
+// GRIFFIN: an older phone sends no mark; what a newer one doubts is doubted here too.
+it.each([[true, true], [undefined, false]])('takes over a phone’s doubt about its lyrics’ times (%s)', async (timingSuspect, doubted) => {
+  const { forgetLyrics, lookupLyrics } = await import('@/lyrics/repository');
+  forgetLyrics();
+  network.reachable = true;
+  network.say({ kind: 'snapshot', snapshot: { devices: [phone] } as never });
+  const found = lookupLyrics({ videoId: 'phoneSong01', title: 'phone', artist: 'Artist', durationMs: 100_000, album: null });
+  await vi.waitFor(() => expect(sent.some(({ message }) => message.t === 'lyricsRequest')).toBe(true));
+  const answer = { t: 'lyrics', id: 'phoneSong01', found: true, source: 'lrclib', label: 'LRCLIB', lines: [{ timeMs: 5000, text: 'line' }], timingSuspect };
+  network.say({ kind: 'message', from: 'phone', message: answer } as never);
+  const result = await found;
+  expect(result).toMatchObject({ source: 'lrclib', synced: true });
+  expect(result!.lines[0]!.timeMs).toBe(5000);
+  expect(!!result!.timingSuspect).toBe(doubted);
+});

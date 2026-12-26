@@ -621,6 +621,17 @@ it('AutoMix looks a Music Only song’s lyrics up by the recording’s credits',
   );
 });
 
+// GRIFFIN: words timed to another cut say nothing about where this one is sung.
+it('AutoMix plans nothing from lyrics with doubtful times', async () => {
+  await playList('a', 'b');
+  await karaokeRoute();
+  const found = { synced: true, lines: [{ timeMs: 1000, text: 'x', words: [], sungUntilMs: null, background: null, alignment: 'start' }] };
+  lookupLyrics.mockResolvedValueOnce(found as never);
+  expect(await automix.host!.sungSpans('a')).toEqual([]);
+  lookupLyrics.mockResolvedValueOnce({ ...found, timingSuspect: true } as never);
+  expect(await automix.host!.sungSpans('a')).toBeNull();
+});
+
 it('a list started while AutoPlay is being asked for plays from the song picked', async () => {
   usePlayer.setState({ autoplay: true });
   await playList('a');

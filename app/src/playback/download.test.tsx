@@ -339,6 +339,24 @@ describe('downloadTrack', () => {
     );
   });
 
+  // GRIFFIN: a saved file is read before any provider is asked, so a wrong time in one would stay.
+  it.each([[true, 0], [undefined, 1]])('saves no lyrics with doubtful times, picked by hand or not (doubtful: %s)', async (timingSuspect, files) => {
+    mockAddonStreamFor.mockResolvedValue(null);
+    mockFetchTrackAudio.mockResolvedValue({ bytes: new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41]).buffer, musicVideo: false, mime: 'audio/mp4' });
+    const found: LyricsResult = {
+      source: 'lrc-red', label: 'lrc.red', ttml: '<tt/>', rawFormat: 'ttml', wordSynced: false, synced: true, timingSuspect,
+      lines: [{ timeMs: 1000, text: 'line', words: [], alignment: 'start', background: null, sungUntilMs: null }],
+    };
+    mockLookupLyrics.mockResolvedValue(found);
+    for (const picked of [{}, { dQw4w9WgXcQ: 'lrc-red' }] as Record<string, string>[]) {
+      mockDesktopSaveLyrics.mockClear();
+      mockPickedLyrics = picked;
+      await downloadTrack(track);
+      expect(mockDesktopSave).toHaveBeenCalled();
+      expect(mockDesktopSaveLyrics).toHaveBeenCalledTimes(files);
+    }
+  });
+
   it('downloads DASH FLAC from download-capable addons and saves LRC from active LRC provider', async () => {
     const stream: ResolvedAddonStream = {
       url: 'https://cdn.example.com/manifest.mpd',
