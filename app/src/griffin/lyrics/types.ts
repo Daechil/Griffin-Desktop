@@ -8,10 +8,17 @@ export const CLAUDE_SONNET = 'claude-sonnet-5-6';
 export const CLAUDE_SONNET_LEGACY = 'claude-sonnet-5-5';
 export const GEMINI_35_FLASH_LITE = 'gemini-3.5-flash-lite';
 export const GEMINI_FLASH_LITE = 'gemini-2.5-flash-lite';
+export const GEMINI_HELIUM = 'gemini-helium';
+/** Paid tier only. */
+export const GEMINI_4_NEON = 'gemini-4-neon';
 export const GEMINI_LEGACY_25_FLASH = 'gemini-2.5-flash';
 
 export type ClaudeModelId = typeof CLAUDE_HAIKU | typeof CLAUDE_SONNET;
-export type GeminiModelId = typeof GEMINI_35_FLASH_LITE | typeof GEMINI_FLASH_LITE;
+export type GeminiModelId =
+  | typeof GEMINI_35_FLASH_LITE
+  | typeof GEMINI_FLASH_LITE
+  | typeof GEMINI_HELIUM
+  | typeof GEMINI_4_NEON;
 export type AiModelId = ClaudeModelId | GeminiModelId;
 
 export interface AiActiveConfig {

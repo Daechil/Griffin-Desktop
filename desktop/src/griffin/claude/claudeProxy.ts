@@ -37,6 +37,7 @@ import {
   GEMINI_FLASH_LITE,
   GEMINI_LEGACY_25_FLASH,
   cacheModel,
+  isPaidOnlyGeminiModel,
 } from './claudeUsage';
 import {
   ALLOWED_GEMINI_MODELS,
@@ -45,6 +46,7 @@ import {
   extractGeminiResponseMeta,
   extractGeminiText,
   extractSafeGeminiErrorCode,
+  geminiGroundingAvailable,
   isAllowedGeminiModel,
   isGemini35Model,
   isGeminiModelGoneResponse,
@@ -354,8 +356,11 @@ export function validateActiveConfig(raw: unknown): AiActiveConfig | null {
   if (!provider) return null;
   if (typeof raw.enabled !== 'boolean') return null;
   if (typeof raw.freeTier !== 'boolean') return null;
-  const model = normalizeModelForProvider(provider, raw.model);
-  if (!model) return null;
+  const allowedModel = normalizeModelForProvider(provider, raw.model);
+  if (!allowedModel) return null;
+  // A paid-only model cannot be active on the free tier; fall back so `enabled` and `freeTier` still apply.
+  const model =
+    raw.freeTier && isPaidOnlyGeminiModel(allowedModel) ? defaultModelForProvider(provider) : allowedModel;
   if (typeof raw.settingsGeneration !== 'number' || !Number.isSafeInteger(raw.settingsGeneration) || raw.settingsGeneration < 0) {
     return null;
   }
@@ -2235,6 +2240,10 @@ export class ClaudeProxy {
       if (this.store.isKeyRejected('gemini')) {
         return finish('KEY_REJECTED', null, { detail: 'not sent: key_rejected', sent: false });
       }
+      // Never send a paid-only model while the free tier was on at request start or is on now.
+      if (isPaidOnlyGeminiModel(opts.model) && (snap.freeTierAtStart || this.usage.isGeminiFreeTier())) {
+        return finish('BAD_REQUEST', null, { detail: 'not sent: paid_tier_required', sent: false });
+      }
       const nowMs = this.now();
       if (nowMs < this.cooldownUntilByProvider.gemini) {
         const secs = Math.ceil((this.cooldownUntilByProvider.gemini - nowMs) / 1000);
@@ -3053,9 +3062,9 @@ export class ClaudeProxy {
     const snap = this.captureSnapshot(provider, model, req.claudeEnabled, req.settingsGeneration);
     if (!this.isSnapshotStillActive(snap)) return null;
 
-    // P1-02: Gemini 3.5 Flash-Lite free tier does NOT provide Google Search grounding.
+    // P1-02: The Gemini 3.5 and 4 free tier does NOT provide Google Search grounding.
     // Skip new google_search requests cleanly while still serving cached backgrounds above.
-    if (provider === 'gemini' && isGemini35Model(model) && snap.freeTierAtStart) {
+    if (provider === 'gemini' && !geminiGroundingAvailable(model, snap.freeTierAtStart)) {
       return null;
     }
 
@@ -3079,7 +3088,7 @@ export class ClaudeProxy {
       }
 
       if (!this.isSnapshotStillActive(snap)) return null;
-      if (provider === 'gemini' && isGemini35Model(model) && snap.freeTierAtStart) {
+      if (provider === 'gemini' && !geminiGroundingAvailable(model, snap.freeTierAtStart)) {
         return null;
       }
 

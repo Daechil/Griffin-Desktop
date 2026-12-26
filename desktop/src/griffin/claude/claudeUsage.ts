@@ -28,6 +28,10 @@ export function isClaudeSonnetModel(model: string): boolean {
 export const GEMINI_35_FLASH_LITE = 'gemini-3.5-flash-lite';
 /** Secondary lightweight Gemini 2.5 model. */
 export const GEMINI_FLASH_LITE = 'gemini-2.5-flash-lite';
+/** Gemini 4 Helium: available on the free and paid tiers. */
+export const GEMINI_HELIUM = 'gemini-helium';
+/** Gemini 4 Neon: paid tier ONLY. */
+export const GEMINI_4_NEON = 'gemini-4-neon';
 /** Legacy 2.5 Flash model ID preserved solely for historical usage & diagnostic records. */
 export const GEMINI_LEGACY_25_FLASH = 'gemini-2.5-flash';
 export const WEB_SEARCH_MODEL = 'web_search';
@@ -57,7 +61,7 @@ export interface GeminiUsageData {
   requestsToday: number;
   /** Total observed Gemini grounding search units this month (free + paid). */
   searchesThisMonth: number;
-  /** Observed distinct search queries this month for Gemini 3.5 models. */
+  /** Observed distinct search queries this month for Gemini 3.5 and 4 models (one shared free quota). */
   searches35ThisMonth: number;
   /** Observed grounded prompts today (PT) for Gemini 2.5 models. */
   searches25Today: number;
@@ -130,6 +134,20 @@ export function isGemini35PricingModel(model: string): boolean {
   return model === GEMINI_35_FLASH_LITE || model.startsWith('gemini-3.5-');
 }
 
+export function isGemini4PricingModel(model: string): boolean {
+  return model === GEMINI_HELIUM || model.startsWith('gemini-helium-') || model.startsWith('gemini-4-');
+}
+
+/** Gemini 3.5 and 4 bill each search query; Gemini 2.5 bills at most one grounded prompt per request. */
+export function billsGeminiSearchPerQuery(model: string): boolean {
+  return isGemini35PricingModel(model) || isGemini4PricingModel(model);
+}
+
+/** Models Google serves on the paid tier only; they must never run or be booked as free-tier usage. */
+export function isPaidOnlyGeminiModel(model: string): boolean {
+  return model === GEMINI_4_NEON;
+}
+
 export function isGeminiSearchKey(model: string): boolean {
   return model === GEMINI_SEARCH_MODEL || model.startsWith(GEMINI_SEARCH_MODEL_PREFIX);
 }
@@ -137,6 +155,7 @@ export function isGeminiSearchKey(model: string): boolean {
 /** Returns the model-scoped Gemini search billing key for usage ledgers. */
 export function geminiSearchUsageKey(model: string): string {
   if (isGemini35PricingModel(model)) return GEMINI_SEARCH_35_MODEL;
+  if (isGemini4PricingModel(model)) return `${GEMINI_SEARCH_MODEL_PREFIX}${model}`;
   if (model === GEMINI_FLASH_LITE) return GEMINI_SEARCH_25_MODEL;
   if (model === GEMINI_LEGACY_25_FLASH) return GEMINI_SEARCH_MODEL;
   return GEMINI_SEARCH_35_MODEL;
@@ -153,6 +172,9 @@ export function pricePerMillion(model: string): readonly [number, number] {
     if (base === GEMINI_35_FLASH_LITE) return [0.03, 0.0];
     if (base === GEMINI_FLASH_LITE) return [0.01, 0.0];
     if (base === GEMINI_LEGACY_25_FLASH) return [0.03, 0.0];
+    // Gemini 4 implicit caching discounts cached input by 95%.
+    if (base === GEMINI_HELIUM) return [0.075, 0.0];
+    if (base === GEMINI_4_NEON) return [0.15, 0.0];
     const factor = isClaudeSonnetModel(base) ? 0.05 : 0.1;
     return [pricePerMillion(base)[0] * factor, 0.0];
   }
@@ -163,6 +185,8 @@ export function pricePerMillion(model: string): readonly [number, number] {
   if (isClaudeSonnetModel(model)) return [2.0, 10.0];
   if (model === GEMINI_35_FLASH_LITE) return [0.30, 2.50];
   if (model === GEMINI_FLASH_LITE) return [0.10, 0.40];
+  if (model === GEMINI_HELIUM) return [1.5, 7.5];
+  if (model === GEMINI_4_NEON) return [3.0, 15.0];
   // Historical Gemini 2.5 Flash pricing preserved for past ledger records.
   if (model === GEMINI_LEGACY_25_FLASH) return [0.30, 2.50];
   // $10 per 1,000 Anthropic searches, tallied 1 per search as if a token.
@@ -173,7 +197,7 @@ export function pricePerMillion(model: string): readonly [number, number] {
   if (model === GEMINI_SEARCH_25_MODEL) return [35_000.0, 0.0];
   if (model.startsWith(GEMINI_SEARCH_MODEL_PREFIX)) {
     const suffix = model.slice(GEMINI_SEARCH_MODEL_PREFIX.length);
-    return isGemini35PricingModel(suffix) ? [14_000.0, 0.0] : [35_000.0, 0.0];
+    return billsGeminiSearchPerQuery(suffix) ? [14_000.0, 0.0] : [35_000.0, 0.0];
   }
   return [0.10, 0.50];
 }
@@ -358,7 +382,8 @@ export class ClaudeUsageTracker {
   /**
    * Records one completed Gemini 2xx request:
    * - Always increments today's observed PT RPD counter (`requestsToday`) and total stats.
-   * - Records into the paid-tier ledger ONLY when `freeTier` (snapshotted at request start) is `false`.
+   * - Records into the paid-tier ledger ONLY when `freeTier` (snapshotted at request start) is `false`
+   *   or the model is paid-only.
    */
   recordGemini(opts: {
     model: string;
@@ -370,7 +395,7 @@ export class ClaudeUsageTracker {
     freeTier?: boolean;
   }): void {
     this.rolloverIfNeeded();
-    const isFree = opts.freeTier ?? this.geminiFreeTier;
+    const isFree = !isPaidOnlyGeminiModel(opts.model) && (opts.freeTier ?? this.geminiFreeTier);
     const rawIn = Math.max(0, Math.trunc(opts.inputTokens ?? 0));
     const rawCached = Math.min(rawIn, Math.max(0, Math.trunc(opts.cachedTokens ?? 0)));
     const billableIn = Math.max(0, rawIn - rawCached);
@@ -379,9 +404,9 @@ export class ClaudeUsageTracker {
     // Gemini bills thinking tokens at the output token rate.
     const billableOut = rawOut + rawThoughts;
     const rawSearches = Math.max(0, Math.trunc(opts.searches ?? 0));
-    const is35 = isGemini35PricingModel(opts.model);
+    const perQuery = billsGeminiSearchPerQuery(opts.model);
     // Gemini 2.5 Flash-Lite bills at most 1 grounded prompt per request.
-    const searches = is35 ? rawSearches : rawSearches > 0 ? 1 : 0;
+    const searches = perQuery ? rawSearches : rawSearches > 0 ? 1 : 0;
     const searchKey = geminiSearchUsageKey(opts.model);
 
     const applyToLedger = (
@@ -415,9 +440,9 @@ export class ClaudeUsageTracker {
       ...this.gemini,
       requestsToday: this.gemini.requestsToday + 1,
       searchesThisMonth: this.gemini.searchesThisMonth + searches,
-      searches35ThisMonth: this.gemini.searches35ThisMonth + (is35 ? searches : 0),
-      searches25Today: this.gemini.searches25Today + (!is35 && opts.model === GEMINI_FLASH_LITE ? searches : 0),
-      searches25ThisMonth: this.gemini.searches25ThisMonth + (!is35 && opts.model === GEMINI_FLASH_LITE ? searches : 0),
+      searches35ThisMonth: this.gemini.searches35ThisMonth + (perQuery ? searches : 0),
+      searches25Today: this.gemini.searches25Today + (!perQuery && opts.model === GEMINI_FLASH_LITE ? searches : 0),
+      searches25ThisMonth: this.gemini.searches25ThisMonth + (!perQuery && opts.model === GEMINI_FLASH_LITE ? searches : 0),
       inputByModel: totalLedger.nextIn,
       outputByModel: totalLedger.nextOut,
       paidInputByModel: paidLedger.nextIn,

@@ -432,4 +432,18 @@ describe('ClaudeKeyStore', () => {
     expect(store.getStatus('gemini', 'gemini-2.5-flash-lite').modelGone).toBe(true);
     expect(store.getDualStatus().gemini.modelGoneModels).toEqual(['gemini-2.5-flash-lite']);
   });
+
+  it('tracks modelGone separately for the Gemini 4 models and keeps 3.5 Flash-Lite as the default', () => {
+    const store = new ClaudeKeyStore({ filePath: tempFile(), crypto: fakeSafeStorage() });
+    store.setModelGone(true, 'gemini', 'gemini-4-neon');
+    expect(store.getStatus('gemini', 'gemini-4-neon').modelGone).toBe(true);
+    expect(store.getStatus('gemini', 'gemini-helium').modelGone).toBe(false);
+    expect(store.getStatus('gemini', 'gemini-3.5-flash-lite').modelGone).toBe(false);
+    expect(store.getDualStatus().claude.modelGoneModels).toEqual([]);
+
+    store.setModelGone(true, 'gemini');
+    expect(store.getModelGoneModels('gemini')).toEqual(['gemini-3.5-flash-lite', 'gemini-4-neon']);
+    store.setModelGone(false, 'gemini');
+    expect(store.getModelGoneModels('gemini')).toEqual([]);
+  });
 });

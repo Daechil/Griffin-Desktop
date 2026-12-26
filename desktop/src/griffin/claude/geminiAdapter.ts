@@ -3,7 +3,8 @@
  *
  * Security invariants:
  * - HTTPS-only fixed origin (`https://generativelanguage.googleapis.com`) and strict
- *   fixed model allowlist (`gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`) prevent URL injection.
+ *   fixed model allowlist (`gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`, `gemini-helium`,
+ *   `gemini-4-neon`) prevent URL injection.
  * - API key is sent strictly via the `x-goog-api-key` header (NEVER `?key=` query string).
  * - `redirect: 'manual'` blocks 3xx redirects so the API key is never forwarded elsewhere.
  * - Diagnostics codes use a strict gRPC/stopReason/modelVersion allowlist; raw upstream errors are never stored.
@@ -22,16 +23,31 @@ import {
 } from './claudeDiagnostics';
 import {
   GEMINI_35_FLASH_LITE,
+  GEMINI_4_NEON,
   GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
   GEMINI_LEGACY_25_FLASH,
+  billsGeminiSearchPerQuery,
   isGemini35PricingModel,
+  isGemini4PricingModel,
 } from './claudeUsage';
 
-export { GEMINI_35_FLASH_LITE, GEMINI_FLASH_LITE, GEMINI_LEGACY_25_FLASH };
+export { GEMINI_35_FLASH_LITE, GEMINI_4_NEON, GEMINI_FLASH_LITE, GEMINI_HELIUM, GEMINI_LEGACY_25_FLASH };
 
-export type GeminiModelId = typeof GEMINI_35_FLASH_LITE | typeof GEMINI_FLASH_LITE;
+export type GeminiModelId =
+  | typeof GEMINI_35_FLASH_LITE
+  | typeof GEMINI_FLASH_LITE
+  | typeof GEMINI_HELIUM
+  | typeof GEMINI_4_NEON;
 
-export const ALLOWED_GEMINI_MODELS = new Set<GeminiModelId>([GEMINI_35_FLASH_LITE, GEMINI_FLASH_LITE]);
+export const ALLOWED_GEMINI_MODELS = new Set<GeminiModelId>([
+  GEMINI_35_FLASH_LITE,
+  GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
+  GEMINI_4_NEON,
+]);
+/** Largest `maxOutputTokens` (thinking included) one Gemini 4 request accepts. */
+const GEMINI_4_MAX_OUTPUT_TOKENS = 65_536;
 export const GEMINI_API_ORIGIN = 'https://generativelanguage.googleapis.com';
 
 const SAFETY_CATEGORIES = [
@@ -116,6 +132,11 @@ export function isGemini35Model(model: string): boolean {
   return isGemini35PricingModel(model);
 }
 
+/** Google Search grounding needs the paid tier on Gemini 3.5 and 4; Gemini 2.5 also offers it on the free tier. */
+export function geminiGroundingAvailable(model: string, freeTier: boolean): boolean {
+  return !freeTier || !billsGeminiSearchPerQuery(model);
+}
+
 export function isAllowedGeminiModel(value: unknown): value is GeminiModelId {
   return typeof value === 'string' && ALLOWED_GEMINI_MODELS.has(value as GeminiModelId);
 }
@@ -165,8 +186,9 @@ function stripAdditionalProperties(node: unknown): unknown {
   return node;
 }
 
-/** Thinking level (`MINIMAL` | `LOW`) for Gemini 3.5 models. */
-export function thinkingLevelFor(purpose: string): 'MINIMAL' | 'LOW' {
+/** Thinking level (`MINIMAL` | `LOW`) for Gemini 3.5 and 4 models. Neon rejects `MINIMAL`. */
+export function thinkingLevelFor(purpose: string, model?: GeminiModelId): 'MINIMAL' | 'LOW' {
+  if (model === GEMINI_4_NEON) return 'LOW';
   switch (purpose) {
     case PURPOSE_ORIGINAL_NAME:
     case PURPOSE_READING:
@@ -214,17 +236,26 @@ export function buildGeminiRequestBody(opts: {
   useGoogleSearch?: boolean;
   includeResponseSchema?: boolean;
 }): Record<string, unknown> {
-  const is35 = isGemini35Model(opts.model);
-  const thinkingLevel = is35 ? thinkingLevelFor(opts.purpose) : null;
-  const thinkingBudget = is35 ? 0 : thinkingBudgetFor(opts.purpose, opts.model);
-  const thinkingHeadroom = is35 ? (thinkingLevel === 'MINIMAL' ? 0 : 1_024) : thinkingBudget;
+  const is4 = isGemini4PricingModel(opts.model);
+  const usesThinkingLevel = is4 || isGemini35Model(opts.model);
+  const thinkingLevel = usesThinkingLevel ? thinkingLevelFor(opts.purpose, opts.model) : null;
+  const thinkingBudget = usesThinkingLevel ? 0 : thinkingBudgetFor(opts.purpose, opts.model);
+  const thinkingHeadroom = usesThinkingLevel
+    ? thinkingLevel === 'MINIMAL'
+      ? 0
+      : is4
+        ? 4_096
+        : 1_024
+    : thinkingBudget;
   // Reserve headroom on top of thinking so JSON answers are not cut off.
-  const effectiveMaxOutputTokens = Math.max(opts.maxOutputTokens, opts.maxOutputTokens + thinkingHeadroom);
+  const withHeadroom = Math.max(opts.maxOutputTokens, opts.maxOutputTokens + thinkingHeadroom);
+  const effectiveMaxOutputTokens = is4 ? Math.min(GEMINI_4_MAX_OUTPUT_TOKENS, withHeadroom) : withHeadroom;
 
   const generationConfig: Record<string, unknown> = {
     maxOutputTokens: effectiveMaxOutputTokens,
-    temperature: temperatureFor(opts.purpose),
-    thinkingConfig: is35 ? { thinkingLevel } : { thinkingBudget },
+    // Gemini 4 ignores or rejects sampling parameters.
+    ...(is4 ? {} : { temperature: temperatureFor(opts.purpose) }),
+    thinkingConfig: usesThinkingLevel ? { thinkingLevel } : { thinkingBudget },
   };
 
   if (opts.includeResponseSchema !== false && opts.schema) {
@@ -444,11 +475,12 @@ export function extractGeminiResponseMeta(
     }
 
     const effectiveModel = modelVersion ?? requestedModel;
-    // Gemini 3.5 bills per distinct search query ($14 / 1,000 queries);
+    // Gemini 3.5 and 4 bill per distinct search query ($14 / 1,000 queries);
     // Gemini 2.5 Flash-Lite bills at most 1 grounded prompt per request ($35 / 1,000 prompts).
     let searches: number | null = null;
     if (distinctQueries.size > 0 || groundingDomains.length > 0) {
-      searches = isGemini35Model(effectiveModel) ? (distinctQueries.size > 0 ? distinctQueries.size : 1) : 1;
+      const perQuery = billsGeminiSearchPerQuery(effectiveModel) || isGemini4PricingModel(requestedModel);
+      searches = perQuery ? (distinctQueries.size > 0 ? distinctQueries.size : 1) : 1;
     }
 
     const isPromptBlocked = rawPromptBlock !== null;

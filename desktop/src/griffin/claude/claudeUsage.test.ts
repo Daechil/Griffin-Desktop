@@ -12,7 +12,9 @@ import {
   ClaudeUsageTracker,
   DEFAULT_LIMIT_USD,
   GEMINI_35_FLASH_LITE,
+  GEMINI_4_NEON,
   GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
   GEMINI_LEGACY_25_FLASH,
   GEMINI_SEARCH_25_MODEL,
   GEMINI_SEARCH_35_MODEL,
@@ -160,6 +162,43 @@ describe('ClaudeUsageTracker (port of DesktopClaudeUsageTest.kt)', () => {
     expect(pricePerMillion(GEMINI_SEARCH_MODEL)).toEqual([14_000.0, 0.0]);
     expect(pricePerMillion(GEMINI_SEARCH_35_MODEL)).toEqual([14_000.0, 0.0]);
     expect(pricePerMillion(GEMINI_SEARCH_25_MODEL)).toEqual([35_000.0, 0.0]);
+  });
+
+  it('prices Gemini 4 tokens, 5% cache reads, and per-query search', () => {
+    expect(pricePerMillion(GEMINI_HELIUM)).toEqual([1.5, 7.5]);
+    expect(pricePerMillion(GEMINI_4_NEON)).toEqual([3.0, 15.0]);
+    expect(pricePerMillion(GEMINI_HELIUM + CACHE_READ_SUFFIX)).toEqual([0.075, 0.0]);
+    expect(pricePerMillion(GEMINI_4_NEON + CACHE_READ_SUFFIX)).toEqual([0.15, 0.0]);
+
+    // 800k input + 200k cached + 100k output + 100k thoughts + 10 queries at $14 / 1,000
+    const paidUsd = (model: string) => {
+      const tracker = new ClaudeUsageTracker({ filePath: null, monthProvider: () => '2026-12' });
+      tracker.setGeminiFreeTier(false);
+      tracker.recordGemini({
+        model,
+        inputTokens: 1_000_000,
+        cachedTokens: 200_000,
+        outputTokens: 100_000,
+        thoughtsTokens: 100_000,
+        searches: 10,
+      });
+      const snap = tracker.snapshot();
+      expect(snap.geminiPaidSearchesThisMonth).toBe(10);
+      expect(snap.geminiSearches35ThisMonth).toBe(10);
+      expect(snap.geminiSearches25ThisMonth).toBe(0);
+      expect(snap.geminiPaidInputTokens).toBe(800_000);
+      return snap.geminiEstimatedUsd;
+    };
+    expect(paidUsd(GEMINI_HELIUM)).toBeCloseTo(1.2 + 0.015 + 1.5 + 0.14, 9);
+    expect(paidUsd(GEMINI_4_NEON)).toBeCloseTo(2.4 + 0.03 + 3.0 + 0.14, 9);
+  });
+
+  it('keeps free Helium at $0 but never books paid-only Neon as free usage', () => {
+    const tracker = new ClaudeUsageTracker({ filePath: null, monthProvider: () => '2026-12' });
+    tracker.recordGemini({ model: GEMINI_HELIUM, inputTokens: 1_000_000, outputTokens: 1_000_000, freeTier: true });
+    expect(tracker.snapshot().geminiPaidUsd).toBe(0);
+    tracker.recordGemini({ model: GEMINI_4_NEON, inputTokens: 1_000_000, outputTokens: 0, freeTier: true });
+    expect(tracker.snapshot().geminiPaidUsd).toBeCloseTo(3.0, 9);
   });
 
   it('separates Gemini free-tier and paid-tier ledgers across toggles, in-flight flips, and disk reloads (P1-04)', () => {

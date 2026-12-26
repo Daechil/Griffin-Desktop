@@ -6,7 +6,9 @@ import {
   CLAUDE_SONNET,
   CLAUDE_SONNET_LEGACY,
   GEMINI_35_FLASH_LITE,
+  GEMINI_4_NEON,
   GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
   GEMINI_LEGACY_25_FLASH,
   type AiModelId,
   type AiProviderId,
@@ -99,10 +101,10 @@ export function sanitizeClaudeModelSetting(rawModel: unknown): ClaudeModelId {
 /**
  * Sanitizes persisted settings.
  * P1-02 migration: saved `gemini-2.5-flash` migrates safely to `gemini-3.5-flash-lite`;
- * `gemini-2.5-flash-lite` is preserved as the secondary model.
+ * `gemini-2.5-flash-lite` and the Gemini 4 models are preserved.
  */
 export function sanitizeGeminiModelSetting(rawModel: unknown): GeminiModelId {
-  if (rawModel === GEMINI_FLASH_LITE) return GEMINI_FLASH_LITE;
+  if (rawModel === GEMINI_FLASH_LITE || rawModel === GEMINI_HELIUM || rawModel === GEMINI_4_NEON) return rawModel;
   if (rawModel === GEMINI_LEGACY_25_FLASH || rawModel === GEMINI_35_FLASH_LITE) return GEMINI_35_FLASH_LITE;
   return GEMINI_35_FLASH_LITE;
 }
@@ -110,7 +112,11 @@ export function sanitizeGeminiModelSetting(rawModel: unknown): GeminiModelId {
 function sanitize(raw: Partial<Record<keyof GriffinTranslationSettingsData, unknown>>): GriffinTranslationSettingsData {
   const aiProvider: AiProviderId = raw.aiProvider === 'gemini' ? 'gemini' : 'claude';
   const claudeModel: ClaudeModelId = sanitizeClaudeModelSetting(raw.claudeModel);
-  const geminiModel: GeminiModelId = sanitizeGeminiModelSetting(raw.geminiModel);
+  const geminiFreeTier = typeof raw.geminiFreeTier === 'boolean' ? raw.geminiFreeTier : true;
+  const savedGeminiModel = sanitizeGeminiModelSetting(raw.geminiModel);
+  // Neon is paid-only, so the free tier always falls back to the default model.
+  const geminiModel: GeminiModelId =
+    geminiFreeTier && savedGeminiModel === GEMINI_4_NEON ? GEMINI_35_FLASH_LITE : savedGeminiModel;
   const speech: TranslationSpeech =
     raw.translationSpeech === 'casual' || raw.translationSpeech === 'polite' ? raw.translationSpeech : 'auto';
   const mode: TranslationMode = raw.translationMode === 'literal' ? 'literal' : 'natural';
@@ -124,7 +130,7 @@ function sanitize(raw: Partial<Record<keyof GriffinTranslationSettingsData, unkn
     aiProvider,
     claudeModel,
     geminiModel,
-    geminiFreeTier: typeof raw.geminiFreeTier === 'boolean' ? raw.geminiFreeTier : true,
+    geminiFreeTier,
     translationLanguage: typeof raw.translationLanguage === 'string' ? raw.translationLanguage.trim() : '',
     translationSpeech: speech,
     translationMode: mode,
@@ -146,8 +152,12 @@ function loadSettings(): GriffinTranslationSettingsData {
     if (!raw) return DEFAULT_GRIFFIN_LYRICS_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Record<keyof GriffinTranslationSettingsData, unknown>>;
     const sanitized = sanitize(parsed);
-    // Persist migrated legacy model IDs cleanly on load.
-    if (parsed.geminiModel === GEMINI_LEGACY_25_FLASH || parsed.claudeModel === CLAUDE_SONNET_LEGACY) {
+    // Persist migrated legacy model IDs and repaired free-tier Neon settings cleanly on load.
+    if (
+      parsed.geminiModel === GEMINI_LEGACY_25_FLASH ||
+      parsed.claudeModel === CLAUDE_SONNET_LEGACY ||
+      (parsed.geminiModel === GEMINI_4_NEON && sanitized.geminiModel !== GEMINI_4_NEON)
+    ) {
       persistSettings(sanitized);
     }
     return sanitized;
@@ -213,7 +223,11 @@ export const useGriffinTranslationSettings = create<GriffinTranslationSettingsSt
     setClaudeEnabled: (claudeEnabled) => update({ claudeEnabled }, true),
     setAiProvider: (aiProvider) => update({ aiProvider }, true),
     setClaudeModel: (claudeModel) => update({ claudeModel }, true),
-    setGeminiModel: (geminiModel) => update({ geminiModel }, true),
+    setGeminiModel: (geminiModel) => {
+      // Keep the current model when paid-only Neon is picked on the free tier.
+      if (geminiModel === GEMINI_4_NEON && get().geminiFreeTier) return;
+      update({ geminiModel }, true);
+    },
     setGeminiFreeTier: (geminiFreeTier) => update({ geminiFreeTier }, true),
     setTranslationLanguage: (translationLanguage) => update({ translationLanguage }),
     setTranslationSpeech: (translationSpeech) => update({ translationSpeech }),

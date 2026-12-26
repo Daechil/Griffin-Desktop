@@ -12,7 +12,9 @@ import {
   CLAUDE_HAIKU,
   CLAUDE_SONNET,
   GEMINI_35_FLASH_LITE,
+  GEMINI_4_NEON,
   GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
   type ClaudeCacheStats,
   type ClaudeDiagnosticsEntry,
   type ClaudeModelId,
@@ -39,6 +41,13 @@ const smallBtn =
   'flex-none rounded-pill bg-quaternary px-3 py-1.5 type-callout-emphasized text-primary transition-colors hover:bg-tertiary/30 disabled:opacity-45';
 const primaryBtn =
   'flex-none rounded-pill bg-key-bg px-3.5 py-1.5 type-callout-emphasized text-white disabled:opacity-45';
+
+const GEMINI_MODEL_NAMES: Record<GeminiModelId, string> = {
+  [GEMINI_35_FLASH_LITE]: 'Gemini 3.5 Flash-Lite',
+  [GEMINI_FLASH_LITE]: 'Gemini 2.5 Flash-Lite',
+  [GEMINI_HELIUM]: 'Gemini Helium',
+  [GEMINI_4_NEON]: 'Gemini Neon',
+};
 
 const LANGUAGE_OPTIONS: { value: string; labelKey: I18nKey }[] = [
   { value: '', labelKey: 'aiLyrics.langFollowApp' },
@@ -246,7 +255,9 @@ export function ClaudeSettingsSection() {
   };
 
   const effectiveGeminiFree = usage?.geminiFreeTier ?? settings.geminiFreeTier;
-  const isFreeGemini35 = isGemini && effectiveGeminiFree && settings.geminiModel === GEMINI_35_FLASH_LITE;
+  // Only 2.5 Flash-Lite offers Google Search on the free tier.
+  const isFreeSearchUnavailable = isGemini && effectiveGeminiFree && settings.geminiModel !== GEMINI_FLASH_LITE;
+  const geminiModelName = GEMINI_MODEL_NAMES[settings.geminiModel];
   const activeEstimatedUsd = isGemini ? (usage?.geminiEstimatedUsd ?? 0) : (usage?.estimatedUsd ?? 0);
   const activeOverBudget = isGemini ? Boolean(usage?.geminiOverBudget) : Boolean(usage?.overBudget);
   const preservedGeminiPaidUsd = usage?.geminiPaidUsd ?? 0;
@@ -440,10 +451,25 @@ export function ClaudeSettingsSection() {
                 >
                   <option value={GEMINI_35_FLASH_LITE}>{t('aiLyrics.modelGeminiFlash')}</option>
                   <option value={GEMINI_FLASH_LITE}>{t('aiLyrics.modelGeminiFlashLite')}</option>
+                  <option value={GEMINI_HELIUM}>{t('aiLyrics.modelGeminiHelium')}</option>
+                  <option value={GEMINI_4_NEON} disabled={settings.geminiFreeTier}>
+                    {t('aiLyrics.modelGeminiNeon')}
+                  </option>
                 </select>
               </div>
               {settings.geminiModel === GEMINI_FLASH_LITE && (
                 <p className="type-callout text-secondary">{t('aiLyrics.geminiModelLiteNote')}</p>
+              )}
+              {settings.geminiModel === GEMINI_HELIUM && (
+                <p className="type-callout text-secondary">{t('aiLyrics.geminiModelHeliumNote')}</p>
+              )}
+              {settings.geminiModel === GEMINI_4_NEON && (
+                <p className="type-callout text-secondary">{t('aiLyrics.geminiModelNeonNote')}</p>
+              )}
+              {settings.geminiFreeTier && (
+                <p className="type-callout text-secondary" data-gemini-neon-paid-note="">
+                  {t('aiLyrics.geminiNeonPaidOnlyNote')}
+                </p>
               )}
             </div>
 
@@ -563,9 +589,9 @@ export function ClaudeSettingsSection() {
           <div className="min-w-0 flex-1">
             <div className="type-body-emphasized">{t('aiLyrics.songBackgroundTitle')}</div>
             <div className="type-callout text-secondary">{t('aiLyrics.songBackgroundDetail')}</div>
-            {isFreeGemini35 && (
+            {isFreeSearchUnavailable && (
               <div className="mt-1 type-callout text-secondary" data-gemini-free-search-note="">
-                {t('aiLyrics.geminiFreeSearchUnavailable')}
+                {t('aiLyrics.geminiFreeSearchUnavailable', { model: geminiModelName })}
               </div>
             )}
           </div>
@@ -677,7 +703,7 @@ export function ClaudeSettingsSection() {
                     <p className="type-callout text-secondary">
                       {settings.geminiModel === GEMINI_FLASH_LITE
                         ? t('aiLyrics.geminiSearchPricingNote25')
-                        : t('aiLyrics.geminiSearchPricingNote35')}
+                        : t('aiLyrics.geminiSearchPricingNote35', { model: geminiModelName })}
                     </p>
                   )}
                   {!isGemini && usage.previousMonthUsd !== null && (

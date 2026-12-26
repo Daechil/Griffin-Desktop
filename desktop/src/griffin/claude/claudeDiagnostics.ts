@@ -117,6 +117,8 @@ const ALLOWED_MODELS: ReadonlySet<string> = new Set([
   'claude-sonnet-5-5',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
+  'gemini-helium',
+  'gemini-4-neon',
   // Historical 2.5 Flash entries preserved verbatim on disk load (never overwritten).
   'gemini-2.5-flash',
 ]);
@@ -145,6 +147,7 @@ const ALLOWED_DETAIL_LITERALS: ReadonlySet<string> = new Set([
   'redirect_blocked',
   'not sent: key_rejected',
   'not sent: monthly_budget_reached',
+  'not sent: paid_tier_required',
   'refusal_other',
   'prompt_blocked',
   // Anthropic fixed error & refusal codes

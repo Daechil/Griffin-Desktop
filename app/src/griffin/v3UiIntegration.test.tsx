@@ -1207,6 +1207,75 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
   });
 
+  it('offers Gemini Helium on both tiers and Gemini Neon only on the paid tier', async () => {
+    let usageSnap: ClaudeUsageSnapshot = {
+      month: '2026-12',
+      inputByModel: {},
+      outputByModel: {},
+      previousMonthUsd: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedUsd: 0,
+      monthlyLimitUsd: 5,
+      overBudget: false,
+      geminiFreeTier: true,
+    };
+    mocks.griffinClaude.getUsage.mockImplementation(async () => usageSnap);
+    mocks.griffinClaude.setGeminiFreeTier.mockImplementation(async (geminiFreeTier: boolean) => {
+      usageSnap = { ...usageSnap, geminiFreeTier };
+      return usageSnap;
+    });
+    const settings = () => useGriffinTranslationSettings.getState();
+    settings().reset();
+    settings().setAiProvider('gemini');
+    await act(async () => {
+      root.render(<ClaudeSettingsSection />);
+    });
+    await vi.waitFor(() => expect(host.textContent).toContain('무료 티어 · $0'));
+
+    const select = host.querySelector('select[aria-label="Gemini 모델"]') as HTMLSelectElement;
+    const pick = (value: string) =>
+      act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    const toggleFree = () =>
+      act(async () => {
+        const row = Array.from(host.querySelectorAll('div')).find((el) => el.textContent === 'Gemini 무료 티어 사용 중')!
+          .parentElement!.parentElement!;
+        (row.querySelector('input[type="checkbox"], [role="switch"]') as HTMLElement).click();
+      });
+    const neon = () => select.querySelector('option[value="gemini-4-neon"]') as HTMLOptionElement;
+
+    expect(select.value).toBe('gemini-3.5-flash-lite');
+    expect(neon().disabled).toBe(true);
+    expect(neon().textContent).toContain('유료 전용');
+    expect(host.querySelector('[data-gemini-neon-paid-note]')).not.toBeNull();
+
+    await pick('gemini-helium');
+    expect(settings().geminiModel).toBe('gemini-helium');
+    expect(host.textContent).toContain('Gemini Helium 무료 티어에서는 새 웹 배경 조사를 건너뛰어요.');
+
+    await toggleFree();
+    await vi.waitFor(() => expect(neon().disabled).toBe(false));
+    expect(settings().geminiModel).toBe('gemini-helium');
+    expect(host.querySelector('[data-gemini-neon-paid-note]')).toBeNull();
+    expect(host.querySelector('[data-gemini-free-search-note]')).toBeNull();
+    expect(host.textContent).toContain('Gemini Helium 검색은');
+
+    await pick('gemini-4-neon');
+    expect(settings().geminiModel).toBe('gemini-4-neon');
+    expect(host.textContent).toContain('Gemini Neon 검색은');
+
+    // Turning the free tier back on leaves Neon for the default model.
+    await toggleFree();
+    await vi.waitFor(() => expect(select.value).toBe('gemini-3.5-flash-lite'));
+    expect(neon().disabled).toBe(true);
+    expect(mocks.griffinClaude.setActiveConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'gemini-3.5-flash-lite', freeTier: true }),
+    );
+  });
+
   it('migrates legacy gemini-2.5-flash setting to gemini-3.5-flash-lite and filters invalid Gemini sources in SongMeaningModal (P1-02, P1-08)', async () => {
     const { sanitizeGeminiModelSetting } = await import('./lyrics/translationSettings');
     expect(sanitizeGeminiModelSetting('gemini-2.5-flash')).toBe('gemini-3.5-flash-lite');

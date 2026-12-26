@@ -9,6 +9,7 @@ import {
   ClaudeProxy,
   isModelGoneResponse,
   parseTranslation,
+  validateActiveConfig,
   validateExplainSongRequest,
   validateFuriganaRequest,
   validateTranslateRequest,
@@ -20,7 +21,9 @@ import {
   CLAUDE_SONNET,
   ClaudeUsageTracker,
   GEMINI_35_FLASH_LITE,
+  GEMINI_4_NEON,
   GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
   GEMINI_LEGACY_25_FLASH,
 } from './claudeUsage';
 
@@ -1622,6 +1625,151 @@ describe('ClaudeProxy (IndexedAnswerTest + ClaudeKeyRejectionTest + ClaudeModelG
       });
       expect(freeCachedBg?.background).toBe('Saved paid background.');
       expect(fetchCalls.length).toBe(countBefore); // Zero new search requests!
+    });
+
+    describe('Gemini 4 models', () => {
+      const slot = [{ lineIndex: 0, background: false, text: '抜錨を見て', sectionHeader: false }];
+      const translateReq = (model: typeof GEMINI_HELIUM | typeof GEMINI_4_NEON | typeof GEMINI_35_FLASH_LITE) => ({
+        trackId: 'gemini4',
+        song: { trackId: 'gemini4', title: 'New Song', artist: 'Artist' },
+        slots: slot,
+        targetLanguage: 'ko',
+        provider: 'gemini' as const,
+        model,
+        speech: 'auto' as const,
+        mode: 'natural' as const,
+        sonnetStandIn: false,
+        songBackground: true,
+      });
+
+      function setupGemini4() {
+        const requests: Array<{ url: string; init: RequestInit; body: Record<string, unknown> }> = [];
+        const ctx = setup(async (url, init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          requests.push({ url, init: init ?? {}, body });
+          if (body.tools) {
+            return geminiResponse(
+              '{"found":true,"background":"Backstory.","notes":[],"title":"","confidence":"high","sources":[]}',
+              { groundingChunks: [{ web: { title: 'namu.wiki', uri: 'https://namu.wiki/w/Test' } }], webSearchQueries: ['a', 'b'] },
+            );
+          }
+          const model = /models\/([^:]+):/.exec(url)![1]!;
+          return geminiResponse(
+            JSON.stringify({ source_language: 'ja', declined_reason: '', translations: [{ i: 0, t: `번역 ${model}` }] }),
+            { modelVersion: model, promptTokens: 1_000_000, candidatesTokens: 0 },
+          );
+        });
+        ctx.store.setApiKey(GEMINI_TEST_KEY, 'gemini');
+        return { ...ctx, requests };
+      }
+
+      it('sends Helium on the free tier without google_search, and with it on the paid tier', async () => {
+        const free = setupGemini4();
+        const freeResult = await free.proxy.translate(translateReq(GEMINI_HELIUM));
+        expect(freeResult.texts).toEqual(['번역 gemini-helium']);
+        expect(free.requests).toHaveLength(1);
+        expect(free.requests[0]!.body.tools).toBeUndefined();
+        expect(free.usage.snapshot().geminiPaidUsd).toBe(0);
+
+        const paid = setupGemini4();
+        paid.usage.setGeminiFreeTier(false);
+        expect((await paid.proxy.translate(translateReq(GEMINI_HELIUM))).ok).toBe(true);
+        expect(paid.requests).toHaveLength(2);
+        expect(paid.requests[0]!.body.tools).toEqual([{ google_search: {} }]);
+        // 1,000,120 input ($1.50/M) + 60 output ($7.50/M) + 2 queries ($14/1,000)
+        expect(paid.usage.snapshot().geminiPaidUsd).toBeCloseTo(1.50018 + 0.00045 + 0.028, 6);
+      });
+
+      it('sends paid Neon with header-only key, no redirects, LOW thinking, and no temperature', async () => {
+        const { proxy, usage, requests, diagnostics } = setupGemini4();
+        usage.setGeminiFreeTier(false);
+        usage.setMonthlyLimitUsd(0); // The mock's large token counts would hit the default cap.
+        expect((await proxy.translate(translateReq(GEMINI_4_NEON))).ok).toBe(true);
+        await proxy.reading({
+          trackId: 'gemini4',
+          slots: slot,
+          targetLanguage: 'ko',
+          provider: 'gemini',
+          model: GEMINI_4_NEON,
+          sonnetStandIn: false,
+        });
+        await proxy.nativeName({ title: '발묘', artist: 'A', provider: 'gemini', model: GEMINI_4_NEON });
+        expect(requests).toHaveLength(4);
+        for (const { url, init, body } of requests) {
+          expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent');
+          expect(init.redirect).toBe('manual');
+          expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe(GEMINI_TEST_KEY);
+          expect(String(init.body)).not.toContain(GEMINI_TEST_KEY);
+          const config = body.generationConfig as Record<string, unknown>;
+          expect(config.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+          expect(config).not.toHaveProperty('temperature');
+        }
+        const entries = diagnostics.list();
+        expect(entries.every((entry) => entry.model === GEMINI_4_NEON)).toBe(true);
+        expect(JSON.stringify(entries)).not.toContain(GEMINI_TEST_KEY);
+      });
+
+      it('blocks every Neon request on the free tier before the network and logs why', async () => {
+        const { proxy, usage, requests, diagnostics, store } = setupGemini4();
+        expect(usage.isGeminiFreeTier()).toBe(true);
+        expect(await proxy.translate(translateReq(GEMINI_4_NEON))).toMatchObject({ ok: false, failure: 'BAD_REQUEST' });
+        expect(
+          await proxy.explainSong({
+            trackId: 'gemini4',
+            title: 'New Song',
+            artist: 'Artist',
+            lines: ['抜錨を見て'],
+            targetLanguage: 'ko',
+            provider: 'gemini',
+            model: GEMINI_4_NEON,
+          }),
+        ).toEqual({ kind: 'unavailable', failure: 'BAD_REQUEST' });
+        expect(
+          await proxy.nativeName({ title: '발묘', artist: 'A', provider: 'gemini', model: GEMINI_4_NEON }),
+        ).toEqual({ kind: 'unavailable', retryLater: false });
+
+        expect(requests).toHaveLength(0);
+        expect(usage.snapshot().geminiRequestsToday).toBe(0);
+        expect(store.isKeyUsable('gemini')).toBe(true);
+        expect(diagnostics.list()[0]).toMatchObject({
+          model: GEMINI_4_NEON,
+          failure: 'BAD_REQUEST',
+          detail: 'not sent: paid_tier_required',
+        });
+      });
+
+      it('blocks a Neon request queued as paid when the free tier is turned on before it is sent', async () => {
+        const { proxy, usage, requests } = setupGemini4();
+        usage.setGeminiFreeTier(false);
+        const pending = proxy.translate({ ...translateReq(GEMINI_4_NEON), songBackground: false });
+        usage.setGeminiFreeTier(true);
+        expect(await pending).toMatchObject({ ok: false, failure: 'BAD_REQUEST' });
+        expect(requests).toHaveLength(0);
+      });
+
+      it('keeps translation caches separate per Gemini model', async () => {
+        const { proxy, usage, requests } = setupGemini4();
+        usage.setGeminiFreeTier(false);
+        const models = [GEMINI_35_FLASH_LITE, GEMINI_HELIUM, GEMINI_4_NEON] as const;
+        for (const fromCache of [false, true]) {
+          for (const model of models) {
+            const result = await proxy.translate({ ...translateReq(model), songBackground: false });
+            expect(result).toMatchObject({ ok: true, fromCache, texts: [`번역 ${model}`] });
+          }
+        }
+        expect(requests).toHaveLength(3);
+      });
+
+      it('validates Gemini 4 configs and falls back to the default model for free-tier Neon', () => {
+        const config = { enabled: true, provider: 'gemini', freeTier: true, settingsGeneration: 1 };
+        expect(validateActiveConfig({ ...config, model: GEMINI_HELIUM })?.model).toBe(GEMINI_HELIUM);
+        expect(validateActiveConfig({ ...config, model: GEMINI_4_NEON })?.model).toBe(GEMINI_35_FLASH_LITE);
+        expect(validateActiveConfig({ ...config, model: GEMINI_4_NEON, freeTier: false })?.model).toBe(GEMINI_4_NEON);
+        expect(validateActiveConfig({ ...config, model: 'gemini-4-carbon' })).toBeNull();
+        expect(validateActiveConfig({ ...config, provider: 'claude', model: GEMINI_HELIUM })).toBeNull();
+        expect(validateTranslateRequest(translateReq(GEMINI_4_NEON))?.model).toBe(GEMINI_4_NEON);
+        expect(validateTranslateRequest({ ...translateReq(GEMINI_HELIUM), model: 'gemini-helium/../x' })).toBeNull();
+      });
     });
 
     it('preserves historical gemini-2.5-flash diagnostic records when loading from disk (P1-02)', () => {

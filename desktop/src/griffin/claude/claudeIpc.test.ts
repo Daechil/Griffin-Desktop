@@ -37,7 +37,7 @@ vi.mock('electron', () => ({
 }));
 
 import { disposeClaude, serveClaude } from './claudeIpc';
-import { CLAUDE_HAIKU, GEMINI_35_FLASH_LITE } from './claudeUsage';
+import { CLAUDE_HAIKU, GEMINI_35_FLASH_LITE, GEMINI_4_NEON, GEMINI_HELIUM } from './claudeUsage';
 
 describe('claudeIpc authorization & background lookup args (P2-1, P2-5)', () => {
   const dirs: string[] = [];
@@ -574,5 +574,42 @@ describe('claudeIpc authorization & background lookup args (P2-1, P2-5)', () => 
     expect(status56.modelGone).toBe(true);
     expect(status55.modelGone).toBe(true);
     expect(statusHaiku.modelGone).toBe(false);
+  });
+
+  it('accepts the Gemini 4 models over IPC and never lets free-tier Neon reach the network', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-claude-ipc-gemini4-'));
+    dirs.push(dir);
+    state.userDataDir = dir;
+    const { net } = await import('electron');
+    vi.mocked(net.fetch).mockReset();
+    const event = { sender: { id: 1 } };
+    serveClaude(
+      () => null,
+      (ev) => (ev as { sender: { id: number } }).sender.id === 1,
+    );
+    const call = (channel: string, ...args: unknown[]) => state.handlers.get(`griffin-claude:${channel}`)!(event, ...args);
+    await call('set-api-key', `AQ.Ab8RN6IpcTestKey_${'a'.repeat(140)}_0003`, 'gemini');
+
+    const config = { enabled: true, provider: 'gemini', settingsGeneration: 1 };
+    expect(await call('set-active-config', { ...config, model: GEMINI_HELIUM, freeTier: true })).toMatchObject({
+      model: GEMINI_HELIUM,
+      freeTier: true,
+    });
+    expect(await call('set-active-config', { ...config, model: 'gemini-4-carbon', freeTier: false })).toBeNull();
+    expect(await call('set-active-config', { ...config, model: GEMINI_4_NEON, freeTier: true })).toMatchObject({
+      model: GEMINI_35_FLASH_LITE,
+      freeTier: true,
+    });
+
+    // Neon is active on the paid tier, then only the free-tier channel is toggled.
+    expect(await call('set-active-config', { ...config, model: GEMINI_4_NEON, freeTier: false })).toMatchObject({
+      model: GEMINI_4_NEON,
+      freeTier: false,
+    });
+    await call('set-gemini-free-tier', true);
+    const req = { title: '발묘', artist: 'A', provider: 'gemini', model: GEMINI_4_NEON, settingsGeneration: 1 };
+    expect(await call('native-name', req)).toEqual({ kind: 'unavailable', retryLater: false });
+    expect(net.fetch).not.toHaveBeenCalled();
+    expect(await call('get-usage')).toMatchObject({ geminiRequestsToday: 0, geminiPaidUsd: 0 });
   });
 });

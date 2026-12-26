@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PURPOSE_BACKGROUND,
+  PURPOSE_FURIGANA,
   PURPOSE_MEANING,
   PURPOSE_ORIGINAL_NAME,
   PURPOSE_READING,
@@ -9,13 +10,16 @@ import {
 import {
   ALLOWED_GEMINI_MODELS,
   GEMINI_35_FLASH_LITE,
+  GEMINI_4_NEON,
   GEMINI_FLASH_LITE,
+  GEMINI_HELIUM,
   GEMINI_LEGACY_25_FLASH,
   buildGeminiEndpoint,
   buildGeminiRequestBody,
   extractGeminiResponseMeta,
   extractGeminiText,
   extractSafeGeminiErrorCode,
+  geminiGroundingAvailable,
   isAllowedGeminiModel,
   isGeminiSearchSchemaConflict,
   parseGeminiRetryDelayMs,
@@ -25,11 +29,17 @@ import {
   thinkingBudgetFor,
   thinkingLevelFor,
   toGeminiResponseSchema,
+  type GeminiModelId,
 } from './geminiAdapter';
 
 describe('geminiAdapter request & response contracts', () => {
   it('enforces HTTPS-only fixed origin, strict model allowlist (3.5 Flash-Lite default), and zero ?key= query string (P1-02)', () => {
-    expect(Array.from(ALLOWED_GEMINI_MODELS)).toEqual([GEMINI_35_FLASH_LITE, GEMINI_FLASH_LITE]);
+    expect(Array.from(ALLOWED_GEMINI_MODELS)).toEqual([
+      GEMINI_35_FLASH_LITE,
+      GEMINI_FLASH_LITE,
+      GEMINI_HELIUM,
+      GEMINI_4_NEON,
+    ]);
     expect(isAllowedGeminiModel(GEMINI_35_FLASH_LITE)).toBe(true);
     expect(isAllowedGeminiModel(GEMINI_FLASH_LITE)).toBe(true);
     // Deprecated gemini-2.5-flash is rejected on active endpoint allowlist and migrated by sanitizeGeminiModel
@@ -182,6 +192,118 @@ describe('geminiAdapter request & response contracts', () => {
     const retryCfg = retryBody.generationConfig as Record<string, unknown>;
     expect(retryCfg.responseMimeType).toBeUndefined();
     expect(retryCfg.responseSchema).toBeUndefined();
+  });
+
+  describe('Gemini 4 (gemini-helium, gemini-4-neon)', () => {
+    const ALL_PURPOSES = [
+      PURPOSE_TRANSLATE,
+      PURPOSE_READING,
+      PURPOSE_FURIGANA,
+      PURPOSE_BACKGROUND,
+      PURPOSE_MEANING,
+      PURPOSE_ORIGINAL_NAME,
+    ];
+    const schema = {
+      type: 'object',
+      properties: { found: { type: 'boolean' } },
+      required: ['found'],
+      additionalProperties: false,
+    };
+    // Inspect the serialized wire payload, not the in-memory object.
+    const wire = (model: GeminiModelId, purpose: string, maxOutputTokens = 16_000, useGoogleSearch = false) =>
+      JSON.parse(
+        JSON.stringify(
+          buildGeminiRequestBody({ purpose, model, system: 's', input: '{}', schema, maxOutputTokens, useGoogleSearch }),
+        ),
+      ) as { generationConfig: Record<string, unknown>; tools?: unknown };
+
+    it('allowlists only the two exact model IDs and builds HTTPS endpoints without a key query', () => {
+      expect(GEMINI_HELIUM).toBe('gemini-helium');
+      expect(GEMINI_4_NEON).toBe('gemini-4-neon');
+      expect(buildGeminiEndpoint(GEMINI_HELIUM)).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent',
+      );
+      expect(buildGeminiEndpoint(GEMINI_4_NEON)).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent',
+      );
+      expect(sanitizeGeminiModel(GEMINI_HELIUM)).toBe(GEMINI_HELIUM);
+      expect(sanitizeGeminiModel(GEMINI_4_NEON)).toBe(GEMINI_4_NEON);
+      for (const bad of ['gemini-4-carbon', 'gemini-4-helium', 'gemini-helium?key=x', 'gemini-4-neon/../x', 'GEMINI-HELIUM']) {
+        expect(isAllowedGeminiModel(bad)).toBe(false);
+        expect(() => buildGeminiEndpoint(bad)).toThrow();
+        expect(sanitizeGeminiModel(bad)).toBe(GEMINI_35_FLASH_LITE);
+      }
+    });
+
+    it('sends thinkingLevel without thinkingBudget or sampling params, and never MINIMAL for Neon', () => {
+      for (const purpose of ALL_PURPOSES) {
+        const minimal = purpose === PURPOSE_READING || purpose === PURPOSE_ORIGINAL_NAME;
+        for (const model of [GEMINI_HELIUM, GEMINI_4_NEON] as const) {
+          const { generationConfig } = wire(model, purpose);
+          expect(generationConfig.thinkingConfig).toEqual({
+            thinkingLevel: minimal && model === GEMINI_HELIUM ? 'MINIMAL' : 'LOW',
+          });
+          expect(generationConfig).not.toHaveProperty('temperature');
+          expect(generationConfig).not.toHaveProperty('topP');
+          expect(generationConfig).not.toHaveProperty('topK');
+          expect(generationConfig.responseMimeType).toBe('application/json');
+          expect(JSON.stringify(generationConfig.responseSchema)).not.toContain('additionalProperties');
+        }
+      }
+    });
+
+    it('keeps the 3.5 and 2.5 Flash-Lite payloads unchanged', () => {
+      expect(wire(GEMINI_35_FLASH_LITE, PURPOSE_READING).generationConfig).toMatchObject({
+        maxOutputTokens: 16_000,
+        temperature: 0.1,
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+      });
+      expect(wire(GEMINI_35_FLASH_LITE, PURPOSE_TRANSLATE).generationConfig).toMatchObject({
+        maxOutputTokens: 17_024,
+        temperature: 0.3,
+        thinkingConfig: { thinkingLevel: 'LOW' },
+      });
+      expect(wire(GEMINI_FLASH_LITE, PURPOSE_MEANING).generationConfig).toMatchObject({
+        maxOutputTokens: 16_512,
+        temperature: 0.4,
+        thinkingConfig: { thinkingBudget: 512 },
+      });
+    });
+
+    it('reserves thinking headroom but never exceeds the 65,536 output cap', () => {
+      for (const model of [GEMINI_HELIUM, GEMINI_4_NEON] as const) {
+        expect(wire(model, PURPOSE_BACKGROUND, 4_000).generationConfig.maxOutputTokens).toBe(8_096);
+        expect(wire(model, PURPOSE_TRANSLATE, 65_000).generationConfig.maxOutputTokens).toBe(65_536);
+        expect(wire(model, PURPOSE_TRANSLATE, 200_000).generationConfig.maxOutputTokens).toBe(65_536);
+      }
+      expect(wire(GEMINI_HELIUM, PURPOSE_READING, 8_000).generationConfig.maxOutputTokens).toBe(8_000);
+    });
+
+    it('offers Google Search grounding by tier and counts every distinct query', () => {
+      expect(geminiGroundingAvailable(GEMINI_HELIUM, true)).toBe(false);
+      expect(geminiGroundingAvailable(GEMINI_HELIUM, false)).toBe(true);
+      expect(geminiGroundingAvailable(GEMINI_4_NEON, true)).toBe(false);
+      expect(geminiGroundingAvailable(GEMINI_4_NEON, false)).toBe(true);
+      expect(geminiGroundingAvailable(GEMINI_35_FLASH_LITE, true)).toBe(false);
+      expect(geminiGroundingAvailable(GEMINI_35_FLASH_LITE, false)).toBe(true);
+      expect(geminiGroundingAvailable(GEMINI_FLASH_LITE, true)).toBe(true);
+      expect(wire(GEMINI_4_NEON, PURPOSE_BACKGROUND, 4_000, true).tools).toEqual([{ google_search: {} }]);
+
+      for (const [requested, modelVersion] of [
+        [GEMINI_HELIUM, undefined],
+        [GEMINI_HELIUM, 'unexpected-version-name'],
+        [GEMINI_4_NEON, 'gemini-4-neon-001'],
+      ] as const) {
+        const meta = extractGeminiResponseMeta(
+          JSON.stringify({
+            ...(modelVersion ? { modelVersion } : {}),
+            candidates: [{ finishReason: 'STOP', groundingMetadata: { webSearchQueries: ['a', 'A', 'b', 'c'] } }],
+          }),
+          requested,
+        );
+        expect(meta.searches).toBe(3);
+      }
+    });
   });
 
   it('filters out thought=true parts and strips markdown code fences when extracting text', () => {
