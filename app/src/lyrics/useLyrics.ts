@@ -8,6 +8,7 @@ import { forgetLyrics, lookupLyrics, type LyricsResult, type SourceState } from 
 import { useLyricsSettings } from './settings';
 import type { LyricsSourceId } from './sources';
 import { useDownloads } from '@/playback/downloadedStore';
+import { videoPair } from '@/griffin/lyricsSync/videoPair'; // GRIFFIN: a music video's words
 
 /** Per track: the provider the user picked in the panel, and how each provider's search went. */
 interface LyricsUi {
@@ -70,6 +71,7 @@ export function useLyrics() {
           artist,
           durationMs: Math.round(durationSec * 1000),
           album,
+          ...videoPair(track, videoId, durationSec), // GRIFFIN: found through its paired song
         },
         { ...(only && { only }), onSource: (source, state) => reportState(videoId!, source, state) },
       ),

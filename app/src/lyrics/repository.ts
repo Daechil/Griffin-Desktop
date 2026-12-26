@@ -143,7 +143,7 @@ export async function lookupLyrics(
   if (!sequence.length && !savedPath) return null;
   const { preferSyllables } = useLyricsSettings.getState();
   // preferSyllables picks a different winner from the same answers, so it is part of the key.
-  const key = `${track.videoId}|${track.durationMs}|${track.title}|${track.artist}|${track.album ?? ''}|${only ?? ''}|${savedPath ?? ''}|${sequence.join(',')}|${preferSyllables}`;
+  const key = `${track.videoId}|${track.durationMs}|${track.title}|${track.artist}|${track.album ?? ''}|${only ?? ''}|${savedPath ?? ''}|${sequence.join(',')}|${preferSyllables}|${!!(track.throughSong || track.phoneAsked)}`; // GRIFFIN: a video through its song
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
 
@@ -154,7 +154,7 @@ export async function lookupLyrics(
   }
   // One device asks the lyrics servers, not two: a connected phone answers
   // from its own lookup. A provider picked by hand is still asked from here.
-  if (!only && peerLyrics) {
+  if (!only && peerLyrics && !track.phoneAsked) { // GRIFFIN: once, about the video
     const shared = heldToLength(await peerLyrics(track).catch(() => undefined), track.durationMs); // GRIFFIN
     if (shared !== undefined) {
       if (shared && shared.source !== 'local') onSource?.(shared.source, 'found');
@@ -257,7 +257,7 @@ export async function lookupLyrics(
     return foundWinner ?? lineSynced ?? plain ?? (await Promise.all(racing.map((e) => e.job))).find((r) => r) ?? null; // GRIFFIN
   };
 
-  let winner = await runPass(track.title, track.artist);
+  let winner = (await track.throughSong?.((song) => lookupLyrics(song, { only, ignoreLocal: true, onSource }))) ?? (await runPass(track.title, track.artist)); // GRIFFIN: the video's paired song first
   // GRIFFIN: on a full miss, retry with resolved English/original names (free tiers only, never blocks on Tier 3)
   if (!isRight(winner) && !only) { // GRIFFIN: or only doubtful words
     await forCrossCatalogue({

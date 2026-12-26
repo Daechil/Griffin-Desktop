@@ -50,6 +50,13 @@ it('looks a Music Only song up by the recording’s credits, and any other by th
   expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'cut', title: 'Song', artist: 'Artist', album: 'Album' });
   expect(usePlayer.getState().nowPlaying?.title).toBe('Song (Official Video)');
 
+  // GRIFFIN: a row that may be a music video goes with a way to its paired song; a catalogue song does not.
+  const art = (thumbnail: string): Track => ({ ...video, videoId: 'dQw4w9WgXcQ', matchAs: undefined, thumbnail });
+  await act(async () => play(art('https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg')));
+  expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'dQw4w9WgXcQ', throughSong: expect.any(Function) });
+  await act(async () => play({ ...art('https://yt3.googleusercontent.com/x'), videoId: 'aQw4w9WgXcQ' }));
+  expect(lookupLyrics.mock.lastCall![0]).not.toHaveProperty('throughSong');
+
   const { matchAs: _, ...plain } = video;
   await act(async () => play({ ...plain, videoId: 'other' }));
   expect(lookupLyrics.mock.lastCall![0]).toMatchObject({ videoId: 'other', title: 'Song (Official Video)', artist: 'Uploader', album: null });
