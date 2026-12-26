@@ -185,6 +185,7 @@ export const ko: Record<I18nKey, string> = {
   'stats.losslessMissSourceSkippedGeneric': '실패 소스를 건너뛰었어요',
   'stats.losslessMissSourceError': '{source} 소스 오류',
   'stats.losslessMissSourceErrorGeneric': '소스 오류',
+  'stats.lyricsSync': '가사 {provider} · 끝 줄 {gap} (곡 길이 기준) · 전체 싱크 {offset}',
   'stats.automixStoppedParty': 'AutoMix: 함께 듣기 중에는 멈춰요',
   'stats.automixLoopReady': 'AutoMix · 루프 믹스 준비됨 · {detail}',
   'stats.automixWaiting': '대기 중',

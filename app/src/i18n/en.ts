@@ -183,6 +183,7 @@ export const en = {
   'stats.losslessMissSourceSkippedGeneric': 'Skipped failed source',
   'stats.losslessMissSourceError': '{source} source error',
   'stats.losslessMissSourceErrorGeneric': 'Source error',
+  'stats.lyricsSync': 'Lyrics {provider} · last line {gap} from the song length · global offset {offset}',
   'stats.automixStoppedParty': 'AutoMix: stopped in Listen Together',
   'stats.automixLoopReady': 'AutoMix · loop mix ready · {detail}',
   'stats.automixWaiting': 'waiting',

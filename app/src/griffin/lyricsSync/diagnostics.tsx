@@ -1,0 +1,51 @@
+import { useT } from '@/i18n';
+import type { LyricLine } from '@/lyrics/model';
+import { ttmlTime } from '@/lyrics/parse';
+import type { LyricsResult } from '@/lyrics/repository';
+import { formatLyricsOffset, useLyricsSettings } from '@/lyrics/settings';
+import { useLyrics } from '@/lyrics/useLyrics';
+import { usePlayer } from '@/state/player';
+
+/**
+ * How far the last sung line starts from the end of the song: a large gap, or
+ * one past the end, means the words were timed to another cut. Null while the
+ * length is unknown or the lyrics carry no times.
+ */
+export function lastLineGapMs(lines: readonly LyricLine[], durationSec: number): number | null {
+  const last = lines.findLast((l) => l.text.trim() !== '');
+  if (!last || last.timeMs <= 0 || !(durationSec > 0)) return null;
+  return last.timeMs - Math.round(durationSec * 1000);
+}
+
+/** The length the provider's own TTML states for its cut. A document we wrote ourselves says nothing about it. */
+export function bodyDurationMs(result: Pick<LyricsResult, 'ttml' | 'rawFormat'>): number | null {
+  if (result.rawFormat !== 'ttml') return null;
+  return ttmlTime(/<body\b[^>]*\sdur\s*=\s*["']([^"']+)["']/.exec(result.ttml)?.[1]);
+}
+
+/** Developer Stats' line on why the lyrics may be off. Numbers and the provider's name only, never the words. */
+export function LyricsSyncStats() {
+  const t = useT();
+  const result = useLyrics().data;
+  const durationSec = usePlayer((s) => s.nowPlaying?.durationSec ?? 0);
+  const globalMs = useLyricsSettings((s) => s.offsetMs);
+  if (!result) return null;
+  const gap = lastLineGapMs(result.lines, durationSec);
+  const body = bodyDurationMs(result);
+  return (
+    <span className="truncate text-tertiary" data-testid="nerd-stats-lyrics">
+      {t('stats.lyricsSync', {
+        provider: result.source === 'local' ? t('stats.localStorage') : result.label,
+        gap: gap === null ? '?' : formatLyricsOffset(gap),
+        offset: formatLyricsOffset(globalMs),
+      })}
+      {body !== null && ` · body dur ${formatClock(body)}`}
+    </span>
+  );
+}
+
+/** "3:46.5" */
+function formatClock(ms: number): string {
+  const tenths = Math.round(ms / 100);
+  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
+}
