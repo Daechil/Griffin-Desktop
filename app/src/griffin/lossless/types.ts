@@ -30,8 +30,6 @@ export interface LosslessPendingSnapshot {
   providerId: LosslessProviderId;
   label: string;
   stage: LosslessVerifyStage;
-  /** Where this attempt runs; can differ from the saved `authMode` after a one-off switch or a launch fallback. */
-  authMode: LosslessAuthMode;
   /** True when Main holds an active loopback relay URL; nonce-bearing URL stays in Main (B4). */
   hasRelayUrl: boolean;
   error: string | null;
@@ -166,7 +164,6 @@ export interface GriffinLosslessApi {
   verifyAll(): Promise<LosslessSnapshot | null>;
   retryVerify(): Promise<LosslessSnapshot | null>;
   cancelVerify(): Promise<LosslessSnapshot | null>;
-  /** Opens the pending check in the external browser; an open in-app window is closed first. */
   reopenBrowser(): Promise<boolean>;
   copyRelayUrl(): Promise<boolean>;
   renewNow(id: LosslessProviderId): Promise<number | null>;

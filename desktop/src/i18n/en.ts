@@ -60,8 +60,6 @@ export const desktopEn = {
   'lossless.noticeExpired': '{label} verification expired. Turn it on again in Addons to keep lossless.',
   'lossless.noticeExpiring': '{label} verification expires in about {minutes} minutes. Renew in Addons to keep lossless.',
   'lossless.errorTimeout': 'Verification timed out. Please try again.',
-  'lossless.errorWindowClosed': 'The verification window was closed before the check finished. Try again or open it in your browser.',
-  'lossless.errorWindowLoad': 'Could not open the verification window. Try again or open it in your browser.',
   'lossless.errorUnreachable': 'Verification service unreachable',
   'lossless.errorFailed': 'Verification failed',
 

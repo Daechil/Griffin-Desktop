@@ -1,22 +1,18 @@
 import http from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   VerificationCancelledError,
-  VerificationTimeoutError,
-  VerificationWindowClosedError,
   createLoopbackServer,
   isAllowedVerifyUrl,
   runLoopbackVerification,
-  type InAppWindowOptions,
   type LosslessVerifyStage,
-  type LoopbackVerificationOptions,
 } from './loopbackVerifier';
 import { LosslessManager, type LosslessNotice } from './losslessManager';
 import { QobuzProvider, TidalProvider } from './losslessProviders';
-import { LosslessConfigStore, type LosslessAuthMode, type SafeStorageLike } from './losslessStore';
+import { LosslessConfigStore, type SafeStorageLike } from './losslessStore';
 import { ZarzSession } from './zarzSession';
 
 async function getStatus(url: string): Promise<{ status: number; body: string }> {
@@ -266,94 +262,6 @@ describe('loopbackVerifier', () => {
     expect(closedCount).toBe(1);
   });
 
-  describe('in-app window lifecycle', () => {
-    async function start(overrides: Partial<LoopbackVerificationOptions> = {}) {
-      const opened = deferred<InAppWindowOptions>();
-      const close = vi.fn();
-      const run = runLoopbackVerification({
-        label: 'Tidal',
-        preferredPort: 0,
-        authMode: 'in-app',
-        fetchChallenge: async () => 'https://api.zarz.moe/v2/challenge?id=in-app',
-        completeGrant: async () => {},
-        openBrowser: async () => {},
-        openInAppWindow: (opts) => {
-          opened.resolve(opts);
-          return { close };
-        },
-        ...overrides,
-      });
-      run.catch(() => {});
-      return { run, close, win: await opened.promise };
-    }
-    const expectServerGone = (callbackUrl: string) => expect(fetch(callbackUrl)).rejects.toThrow();
-
-    it('closes the window before the exchange when the grant arrives over the loopback server', async () => {
-      const exchange = deferred<void>();
-      const { run, close, win } = await start({ completeGrant: () => exchange.promise });
-      expect((await getStatus(`${win.callbackUrl}?grant=gr_http`)).status).toBe(200);
-      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-      exchange.resolve();
-      await expect(run).resolves.toEqual({ silent: false });
-      expect(close).toHaveBeenCalledTimes(1);
-      await expectServerGone(win.callbackUrl);
-    });
-
-    it('closes window and server on cancel', async () => {
-      const controller = new AbortController();
-      const { run, close, win } = await start({ signal: controller.signal });
-      controller.abort();
-      await expect(run).rejects.toBeInstanceOf(VerificationCancelledError);
-      expect(close).toHaveBeenCalledTimes(1);
-      await expectServerGone(win.callbackUrl);
-    });
-
-    it('closes window and server on timeout', async () => {
-      const { run, close, win } = await start({ verifyTimeoutMs: 30 });
-      await expect(run).rejects.toBeInstanceOf(VerificationTimeoutError);
-      expect(close).toHaveBeenCalledTimes(1);
-      await expectServerGone(win.callbackUrl);
-    });
-
-    it('ends the attempt and closes the server when the user closes the window', async () => {
-      const { run, win } = await start();
-      win.onClosed();
-      await expect(run).rejects.toBeInstanceOf(VerificationWindowClosedError);
-      await expectServerGone(win.callbackUrl);
-    });
-
-    it('fails instead of hanging when the window cannot be opened, and reports a launch fallback', async () => {
-      const base = {
-        label: 'Tidal',
-        preferredPort: 0,
-        fetchChallenge: async () => 'https://api.zarz.moe/v2/challenge?id=x',
-        completeGrant: async () => {},
-      };
-      await expect(
-        runLoopbackVerification({
-          ...base,
-          authMode: 'in-app',
-          openBrowser: async () => {},
-          openInAppWindow: () => {
-            throw new Error('no window');
-          },
-        }),
-      ).rejects.toThrow('VERIFY_WINDOW_LOAD_FAILED');
-
-      const onInAppWindow = vi.fn();
-      const { run, win } = await start({
-        authMode: 'external',
-        openBrowser: async () => {
-          throw new Error('no default browser');
-        },
-        onInAppWindow,
-      });
-      await vi.waitFor(() => expect(onInAppWindow).toHaveBeenCalledTimes(1));
-      win.onGrant('gr_fallback');
-      await expect(run).resolves.toEqual({ silent: false });
-    });
-  });
-
   it('hardens loopback callback against bad Host, unknown path, wrong method, cross-origin, oversized body, and binds postMessage sender (P2-2)', async () => {
     const relayReady = deferred<string>();
     const callbackReady = deferred<string>();
@@ -482,74 +390,8 @@ describe('loopbackVerifier', () => {
   });
 });
 
-describe('LosslessConfigStore auth mode', () => {
-  const crypto: SafeStorageLike = {
-    isEncryptionAvailable: () => true,
-    encryptString: (s) => Buffer.from(s, 'utf8'),
-    decryptString: (b) => b.toString('utf8'),
-  };
-
-  function withFile(run: (filePath: string, load: () => LosslessConfigStore) => void): void {
-    const dir = mkdtempSync(join(tmpdir(), 'griffin-authmode-'));
-    try {
-      const filePath = join(dir, 'griffin-lossless.json');
-      run(filePath, () => new LosslessConfigStore({ filePath, crypto }));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  it('defaults to the external browser on a fresh install', () => {
-    withFile((_filePath, load) => expect(load().authMode).toBe('external'));
-  });
-
-  it.each([
-    ['external', {}],
-    ['in-app', {}],
-    ['in-app', { authModeChosen: false }],
-  ])('reads an unchosen %s (%o) as external and keeps everything else', (authMode, marker) => {
-    withFile((filePath, load) => {
-      const record = { sealed: true, data: 'c2VhbGVk' };
-      const muzoKeys = { m1: { sealed: true, data: 'a2V5' } };
-      const legacy = {
-        version: 1,
-        autoVerify: true,
-        authMode,
-        providers: { tidal: { enabled: true, priority: 0, record }, qobuz: { enabled: false, priority: 1 } },
-        muzoKeys,
-      };
-      writeFileSync(filePath, JSON.stringify({ ...legacy, ...marker }));
-      const store = load();
-      expect(store.authMode).toBe('external');
-      store.setAutoVerify(false);
-      expect(JSON.parse(readFileSync(filePath, 'utf8'))).toEqual({ ...legacy, autoVerify: false, authMode: 'external' });
-      expect(load().authMode).toBe('external');
-    });
-  });
-
-  it.each([
-    ['in-app', 'external'],
-    ['external', 'in-app'],
-  ] as const)('keeps an explicit choice of %s across reloads and unrelated writes', (chosen, other) => {
-    withFile((filePath, load) => {
-      writeFileSync(filePath, JSON.stringify({ version: 1, authMode: chosen }));
-      load().setAuthMode(chosen);
-      expect(load().authMode).toBe(chosen);
-
-      const store = load();
-      store.saveMuzoKey('m1', 'mz_auth_mode_1234');
-      store.deleteMuzoKey('m1');
-      store.setProviderEnabled('tidal', true);
-      expect(load().authMode).toBe(chosen);
-
-      load().setAuthMode(other);
-      expect(load().authMode).toBe(other);
-    });
-  });
-});
-
 describe('LosslessManager VerifierQueue & expiry handling', () => {
-  function createHarness(opts?: { bringToFront?: () => void; isWindowFocused?: () => boolean; fetchImpl?: (url: string) => Promise<Response> }) {
+  function createHarness(opts?: { isWindowFocused?: () => boolean; fetchImpl?: (url: string) => Promise<Response> }) {
     const dir = mkdtempSync(join(tmpdir(), 'griffin-manager-'));
     const crypto: SafeStorageLike = {
       isEncryptionAvailable: () => true,
@@ -575,22 +417,18 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
       reject: (e: unknown) => void;
       signal: AbortSignal;
       onStage: (s: LosslessVerifyStage) => void;
-      authMode: LosslessAuthMode;
-      onInAppWindow: () => void;
-      onRelayReady: (url: string) => void;
     }> = [];
 
     const manager = new LosslessManager({
       store,
       tidal,
       qobuz,
-      verifyRunner: ({ provider, authMode, signal, onRelayReady, onInAppWindow, onStage }) =>
+      verifyRunner: ({ provider, signal, onStage }) =>
         new Promise((resolve, reject) => {
-          runners.push({ id: provider.id, resolve, reject, signal, onStage, authMode, onInAppWindow, onRelayReady });
+          runners.push({ id: provider.id, resolve, reject, signal, onStage });
         }),
       openExternal: async () => {},
       copyText: () => true,
-      bringToFront: opts?.bringToFront,
       isWindowFocused: opts?.isWindowFocused,
       checkIntervalMs: 60 * 60_000,
     });
@@ -795,103 +633,6 @@ describe('LosslessManager VerifierQueue & expiry handling', () => {
     } finally {
       h.cleanup();
     }
-  });
-
-  it('verifies in the external browser by default and in the app window only once chosen', () => {
-    const h = createHarness();
-    try {
-      h.manager.request('tidal', true);
-      expect(h.runners[0]!.authMode).toBe('external');
-      expect(h.manager.snapshot()).toMatchObject({ authMode: 'external', pending: { authMode: 'external' } });
-      h.manager.cancelVerify(false);
-
-      h.manager.setAuthMode('in-app');
-      h.manager.request('tidal', true);
-      expect(h.runners[1]!.authMode).toBe('in-app');
-      h.manager.cancelVerify(false);
-
-      h.manager.setAuthMode('external');
-      h.manager.request('tidal', true);
-      expect(h.runners[2]!.authMode).toBe('external');
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('reopenBrowser cancels the in-app attempt and moves only the current batch to the external browser', async () => {
-    const h = createHarness();
-    try {
-      h.manager.setAuthMode('in-app');
-      h.manager.verifyAll();
-      expect(h.runners[0]!.authMode).toBe('in-app');
-      expect(h.manager.snapshot().pending?.authMode).toBe('in-app');
-
-      expect(await h.manager.reopenBrowser()).toBe(true);
-      expect(h.runners[0]!.signal.aborted).toBe(true);
-      expect(h.runners[1]).toMatchObject({ id: 'tidal', authMode: 'external' });
-      expect(h.manager.snapshot().pending).toMatchObject({ authMode: 'external', queueIndex: 1, queueTotal: 2 });
-      expect(h.manager.snapshot().authMode).toBe('in-app');
-
-      // Retry and the next provider stay in the browser; a later batch is back in the app window.
-      h.runners[1]!.reject(new Error('boom'));
-      await waitUntil(() => h.manager.snapshot().pending?.error != null);
-      h.manager.retryCurrent();
-      expect(h.runners[2]!.authMode).toBe('external');
-      h.runners[2]!.resolve({ silent: false });
-      await waitUntil(() => h.runners.length === 4);
-      expect(h.runners[3]).toMatchObject({ id: 'qobuz', authMode: 'external' });
-      h.manager.cancelVerify(false);
-      h.manager.request('tidal', true);
-      expect(h.runners[4]!.authMode).toBe('in-app');
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('reopenBrowser works after the user closed the window, but never drops a grant being exchanged', async () => {
-    const h = createHarness();
-    try {
-      h.manager.setAuthMode('in-app');
-      h.manager.setEnabled('tidal', true);
-      h.runners[0]!.onStage('EXCHANGING');
-      expect(await h.manager.reopenBrowser()).toBe(false);
-      expect(h.runners[0]!.signal.aborted).toBe(false);
-
-      h.runners[0]!.reject(new VerificationWindowClosedError());
-      await waitUntil(() => h.manager.snapshot().pending?.error != null);
-      expect(h.manager.snapshot().pending?.error).toContain('인증 창이 닫혔어요');
-      expect(await h.manager.reopenBrowser()).toBe(true);
-      expect(h.runners[1]!.authMode).toBe('external');
-
-      // The browser failed to launch and the verifier fell back to the window: the dialog must know.
-      h.runners[1]!.onInAppWindow();
-      expect(h.manager.snapshot().pending?.authMode).toBe('in-app');
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('returns to the main window after an in-app check, before the next provider opens its window', async () => {
-    const runnersWhenFocused: number[] = [];
-    const h = createHarness({ bringToFront: () => runnersWhenFocused.push(h.runners.length) });
-    try {
-      h.manager.setAuthMode('in-app');
-      h.manager.verifyAll();
-      h.runners[0]!.onRelayReady('http://127.0.0.1:47291/?t=nonce');
-      h.runners[0]!.resolve({ silent: false });
-      await waitUntil(() => h.runners.length === 2);
-      expect(runnersWhenFocused).toEqual([1]);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it('dispose() aborts the open verification so its window closes on quit', () => {
-    const h = createHarness();
-    h.manager.setAuthMode('in-app');
-    h.manager.setEnabled('tidal', true);
-    h.cleanup();
-    expect(h.runners[0]!.signal.aborted).toBe(true);
   });
 
   it('ignores stale callbacks from superseded attempts via monotonic attemptId guard', async () => {

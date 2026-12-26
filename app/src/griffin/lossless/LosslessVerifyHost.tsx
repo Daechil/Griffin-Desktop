@@ -82,10 +82,7 @@ export function LosslessVerifyHost() {
 
   const queuePrefix = pending.queueTotal > 1 ? `(${pending.queueIndex}/${pending.queueTotal}) ` : '';
   const interrupted = pending.error === null && INTERRUPTED_STAGES.has(pending.stage);
-  const inApp = pending.authMode === 'in-app';
-  const hint = t(
-    inApp && pending.stage === 'WAITING_BROWSER' ? 'lossless.stageWaitingWindow' : STAGE_HINT_KEYS[pending.stage],
-  );
+  const hint = t(STAGE_HINT_KEYS[pending.stage]);
 
   const handleCopyLink = async () => {
     const ok = await copyRelayUrl();
@@ -99,14 +96,11 @@ export function LosslessVerifyHost() {
       actions={
         <>
           <DialogButton onClick={() => void cancelVerify()}>{t('common.cancel')}</DialogButton>
-          {inApp && (pending.error !== null || (pending.hasRelayUrl && pending.stage !== 'EXCHANGING')) && (
-            <DialogButton onClick={() => void reopenBrowser()}>{t('lossless.openInBrowser')}</DialogButton>
-          )}
           {pending.error !== null ? (
             <DialogButton tone="primary" onClick={() => void retryVerify()}>
               {t('common.retry')}
             </DialogButton>
-          ) : !inApp && pending.hasRelayUrl && pending.stage !== 'EXCHANGING' ? (
+          ) : pending.hasRelayUrl && pending.stage !== 'EXCHANGING' ? (
             <>
               <DialogButton onClick={() => void handleCopyLink()}>{t('lossless.copyLink')}</DialogButton>
               <DialogButton tone="primary" onClick={() => void reopenBrowser()}>
@@ -118,10 +112,7 @@ export function LosslessVerifyHost() {
       }
     >
       <div className="flex flex-col gap-3">
-        {/* In-app errors say what to do next; "finish the check in the window" would contradict them. */}
-        {!(inApp && pending.error !== null) && (
-          <p className={`type-body ${interrupted ? 'text-amber-300' : 'text-secondary'}`}>{hint}</p>
-        )}
+        <p className={`type-body ${interrupted ? 'text-amber-300' : 'text-secondary'}`}>{hint}</p>
         {pending.error !== null ? (
           <p className="type-callout text-red">{pending.error}</p>
         ) : !interrupted ? (

@@ -3,8 +3,6 @@ import { desktopT } from '../../i18n';
 import {
   VerificationCancelledError,
   VerificationTimeoutError,
-  VerificationWindowClosedError,
-  VerificationWindowLoadError,
   type LosslessVerifyStage,
 } from './loopbackVerifier';
 import type { LosslessProvider, LosslessStream, LosslessTrack } from './losslessProviders';
@@ -29,8 +27,6 @@ export interface LosslessPendingSnapshot {
   providerId: LosslessProviderId;
   label: string;
   stage: LosslessVerifyStage;
-  /** Where this attempt runs; can differ from the saved `authMode` after a one-off switch or a launch fallback. */
-  authMode: LosslessAuthMode;
   /** True once Main has a live loopback relay URL (nonce-bearing URL itself is NEVER sent to renderer) (B4). */
   hasRelayUrl: boolean;
   error: string | null;
@@ -60,7 +56,6 @@ export type VerifyRunner = (params: {
   authMode: LosslessAuthMode;
   signal: AbortSignal;
   onRelayReady: (relayUrl: string) => void;
-  onInAppWindow: () => void;
   onStage: (stage: LosslessVerifyStage) => void;
 }) => Promise<{ silent: boolean }>;
 
@@ -106,8 +101,6 @@ export class LosslessManager {
   private readonly queue: LosslessProviderId[] = [];
   private readonly suppressedInSession = new Set<LosslessProviderId>();
   private batchCompleted = 0;
-  /** User moved the current batch to the external browser; the saved `authMode` stays as it is. */
-  private batchInBrowser = false;
   private currentProviderId: LosslessProviderId | null = null;
   private attemptSeq = 0;
   private pending: LosslessPendingSnapshot | null = null;
@@ -254,7 +247,6 @@ export class LosslessManager {
   }
 
   setAuthMode(mode: LosslessAuthMode): LosslessSnapshot {
-    this.batchInBrowser = false;
     this.store.setAuthMode(mode);
     this.emitChange();
     return this.snapshot();
@@ -343,22 +335,9 @@ export class LosslessManager {
     this.request(id, true);
   }
 
-  /**
-   * Opens the pending verification in the external browser. An in-app attempt is cancelled first
-   * (closing its window and loopback server) and started over there, as is the rest of the batch.
-   */
   async reopenBrowser(): Promise<boolean> {
-    const pending = this.pending;
-    if (!pending) return false;
-    if (pending.authMode === 'in-app') {
-      if (pending.stage === 'EXCHANGING' && pending.error === null) return false;
-      this.activeAbort?.abort();
-      this.batchInBrowser = true;
-      this.startVerification(pending.providerId, pending.queueIndex, pending.queueTotal);
-      return true;
-    }
     const url = this.activeRelayUrl;
-    if (!url) return false;
+    if (!url || !this.pending) return false;
     try {
       await this.openExternal(url);
       return true;
@@ -398,7 +377,6 @@ export class LosslessManager {
     this.queue.length = 0;
     this.currentProviderId = null;
     this.batchCompleted = 0;
-    this.batchInBrowser = false;
     this.activeRelayUrl = null;
     this.pending = null;
 
@@ -434,7 +412,6 @@ export class LosslessManager {
         return;
       }
       this.batchCompleted = 0;
-      this.batchInBrowser = false;
       this.activeRelayUrl = null;
       this.pending = null;
       this.emitChange();
@@ -535,14 +512,12 @@ export class LosslessManager {
     const controller = new AbortController();
     this.activeAbort = controller;
 
-    const authMode = this.batchInBrowser ? 'external' : this.store.authMode;
     let hadBrowser = false;
     this.activeRelayUrl = null;
     this.pending = {
       providerId: id,
       label: provider.label,
       stage: 'PREPARING',
-      authMode,
       hasRelayUrl: false,
       error: null,
       queueIndex,
@@ -559,16 +534,13 @@ export class LosslessManager {
 
     void this.verifyRunner({
       provider,
-      authMode,
+      authMode: this.store.authMode,
       signal: controller.signal,
       onRelayReady: (relayUrl) => {
         if (this.pending?.attemptId !== attemptId || this.providerGen[id] !== gen) return;
         hadBrowser = true;
         this.activeRelayUrl = relayUrl;
         ownUpdate((p) => ({ ...p, hasRelayUrl: true }));
-      },
-      onInAppWindow: () => {
-        ownUpdate((p) => ({ ...p, authMode: 'in-app' }));
       },
       onStage: (stage) => {
         ownUpdate((p) => ({ ...p, stage }));
@@ -620,7 +592,6 @@ export class LosslessManager {
     }
     this.currentProviderId = null;
     this.batchCompleted = 0;
-    this.batchInBrowser = false;
     this.activeRelayUrl = null;
     this.pending = null;
     this.emitChange();
@@ -747,12 +718,6 @@ function sanitizeIpcErrorCode(error: unknown): string {
 function failureMessage(error: unknown, locale: Locale): string {
   if (error instanceof VerificationTimeoutError || error instanceof ZarzTimeoutError) {
     return desktopT(locale, 'lossless.errorTimeout');
-  }
-  if (error instanceof VerificationWindowClosedError) {
-    return desktopT(locale, 'lossless.errorWindowClosed');
-  }
-  if (error instanceof VerificationWindowLoadError) {
-    return desktopT(locale, 'lossless.errorWindowLoad');
   }
   if (error instanceof ZarzError) {
     return desktopT(locale, 'lossless.errorFailed');

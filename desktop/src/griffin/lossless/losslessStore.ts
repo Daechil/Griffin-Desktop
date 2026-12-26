@@ -21,8 +21,6 @@ export interface LosslessStoreFile {
   version: 1;
   autoVerify: boolean;
   authMode: LosslessAuthMode;
-  /** Set once the user picks `authMode`; without it a stored value is only an old default. */
-  authModeChosen?: true;
   providers: Record<LosslessProviderId, LosslessProviderPersisted>;
   /** Encrypted Muzo personal API keys indexed by addon configId (`safeStorage` ONLY). */
   muzoKeys?: Record<string, Sealed>;
@@ -82,9 +80,7 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
   const base = defaultFile();
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<LosslessStoreFile>;
-  // GRIFFIN: files can hold an old default the user never picked (including `'in-app'`), so only a marked choice counts.
-  const authModeChosen = obj.authModeChosen === true;
-  const authMode: LosslessAuthMode = authModeChosen && obj.authMode === 'in-app' ? 'in-app' : 'external';
+  const authMode: LosslessAuthMode = obj.authMode === 'in-app' ? 'in-app' : 'external';
   const providers = (obj.providers ?? {}) as Partial<Record<LosslessProviderId, Partial<LosslessProviderPersisted>>>;
 
   const readProvider = (id: LosslessProviderId, fallbackPriority: number): LosslessProviderPersisted => {
@@ -120,7 +116,6 @@ function normalizeFile(raw: unknown): LosslessStoreFile {
     version: 1,
     autoVerify: obj.autoVerify === true,
     authMode,
-    ...(authModeChosen ? { authModeChosen } : {}),
     providers: {
       tidal: readProvider('tidal', 0),
       qobuz: readProvider('qobuz', 1),
@@ -180,8 +175,8 @@ export class LosslessConfigStore implements ZarzSessionStorage {
   }
 
   setAuthMode(mode: LosslessAuthMode): void {
-    if (this.data.authMode === mode && this.data.authModeChosen) return;
-    this.data = { ...this.data, authMode: mode, authModeChosen: true };
+    if (this.data.authMode === mode) return;
+    this.data = { ...this.data, authMode: mode };
     this.flushToDisk();
   }
 
@@ -352,11 +347,13 @@ export class LosslessConfigStore implements ZarzSessionStorage {
   deleteMuzoKey(configId: string): boolean {
     const id = configId.trim();
     if (!id || !this.data.muzoKeys?.[id]) return true;
-    const { muzoKeys, ...rest } = this.data;
-    const nextMuzoKeys = { ...muzoKeys };
+    const nextMuzoKeys = { ...this.data.muzoKeys };
     delete nextMuzoKeys[id];
     const nextData: LosslessStoreFile = {
-      ...rest,
+      version: this.data.version,
+      autoVerify: this.data.autoVerify,
+      authMode: this.data.authMode,
+      providers: this.data.providers,
       ...(Object.keys(nextMuzoKeys).length > 0 ? { muzoKeys: nextMuzoKeys } : {}),
     };
     if (!this.writeDataToDisk(nextData)) {

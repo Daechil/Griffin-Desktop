@@ -326,7 +326,6 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
             providerId: 'qobuz',
             label: 'Qobuz',
             stage: 'WAITING_BROWSER',
-            authMode: 'external',
             hasRelayUrl: true,
             error: null,
             queueIndex: 1,
@@ -368,7 +367,6 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
             providerId: 'qobuz',
             label: 'Qobuz',
             stage: 'WAITING_BROWSER',
-            authMode: 'external',
             hasRelayUrl: false,
             error: 'Verification timed out',
             queueIndex: 1,
@@ -385,83 +383,6 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       findButton(retryDialog, '다시 시도').click();
     });
     expect(mocks.griffinLossless.retryVerify).toHaveBeenCalledTimes(1);
-  });
-
-  it('switches the verification place in settings and shows in-app copy with a browser fallback', async () => {
-    const inApp = makeLosslessSnapshot({ authMode: 'in-app' });
-    mocks.griffinLossless.snapshot.mockResolvedValue(inApp);
-    mocks.griffinLossless.setAuthMode.mockImplementation(async (authMode: LosslessSnapshot['authMode']) => ({
-      ...inApp,
-      authMode,
-    }));
-    useGriffinLossless.setState({ loaded: true, snapshot: inApp });
-    await act(async () => {
-      root.render(
-        <>
-          <BuiltInLosslessSection />
-          <LosslessVerifyHost />
-        </>,
-      );
-    });
-
-    const externalSwitch = () =>
-      Array.from(host.querySelectorAll('label'))
-        .find((el) => el.textContent?.includes('외부 브라우저에서 인증'))!
-        .querySelector('input[type="checkbox"], [role="switch"]') as HTMLInputElement;
-    expect(host.textContent).toContain('기본은 외부 브라우저예요. 끄면 앱 안의 인증 창을 쓰고, 인증이 끝나면 창이 자동으로 닫혀요.');
-    expect(externalSwitch().checked).toBe(false);
-    await act(async () => externalSwitch().click());
-    expect(mocks.griffinLossless.setAuthMode).toHaveBeenLastCalledWith('external');
-    expect(externalSwitch().checked).toBe(true);
-    await act(async () => externalSwitch().click());
-    expect(mocks.griffinLossless.setAuthMode).toHaveBeenLastCalledWith('in-app');
-
-    const showPending = async (pending: Partial<NonNullable<LosslessSnapshot['pending']>>) => {
-      await act(async () => {
-        useGriffinLossless.setState({
-          snapshot: {
-            ...inApp,
-            pending: {
-              providerId: 'qobuz',
-              label: 'Qobuz',
-              stage: 'WAITING_BROWSER',
-              authMode: 'in-app',
-              hasRelayUrl: true,
-              error: null,
-              queueIndex: 1,
-              queueTotal: 1,
-              attemptId: 1,
-              ...pending,
-            },
-          },
-        });
-      });
-      return document.body.querySelector('[role="dialog"]')!;
-    };
-    const buttons = (dialog: Element) => Array.from(dialog.querySelectorAll('button')).map((b) => b.textContent?.trim());
-
-    const waiting = await showPending({});
-    expect(waiting.textContent).toContain('인증 창에서 Cloudflare 확인을 마쳐 주세요. 완료되면 창이 자동으로 닫혀요.');
-    expect(buttons(waiting)).toEqual(['취소', '외부 브라우저로 열기']);
-    await act(async () => findButton(waiting, '외부 브라우저로 열기').click());
-    expect(mocks.griffinLossless.reopenBrowser).toHaveBeenCalledTimes(1);
-
-    // Window closed or failed: only the error, with both ways to go on.
-    const failed = await showPending({ hasRelayUrl: false, error: '인증 창이 닫혔어요' });
-    expect(failed.textContent).toContain('인증 창이 닫혔어요');
-    expect(failed.textContent).not.toContain('확인을 마쳐 주세요');
-    expect(buttons(failed)).toEqual(['취소', '외부 브라우저로 열기', '다시 시도']);
-
-    // A grant is being saved: nothing left to switch.
-    expect(buttons(await showPending({ stage: 'EXCHANGING' }))).toEqual(['취소']);
-
-    // English copy
-    await act(async () => setLocale('en'));
-    const english = await showPending({});
-    expect(english.textContent).toContain('Complete the Cloudflare check in the verification window.');
-    expect(buttons(english)).toEqual(['Cancel', 'Open in browser']);
-    expect(host.textContent).toContain('Verify in external browser');
-    expect(host.textContent).toContain('Your external browser is the default.');
   });
 
   it('keeps Claude API keys out of DOM in ClaudeSettingsSection and wires localized budget/key IPCs', async () => {
