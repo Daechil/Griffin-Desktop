@@ -13,6 +13,10 @@ vi.mock('@/lyrics/useLyrics', () => ({ useLyrics: () => lyrics }));
 
 import { NerdStats } from '@/shell/NerdStats';
 import { usePlayer } from '@/state/player';
+import { useConnect } from '@/connect/session';
+import { useDownloads } from '@/playback/downloadedStore';
+import type { LoadedTrack, StreamStats } from '@/playback/youtube/engine';
+import { noteAudioSource, useAudioIdentity } from './audioIdentity';
 import { bodyDurationMs, lastLineGapMs } from './diagnostics';
 import { setManualOffset, useSyncRecords } from './store';
 
@@ -42,6 +46,7 @@ beforeEach(() => {
   setLocale('ko');
   useLyricsSettings.setState({ offsetMs: 0 });
   useSyncRecords.setState({ records: new Map() });
+  useAudioIdentity.setState({ trackId: null, audioKey: null });
   usePlayer.setState({
     showNerdStats: true,
     automix: false,
@@ -100,6 +105,46 @@ describe('lyrics diagnostics line', () => {
   it('adds the song value once the song has one', () => {
     act(() => setManualOffset('v1', 1_300, { audioKey: null, lyricsId: null }));
     expect(show(result({ rawFormat: 'lrc' }))).toBe('가사 lrc.red · 끝 줄 -23.6 s (곡 길이 기준) · 전체 싱크 +0.0 s · 이 곡 +1.3 s');
+  });
+
+  describe('the sound that plays', () => {
+    const BASE = '가사 lrc.red · 끝 줄 -23.6 s (곡 길이 기준) · 전체 싱크 +0.0 s';
+    const play = (mode: StreamStats['mode'], addon: LoadedTrack['addon'] = null, videoId = 'v1') => {
+      const stream = { codec: null, itag: null, bitrateKbps: null, sampleRateHz: null, channels: null, mode };
+      usePlayer.setState((s) => ({ nowPlaying: { ...s.nowPlaying!, stream: { ...stream, client: 'c' } } }));
+      noteAudioSource({ videoId, title: '', author: '', durationSec: 225, thumbnails: [], client: 'c', addon, format: '', stream, loudnessDb: null }, 225);
+      return show(result({ rawFormat: 'lrc' }));
+    };
+
+    it('is named by its key, and follows a change of source', () => {
+      expect(play('direct')).toBe(`${BASE} · 소리 yt:v1`);
+      act(() => void play('addon', { configId: 'lossless:tidal', name: 'Tidal', trackId: '4411' }));
+      expect(show(result({ rawFormat: 'lrc' }))).toBe(`${BASE} · 소리 addon:lossless:tidal:4411`);
+      act(() => setLocale('en'));
+      expect(show(result({ rawFormat: 'lrc' }))).toContain(' · sound addon:lossless:tidal:4411');
+    });
+
+    it('gives away neither the path of a file nor an address', () => {
+      const path = 'C:\\Users\\Somebody\\Music\\Quartz.flac';
+      useDownloads.setState({ downloaded: { v1: path }, meta: { v1: { track: {} as never, ext: 'flac', sizeBytes: 1, downloadedAt: 2 } } });
+      expect(play('local')).toMatch(/ · 소리 local:[0-9a-f]{16}$/);
+      for (const part of ['Users', 'Somebody', 'Quartz', 'flac']) expect(host.innerHTML).not.toContain(part);
+      expect(play('addon', { configId: 'cfg', name: 'A', trackId: 'https://cdn.test/a?token=hush' })).toMatch(/ · 소리 addon:cfg:h[0-9a-f]{16}$/);
+      expect(host.innerHTML).not.toContain('hush');
+      useDownloads.setState({ downloaded: {}, meta: {} });
+    });
+
+    it("is left out while it is unknown, another song's, still loading, or a phone's", () => {
+      expect(play('direct', null, 'v2')).toBe(BASE);
+      expect(play('addon', { configId: 'cfg', name: 'A', trackId: '' })).toBe(`${BASE} · 소리 addon:cfg:d225`);
+      act(() => usePlayer.setState((s) => ({ nowPlaying: { ...s.nowPlaying!, stream: null } })));
+      expect(show(result({ rawFormat: 'lrc' }))).toBe(BASE);
+      expect(play('direct')).toBe(`${BASE} · 소리 yt:v1`);
+      const { remote } = useConnect.getState();
+      act(() => useConnect.setState({ remote: 'phone' }));
+      expect(show(result({ rawFormat: 'lrc' }))).toBe(BASE);
+      act(() => useConnect.setState({ remote }));
+    });
   });
 
   it('marks what is unknown instead of guessing, and stays away while there are no lyrics', () => {

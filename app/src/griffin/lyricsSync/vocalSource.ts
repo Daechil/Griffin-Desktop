@@ -1,0 +1,209 @@
+import { collectGarbage } from '@/lib/gc';
+import { analyzer } from '@/playback/automix/analysis/analyzer';
+import { VOCAL_FRAMES, VOCAL_SR } from '@/playback/automix/analysis/models';
+import { ANALYSIS_VERSION } from '@/playback/automix/analysis/types';
+import { getAnalysis } from '@/playback/automix/db';
+import { fetchTrackAudio, type TrackAudio } from '@/playback/automix/fetchAudio';
+import { premiumRouteActive } from '@/playback/youtube/premium';
+import type { VocalWindow } from './align/score';
+import { windowSecOf } from './align/spans';
+import { frameOf, HOP_SEC } from './align/target';
+import { analysisOrigin, youtubeKey } from './audioIdentity';
+import type { VocalRunRequest, VocalRunResponse } from './vocal.worker';
+
+/**
+ * Where a song's vocal curve comes from: AutoMix's analysis where one can be
+ * trusted, the vocal model over YouTube's own sound otherwise. What is named
+ * yt:<video> is never made of a downloaded file.
+ *
+ * Sound stays in memory and is let go once it is read. Nothing here decides
+ * when to measure, or whether something may be downloaded for it.
+ */
+
+/** Samples from one frame to the next. Frame f of a song is around its sample f · HOP. */
+const HOP = 1024;
+/** What one run of the model takes in, a frame short of its width as in AutoMix's analysis: 22.2 s. */
+const RUN_FRAMES = VOCAL_FRAMES - 1;
+/** Frames at the end of a run that saw sound which is not there. */
+const EDGE_FRAMES = 4;
+/** Lengths are often stated in whole seconds: a window past the end by less moves back into the song. */
+const SLACK_FRAMES = frameOf(1);
+const MAX_LENGTH_GAP_SEC = 0.5;
+
+/** One run of the model, on the song's frames. */
+interface Run {
+  startFrame: number;
+  vocals: ArrayLike<number>;
+  /** Null where nobody kept how loud it was. */
+  levelDb: ArrayLike<number> | null;
+}
+
+/** The frames of a window, [from, to), and what has to be read for it, [first, end). */
+interface Span {
+  from: number;
+  to: number;
+  first: number;
+  end: number;
+}
+
+/** The window around [centerSec] in a sound of [frames] frames; null when it does not lie within. [cutShort]: the song goes on after them. */
+function spanAt(centerSec: number, durationSec: number, frames: number, cutShort: boolean): Span | null {
+  const windowSec = windowSecOf(durationSec);
+  const length = Math.floor(windowSec / HOP_SEC + 1e-9);
+  let from = Math.max(0, frameOf(centerSec - windowSec / 2));
+  const over = from + length + (cutShort ? EDGE_FRAMES : 0) - frames;
+  if (over > (cutShort ? 0 : SLACK_FRAMES)) return null;
+  from = Math.max(0, from - Math.max(0, over));
+  const to = Math.min(frames, from + length);
+  // The song's own start and end are no cuts: there is nothing beyond them to leave out.
+  return { from, to, first: Math.max(0, from - EDGE_FRAMES), end: Math.min(frames, to + EDGE_FRAMES) };
+}
+
+/** The window over [span], from [runs] in order. Where two overlap, the later takes over in the middle. Null when they leave a gap. */
+function joined(runs: readonly Run[], span: Span): VocalWindow | null {
+  const vocals: number[] = [];
+  const levelDb: number[] = [];
+  const seams: number[] = [];
+  let at = span.first;
+  runs.forEach((run, i) => {
+    const runEnd = run.startFrame + run.vocals.length;
+    const next = runs[i + 1];
+    const until = Math.min(span.end, next && next.startFrame <= runEnd ? Math.floor((next.startFrame + runEnd) / 2) : runEnd);
+    if (run.startFrame > at || until <= at) return;
+    if (at > span.first) seams.push(at - span.from);
+    for (; at < until; at++) {
+      vocals.push(run.vocals[at - run.startFrame]!);
+      levelDb.push(run.levelDb?.[at - run.startFrame] ?? 0);
+    }
+  });
+  if (at < span.end) return null;
+  const [a, b] = [span.from - span.first, span.to - span.first];
+  return { startFrame: span.from, vocals: vocals.slice(a, b), levelDb: levelDb.slice(a, b), seams: seams.filter((s) => s > 0 && s < b - a) };
+}
+
+/** What AutoMix's analysis kept of a song of [frames] frames: its runs, in the order they are heard. */
+interface StoredVocals {
+  runs: Run[];
+  frames: number;
+}
+
+/**
+ * The vocals in AutoMix's analysis of [videoId].
+ * Null unless it was made of YouTube's sound, by this version, and of a song as
+ * long as the one playing. It is not known how loud they were.
+ */
+export async function storedVocals(videoId: string, durationSec: number): Promise<StoredVocals | null> {
+  const analysis = analyzer.get(videoId) ?? (await getAnalysis(videoId).catch(() => undefined));
+  if (!analysis?.vocals?.length || analysis.analysisVersion !== ANALYSIS_VERSION) return null;
+  if (!(Math.abs(analysis.durationSec - durationSec) <= MAX_LENGTH_GAP_SEC)) return null;
+  if ((await analysisOrigin(analysis)) !== 'youtube') return null;
+  const runs = analysis.vocals
+    .map((w) => ({ startFrame: frameOf(w.startSec), vocals: w.curve, levelDb: null }))
+    .sort((a, b) => a.startFrame - b.startFrame);
+  const frames = Math.floor(analysis.durationSec / HOP_SEC + 1e-9) + 1;
+  // Whole frames can leave the last run one off the end of the song it reaches.
+  const last = runs.at(-1)!;
+  const end = last.startFrame + last.vocals.length;
+  return { runs, frames: Math.abs(end - frames) <= 1 ? end : frames };
+}
+
+/** [work], or the signal's reason as soon as it is aborted. */
+function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/** YouTube's own sound: what the analyzer holds if it is that, else a download, if there may be one. */
+async function youtubeAudio(videoId: string, mayDownload: boolean, signal: AbortSignal): Promise<TrackAudio | null> {
+  const held = await orAborted(Promise.resolve(analyzer.bytes.get(videoId)).catch(() => undefined), signal);
+  if (held?.origin === 'youtube') return held;
+  if (!mayDownload) return null;
+  const audio = await orAborted(fetchTrackAudio(videoId, signal, { allowLocal: false, premium: premiumRouteActive() }), signal);
+  if (audio.origin !== 'youtube') throw new Error("not YouTube's sound");
+  return audio;
+}
+
+/**
+ * The stretches of sound the model reads for each window. A function of its
+ * own so that the whole decoded song (~85 MB) is out of scope, and collectable,
+ * before the model runs.
+ */
+async function cutOut(audio: TrackAudio, centersSec: readonly number[], durationSec: number) {
+  const context = new OfflineAudioContext({ numberOfChannels: 1, length: 1, sampleRate: VOCAL_SR });
+  const buffer = await context.decodeAudioData(audio.bytes.slice(0)); // decoding takes the bytes away, and they may be the analyzer's
+  const left = buffer.getChannelData(0);
+  const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
+  const frames = Math.floor(buffer.length / HOP) + 1;
+  return centersSec.map((centerSec) => {
+    const span = spanAt(centerSec, durationSec, frames, !!audio.truncated);
+    if (!span) return null;
+    const starts = [...new Set([span.first, Math.max(span.first, span.end - RUN_FRAMES)])];
+    const sounds = starts.map((startFrame) => {
+      const [a, b] = [startFrame * HOP, (Math.min(span.end, startFrame + RUN_FRAMES) - 1) * HOP];
+      return { startFrame, left: left.slice(a, b), right: right.slice(a, b) };
+    });
+    return { span, sounds };
+  });
+}
+
+/** The windows of [centersSec] heard in [audio]: one worker for all, gone with the last of them, a failure or an abort. */
+async function heard(audio: TrackAudio, centersSec: readonly number[], durationSec: number, signal: AbortSignal): Promise<(VocalWindow | null)[]> {
+  const cuts = await orAborted(cutOut(audio, centersSec, durationSec), signal);
+  collectGarbage();
+  if (!cuts.some(Boolean)) return cuts.map(() => null);
+  const worker = new Worker(new URL('./vocal.worker.ts', import.meta.url), { type: 'module' });
+  const run = ({ left, right }: VocalRunRequest) =>
+    new Promise<Exclude<VocalRunResponse, { error: string }>>((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<VocalRunResponse>) => ('error' in data ? reject(new Error(data.error)) : resolve(data));
+      worker.onerror = (e) => reject(new Error(e.message || 'worker error'));
+      worker.postMessage({ left, right } satisfies VocalRunRequest, [left.buffer, right.buffer]);
+    });
+  try {
+    const windows: (VocalWindow | null)[] = [];
+    for (const cut of cuts) {
+      const runs: Run[] = [];
+      for (const sound of cut?.sounds ?? []) runs.push({ startFrame: sound.startFrame, ...(await orAborted(run(sound), signal)) });
+      windows.push(cut && joined(runs, cut.span));
+    }
+    return windows;
+  } finally {
+    worker.terminate();
+  }
+}
+
+export interface VocalRequest {
+  videoId: string;
+  /** Of the sound that plays, as the player measures it: the queue's is in whole seconds, too coarse for a kept analysis to match. */
+  durationSec: number;
+  /** The key of the sound that plays. An analysis is only held against the length of the sound it is of. */
+  playing: string | null;
+  /** The middles of the windows to hear (align/spans.ts). */
+  centersSec: readonly number[];
+  mayDownload: boolean;
+}
+
+export interface YouTubeVocals {
+  /** What these are the vocals of: always YouTube's sound, whatever plays. */
+  audioKey: string;
+  /** One for each middle, null where its sound could not be had. */
+  windows: (VocalWindow | null)[];
+}
+
+/** The vocals of YouTube's sound around each middle. Rejects when they cannot be worked out, or on [signal]. */
+export async function youtubeVocals({ videoId, durationSec, playing, centersSec, mayDownload }: VocalRequest, signal: AbortSignal): Promise<YouTubeVocals> {
+  const audioKey = youtubeKey(videoId);
+  const stored = playing === audioKey ? await orAborted(storedVocals(videoId, durationSec), signal) : null;
+  const windows = centersSec.map((centerSec) => {
+    const span = stored && spanAt(centerSec, durationSec, stored.frames, false);
+    return span && joined(stored.runs, span);
+  });
+  const missing = centersSec.filter((_, i) => !windows[i]);
+  const audio = missing.length ? await youtubeAudio(videoId, mayDownload, signal) : null;
+  if (!audio) return { audioKey, windows };
+  const fresh = await heard(audio, missing, durationSec, signal);
+  return { audioKey, windows: windows.map((w) => w ?? fresh.shift()!) };
+}

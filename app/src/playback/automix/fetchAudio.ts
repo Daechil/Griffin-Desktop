@@ -21,6 +21,8 @@ export interface TrackAudio {
   mime: string;
   /** True when the audio stream hit its byte cap before reaching EOF (must not be analysed as a full track). */
   truncated?: boolean;
+  /** GRIFFIN: a downloaded copy may be another master than YouTube's; nothing made of one passes for the other. */
+  origin: 'youtube' | 'local';
 }
 
 export interface FetchAudioOptions {
@@ -253,6 +255,7 @@ async function fetchSabrAudio(
       musicVideo: isMusicVideo(info),
       mime: selectedFormats.audioFormat.mimeType ?? (preferM4a ? 'audio/mp4' : 'audio/webm'),
       truncated,
+      origin: 'youtube',
     };
   } finally {
     signal?.removeEventListener('abort', onAbort);
@@ -293,6 +296,7 @@ export async function fetchTrackAudio(
           musicVideo: false,
           mime: res.headers.get('content-type') || (local.ext === 'flac' ? 'audio/flac' : 'audio/mp4'),
           truncated,
+          origin: 'local',
         };
       }
     }
@@ -346,5 +350,5 @@ export async function fetchTrackAudio(
     if (reachedEof) break;
   }
 
-  return { bytes: concatParts(parts, at), musicVideo: source.musicVideo, mime: source.mime, truncated };
+  return { bytes: concatParts(parts, at), musicVideo: source.musicVideo, mime: source.mime, truncated, origin: 'youtube' };
 }

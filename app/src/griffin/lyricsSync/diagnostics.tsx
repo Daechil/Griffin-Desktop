@@ -1,3 +1,4 @@
+import { useConnect } from '@/connect/session';
 import { useT } from '@/i18n';
 import type { LyricLine } from '@/lyrics/model';
 import { ttmlTime } from '@/lyrics/parse';
@@ -5,6 +6,7 @@ import type { LyricsResult } from '@/lyrics/repository';
 import { formatLyricsOffset } from '@/lyrics/settings';
 import { useLyrics } from '@/lyrics/useLyrics';
 import { usePlayer } from '@/state/player';
+import { useAudioIdentity } from './audioIdentity';
 import { useAppliedOffset } from './useEffectiveOffset';
 
 /**
@@ -31,6 +33,9 @@ export function LyricsSyncStats() {
   const result = useLyrics().data;
   const durationSec = usePlayer((s) => s.nowPlaying?.durationSec ?? 0);
   const { globalMs, song } = useAppliedOffset(usePlayer((s) => s.nowPlaying?.videoId ?? ''));
+  const loaded = usePlayer((s) => (s.nowPlaying?.stream ? s.nowPlaying.videoId : null));
+  const here = useConnect((s) => !s.remote); // a phone's sound is not this computer's
+  const audioKey = useAudioIdentity((s) => (here && s.trackId === loaded ? s.audioKey : null));
   if (!result) return null;
   const gap = lastLineGapMs(result.lines, durationSec);
   const body = bodyDurationMs(result);
@@ -43,6 +48,7 @@ export function LyricsSyncStats() {
       })}
       {song.source !== 'none' && ` · ${t('lyricsSync.tabSong')} ${formatLyricsOffset(song.songMs)}`}
       {body !== null && ` · body dur ${formatClock(body)}`}
+      {audioKey && ` · ${t('stats.audioKey', { key: audioKey })}`}
     </span>
   );
 }

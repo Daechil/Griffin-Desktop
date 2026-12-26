@@ -74,7 +74,7 @@ export interface LoadedTrack {
   /** The YouTube client it streams through, or the addon's name. */
   client: PlayerClientName | string;
   /** Set when an addon serves the audio rather than YouTube. */
-  addon: { configId: string; name: string } | null;
+  addon: { configId: string; name: string; trackId: string } | null; // GRIFFIN: trackId tells two releases' sounds apart
   /** The audio format actually selected, e.g. "251 opus 140kbps". */
   format: string;
   /** The same, field by field, for stats for nerds. */
@@ -207,6 +207,7 @@ export class YouTubeEngine {
   private addonPlaying: {
     key: string;
     configId: string;
+    trackId: string; // GRIFFIN
     sourceName: string;
     meta: TrackMeta | null;
     retried: boolean;
@@ -887,7 +888,7 @@ export class YouTubeEngine {
       this.current = null;
       this.direct = null;
       this.onYouTube = null;
-      this.addonPlaying = { key, configId: stream.configId, sourceName: stream.sourceName, meta, retried: false };
+      this.addonPlaying = { key, configId: stream.configId, trackId: stream.trackId, sourceName: stream.sourceName, meta, retried: false };
 
       const nativeState = exclusive.state;
       const durationSec = meta?.durationSec ?? stream.durationSec ?? Math.round(nativeState.durationSec || 0);
@@ -913,7 +914,7 @@ export class YouTubeEngine {
         durationSec,
         thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl, width: 0, height: 0 }] : [],
         client: stream.sourceName,
-        addon: { configId: stream.configId, name: stream.sourceName },
+        addon: { configId: stream.configId, name: stream.sourceName, trackId: stream.trackId },
         format: summary(format),
         stream: {
           codec: format.codec?.toUpperCase() ?? null,
@@ -1123,6 +1124,7 @@ export class YouTubeEngine {
     this.addonPlaying = {
       key,
       configId: resolved.configId,
+      trackId: resolved.trackId,
       sourceName: resolved.sourceName,
       meta,
       retried: this.addonPlaying?.key === key && this.addonPlaying.configId === resolved.configId ? this.addonPlaying.retried : false,
@@ -1174,7 +1176,7 @@ export class YouTubeEngine {
             durationSec,
             thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl, width: 0, height: 0 }] : [],
             client: resolved.sourceName,
-            addon: { configId: resolved.configId, name: resolved.sourceName },
+            addon: { configId: resolved.configId, name: resolved.sourceName, trackId: resolved.trackId },
             format: summary(format),
             stream: {
               codec: format.codec?.toUpperCase() ?? null,
@@ -1242,7 +1244,7 @@ export class YouTubeEngine {
       durationSec: expected ?? Math.round(length),
       thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl, width: 0, height: 0 }] : [],
       client: resolved.sourceName,
-      addon: { configId: resolved.configId, name: resolved.sourceName },
+      addon: { configId: resolved.configId, name: resolved.sourceName, trackId: resolved.trackId },
       format: summary(format),
       stream: {
         codec: addonCodecName(format.codec, variant?.audioCodec ?? null),

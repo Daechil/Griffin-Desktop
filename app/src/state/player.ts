@@ -35,6 +35,7 @@ import { equalPowerCrossfade } from '@/playback/equalPowerFade';
 import { hasLocalDownload, updateDownloadedDuration } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { trackLog } from '@/playback/trackLog';
+import { noteAudioSource } from '@/griffin/lyricsSync/audioIdentity'; // GRIFFIN
 import type { LoadedTrack, SourceMergeResult, StreamStats, TrackMeta, YouTubeEngine } from '@/playback/youtube/engine';
 import type { AutomixGraph, AutoDJSnapshot } from '@/playback/automix';
 
@@ -2499,6 +2500,7 @@ async function swapSourceUpgrade(
 }
 
 function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) {
+  noteAudioSource(track, decks?.[active]?.engine.durationSec()); // GRIFFIN: before anyone hears of the new track
   const state = usePlayer.getState();
   const activeEntry = state.queue[state.index];
   const resolvedAliases = aliasVideoIds ?? (activeEntry?.track.videoId === track.videoId ? activeEntry.aliasVideoIds : undefined);

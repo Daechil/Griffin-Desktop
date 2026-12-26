@@ -6,6 +6,7 @@
 import { collectGarbage } from '@/lib/gc';
 import { trackLog } from '@/playback/trackLog';
 import { premiumRouteActive } from '@/playback/youtube/premium';
+import { withOrigin } from '@/griffin/lyricsSync/audioIdentity'; // GRIFFIN
 import { getAnalysis, putAnalysis } from '../db';
 import { fetchTrackAudio, type TrackAudio } from '../fetchAudio';
 import type { AnalyzeRequest, AnalyzeResponse } from './analysis.worker';
@@ -82,7 +83,7 @@ class Analyzer {
   // GRIFFIN (R-1): tracks that hit the audio byte cap are never re-fetched during this session.
   private readonly truncated = new Set<string>();
   /** BitChord: each recent track's compressed audio (~5 MB), so a mix can decode the bars it loops. */
-  private readonly bytes = new Map<string, Promise<TrackAudio>>();
+  readonly bytes = new Map<string, Promise<TrackAudio>>(); // GRIFFIN: read by lyricsSync/vocalSource.ts
 
   /** GRIFFIN: tracks whose audio couldn't be fetched, and when it may be asked for again: everyone here shares the wait. */
   private readonly audioFailed = new Map<string, { count: number; until: number }>();
@@ -203,7 +204,7 @@ class Analyzer {
       this.setStatus(videoId, 'analyzing');
       const started = performance.now();
       try {
-        const analysis = await this.analyzeOne(videoId, tags);
+        const analysis = await withOrigin(this.trackAudio(videoId), this.analyzeOne(videoId, tags)); // GRIFFIN
         setBounded(this.results, videoId, analysis, MAX_ANALYZED_IN_MEMORY);
         await putAnalysis(analysis);
         trackLog.i(

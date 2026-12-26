@@ -119,7 +119,7 @@ const sampleLoaded = (client: string): LoadedTrack => ({
   durationSec: 200,
   thumbnails: [],
   client,
-  addon: client === 'TestAddon' ? { configId: 'cfg-1', name: 'TestAddon' } : null,
+  addon: client === 'TestAddon' ? { configId: 'cfg-1', name: 'TestAddon', trackId: 't-1' } : null,
   format: 'FLAC',
   stream: { codec: 'FLAC', itag: null, bitrateKbps: 1411, sampleRateHz: 44100, channels: 2, bitDepth: 16, mode: 'addon' },
   loudnessDb: null,
