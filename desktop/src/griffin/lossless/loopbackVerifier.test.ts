@@ -1,14 +1,19 @@
 import http from 'node:http';
+import vm from 'node:vm';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   VerificationCancelledError,
+  VerificationShutdownError,
+  VerificationTimeoutError,
+  closeFinishedAttempts,
   createLoopbackServer,
   isAllowedVerifyUrl,
   runLoopbackVerification,
   type InAppWindowOptions,
+  type LoopbackVerificationOptions,
   type LosslessVerifyStage,
 } from './loopbackVerifier';
 import { LosslessManager, type LosslessNotice } from './losslessManager';
@@ -34,6 +39,13 @@ function deferred<T>() {
 async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+async function waitUntilAsync(predicate: () => Promise<boolean>, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await predicate()) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 25));
   }
 }
@@ -410,6 +422,360 @@ describe('loopbackVerifier', () => {
 
     await run;
     expect(completedGrant).toBe('gr_valid_nav');
+  });
+});
+
+async function freePort(): Promise<number> {
+  const { server, port } = await createLoopbackServer((_req, res) => res.end(), 0);
+  await new Promise<void>((r) => server.close(() => r()));
+  return port;
+}
+
+/** True while something still accepts connections on [origin]. */
+async function isListening(origin: string): Promise<boolean> {
+  return fetch(origin).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Starts an external-browser attempt and resolves once its guide tab address is known. */
+async function startAttempt(overrides: Partial<LoopbackVerificationOptions> = {}) {
+  const relay = deferred<string>();
+  let callbackUrl = '';
+  const grants: string[] = [];
+  const run = runLoopbackVerification({
+    label: 'Tidal',
+    preferredPort: 0,
+    fetchChallenge: async (cb) => {
+      callbackUrl = cb;
+      return 'https://api.zarz.moe/v2/challenge?id=guide';
+    },
+    completeGrant: async (g) => {
+      grants.push(g);
+    },
+    openBrowser: async () => {},
+    onRelayReady: (url) => relay.resolve(url),
+    ...overrides,
+  });
+  run.catch(() => {});
+  const relayUrl = await relay.promise;
+  const { origin, port, searchParams } = new URL(relayUrl);
+  const token = searchParams.get('t')!;
+  const pingUrl = `${origin}/ping?t=${token}&p=1`;
+  return { run, relayUrl, origin, port: Number(port), token, callbackUrl, pingUrl, grants };
+}
+
+/** Loads the real guide tab page and runs its script against a hand-driven fake browser. */
+async function openGuideTab(relayUrl: string, opts: { blockPopups?: boolean } = {}) {
+  const html = await (await fetch(relayUrl)).text();
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
+  const status = { textContent: '', className: '' };
+  const button = { textContent: /<button id="b">([^<]*)</.exec(html)![1]!, hidden: false, onclick: null as null | (() => void) };
+  const popups: Array<{ closed: boolean; close(): void }> = [];
+  const listeners = new Map<string, (event: unknown) => void>();
+  const texts: Array<{ text: string; warn: boolean }> = [];
+  const page = { status, button, popups, texts, openCalls: 0, closeCalls: 0, failPosts: 0 };
+  let tick: (() => void) | null = null;
+  const windowStub = {
+    open: () => {
+      page.openCalls++;
+      if (opts.blockPopups) return null;
+      const popup = {
+        closed: false,
+        close() {
+          popup.closed = true;
+        },
+      };
+      popups.push(popup);
+      return popup;
+    },
+    close: () => {
+      page.closeCalls++;
+    },
+    addEventListener: (name: string, fn: (event: unknown) => void) => listeners.set(name, fn),
+  };
+  vm.runInNewContext(script, {
+    window: windowStub,
+    navigator: {},
+    document: { getElementById: (id: string) => (id === 's' ? status : button) },
+    fetch: async (path: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && page.failPosts > 0) {
+        page.failPosts--;
+        throw new TypeError('Failed to fetch');
+      }
+      return fetch(new URL(path, relayUrl), init);
+    },
+    setInterval: (fn: () => void) => {
+      tick = fn;
+      return 1;
+    },
+    clearInterval: () => {
+      tick = null;
+    },
+    setTimeout: (fn: () => void) => setTimeout(fn, 0),
+  });
+  return Object.assign(page, {
+    click: () => button.onclick?.(),
+    /** Lets the page's 500 ms timer fire until [until] holds, recording every message it shows. */
+    async runUntil(until: () => boolean) {
+      const deadline = Date.now() + 3_000;
+      while (!until() && Date.now() < deadline) {
+        tick?.();
+        await new Promise((r) => setTimeout(r, 15));
+        texts.push({ text: status.textContent, warn: status.className === 'warn' });
+      }
+      expect(until()).toBe(true);
+    },
+    postGrant: (grant: string) =>
+      listeners.get('message')!({
+        source: popups.at(-1),
+        origin: 'https://api.zarz.moe',
+        data: { type: 'zarz_grant', grant },
+      }),
+  });
+}
+
+describe('guide tab outcome reporting', () => {
+  it('tells the guide tab about a redirect-mode success while the next attempt takes the same port at once', async () => {
+    const preferredPort = await freePort();
+    const exchange = deferred<void>();
+    const first = await startAttempt({ preferredPort, completeGrant: () => exchange.promise, outcomeGraceMs: 2_000 });
+    expect(first.port).toBe(preferredPort);
+    await getStatus(first.relayUrl);
+    expect(await getStatus(first.pingUrl)).toEqual({ status: 200, body: '{"state":"pending"}' });
+
+    await getStatus(`${first.callbackUrl}?grant=gr_redirect`);
+    expect((await getStatus(first.pingUrl)).body).toBe('{"state":"completing"}');
+    exchange.resolve();
+    await first.run;
+
+    const sleep = vi.fn(async () => {});
+    const second = await startAttempt({ label: 'Qobuz', preferredPort, sleep, outcomeGraceMs: 100 });
+    expect(second.port).toBe(preferredPort);
+    expect(sleep).not.toHaveBeenCalled();
+
+    // The first tab still gets its own result, exactly once, and nothing but the state word.
+    expect(await getStatus(first.pingUrl)).toEqual({ status: 200, body: '{"state":"succeeded"}' });
+    expect((await getStatus(first.pingUrl)).status).toBe(404);
+    expect((await getStatus(second.pingUrl)).body).toBe('{"state":"pending"}');
+
+    await getStatus(`${second.callbackUrl}?grant=gr_second`);
+    await second.run;
+    expect(second.grants).toEqual(['gr_second']);
+    await waitUntilAsync(async () => !(await isListening(second.origin)));
+    expect(await isListening(second.origin)).toBe(false);
+  });
+
+  it('reports cancel, timeout, and failure, then stops listening as soon as the tab has heard', async () => {
+    const abort = new AbortController();
+    const cases = [
+      {
+        state: 'cancelled',
+        error: VerificationCancelledError,
+        options: { signal: abort.signal },
+        end: async () => abort.abort(),
+      },
+      { state: 'timed_out', error: VerificationTimeoutError, options: { verifyTimeoutMs: 80 }, end: async () => {} },
+      {
+        state: 'failed',
+        error: Error,
+        options: {
+          completeGrant: async () => {
+            throw new Error('SECRET_UPSTREAM_DETAIL');
+          },
+        },
+        end: async (cb: string) => void (await getStatus(`${cb}?grant=gr_fail`)),
+      },
+    ];
+    for (const c of cases) {
+      const attempt = await startAttempt({ ...c.options, outcomeGraceMs: 60_000 });
+      await getStatus(attempt.relayUrl);
+      await c.end(attempt.callbackUrl);
+      await expect(attempt.run).rejects.toBeInstanceOf(c.error);
+
+      const reply = await getStatus(attempt.pingUrl);
+      expect(reply).toEqual({ status: 200, body: `{"state":"${c.state}"}` });
+      await waitUntilAsync(async () => !(await isListening(attempt.origin)));
+      expect(await isListening(attempt.origin)).toBe(false);
+    }
+  });
+
+  it('never reports success to a check finished after the attempt ended, and ignores late stage events', async () => {
+    const stages: LosslessVerifyStage[] = [];
+    const attempt = await startAttempt({ verifyTimeoutMs: 80, outcomeGraceMs: 500, onStage: (s) => stages.push(s) });
+    await getStatus(attempt.relayUrl);
+    await expect(attempt.run).rejects.toBeInstanceOf(VerificationTimeoutError);
+    const before = [...stages];
+
+    const late = await getStatus(`${attempt.callbackUrl}?grant=gr_late`);
+    expect(late.status).toBe(410);
+    expect(late.body).not.toContain('인증을 마쳤어요');
+    expect((await getStatus(`${attempt.origin}/status?t=${attempt.token}&event=popup_closed`)).status).toBe(404);
+    expect(stages).toEqual(before);
+    expect(attempt.grants).toEqual([]);
+  });
+
+  it('closes after the grace period when the tab never asks, and at once when no tab is open', async () => {
+    const silentTab = await startAttempt({ verifyTimeoutMs: 50, outcomeGraceMs: 150 });
+    await getStatus(silentTab.relayUrl);
+    await expect(silentTab.run).rejects.toBeInstanceOf(VerificationTimeoutError);
+    await waitUntilAsync(async () => !(await isListening(silentTab.origin)));
+    expect(await isListening(silentTab.origin)).toBe(false);
+
+    const noTab = await startAttempt({ verifyTimeoutMs: 50, outcomeGraceMs: 60_000 });
+    await expect(noTab.run).rejects.toBeInstanceOf(VerificationTimeoutError);
+    expect(await isListening(noTab.origin)).toBe(false);
+
+    const closedTab = await startAttempt({ verifyTimeoutMs: 80, outcomeGraceMs: 60_000 });
+    await getStatus(closedTab.relayUrl);
+    await getStatus(`${closedTab.origin}/status?t=${closedTab.token}&event=tab_closed&p=1`);
+    await expect(closedTab.run).rejects.toBeInstanceOf(VerificationTimeoutError);
+    expect(await isListening(closedTab.origin)).toBe(false);
+  });
+
+  it('starts the next attempt on the same port without a delay right after a cancel', async () => {
+    const preferredPort = await freePort();
+    const abort = new AbortController();
+    const first = await startAttempt({ preferredPort, signal: abort.signal, outcomeGraceMs: 2_000 });
+    await getStatus(first.relayUrl);
+
+    // Same tick as LosslessManager.cancelProvider(): abort, then start the next provider.
+    abort.abort();
+    const sleep = vi.fn(async () => {});
+    const nextAbort = new AbortController();
+    const second = await startAttempt({ preferredPort, sleep, signal: nextAbort.signal, outcomeGraceMs: 2_000 });
+    expect(second.port).toBe(preferredPort);
+    expect(sleep).not.toHaveBeenCalled();
+
+    // The second attempt ends without a tab, but its server stays until the first tab has heard.
+    nextAbort.abort();
+    await expect(second.run).rejects.toBeInstanceOf(VerificationCancelledError);
+    expect((await getStatus(first.pingUrl)).body).toBe('{"state":"cancelled"}');
+    await waitUntilAsync(async () => !(await isListening(first.origin)));
+    expect(await isListening(first.origin)).toBe(false);
+  });
+
+  it('tells every open guide tab before closing', async () => {
+    const attempt = await startAttempt({ verifyTimeoutMs: 100, outcomeGraceMs: 60_000 });
+    await getStatus(attempt.relayUrl);
+    await getStatus(attempt.relayUrl);
+    await expect(attempt.run).rejects.toBeInstanceOf(VerificationTimeoutError);
+    expect((await getStatus(attempt.pingUrl)).body).toBe('{"state":"timed_out"}');
+    expect((await getStatus(attempt.pingUrl.replace('p=1', 'p=2'))).body).toBe('{"state":"timed_out"}');
+    await waitUntilAsync(async () => !(await isListening(attempt.origin)));
+    expect(await isListening(attempt.origin)).toBe(false);
+  });
+
+  it('releases every server at once when the app shuts down', async () => {
+    const waiting = await startAttempt({ verifyTimeoutMs: 50, outcomeGraceMs: 60_000 });
+    await getStatus(waiting.relayUrl);
+    await expect(waiting.run).rejects.toBeInstanceOf(VerificationTimeoutError);
+    expect(await isListening(waiting.origin)).toBe(true);
+
+    const abort = new AbortController();
+    const active = await startAttempt({ signal: abort.signal, outcomeGraceMs: 60_000 });
+    await getStatus(active.relayUrl);
+    abort.abort(new VerificationShutdownError());
+    closeFinishedAttempts();
+    await expect(active.run).rejects.toBeInstanceOf(VerificationCancelledError);
+    expect(await isListening(waiting.origin)).toBe(false);
+    expect(await isListening(active.origin)).toBe(false);
+  });
+});
+
+describe('guide tab page', () => {
+  it('waits for a click, then finishes a redirect-mode success without any warning', async () => {
+    const attempt = await startAttempt();
+    const tab = await openGuideTab(attempt.relayUrl);
+    expect(tab.openCalls).toBe(0);
+    expect(tab.button.textContent).toBe('확인 시작');
+
+    tab.click();
+    expect(tab.openCalls).toBe(1);
+    // The popup lands on the callback address and closes itself.
+    await getStatus(`${attempt.callbackUrl}?grant=gr_redirect`);
+    tab.popups[0]!.close();
+    await tab.runUntil(() => tab.closeCalls > 0);
+    await attempt.run;
+    expect(tab.status.textContent).toContain('Tidal 인증을 마쳤어요');
+    expect(tab.button.hidden).toBe(true);
+    expect(tab.texts.filter((t) => t.warn)).toEqual([]);
+  });
+
+  it('still explains a popup that was closed before the check finished', async () => {
+    const stages: LosslessVerifyStage[] = [];
+    const abort = new AbortController();
+    const attempt = await startAttempt({ signal: abort.signal, onStage: (s) => stages.push(s) });
+    const tab = await openGuideTab(attempt.relayUrl);
+    tab.click();
+    tab.popups[0]!.close();
+    await tab.runUntil(() => stages.includes('POPUP_CLOSED'));
+    expect(tab.status).toEqual({ textContent: expect.stringContaining('인증 창이 닫혔어요'), className: 'warn' });
+    expect(tab.button.hidden).toBe(false);
+
+    tab.click();
+    expect(tab.openCalls).toBe(2);
+    abort.abort();
+    await tab.runUntil(() => tab.closeCalls > 0);
+    expect(tab.popups[1]!.closed).toBe(true);
+    expect(tab.status.textContent).toContain('취소');
+    expect(tab.button.hidden).toBe(true);
+  });
+
+  it('shows the timeout and closes the open popup', async () => {
+    const attempt = await startAttempt({ verifyTimeoutMs: 100 });
+    const tab = await openGuideTab(attempt.relayUrl);
+    tab.click();
+    await tab.runUntil(() => tab.closeCalls > 0);
+    expect(tab.popups[0]!.closed).toBe(true);
+    expect(tab.status.textContent).toContain('시간');
+    expect(tab.button.hidden).toBe(true);
+  });
+
+  it('keeps the blocked-popup notice and retry button', async () => {
+    const abort = new AbortController();
+    const stages: LosslessVerifyStage[] = [];
+    const attempt = await startAttempt({ signal: abort.signal, onStage: (s) => stages.push(s) });
+    const tab = await openGuideTab(attempt.relayUrl, { blockPopups: true });
+    tab.click();
+    expect(tab.status).toEqual({ textContent: expect.stringContaining('브라우저가 창을 막았어요'), className: 'warn' });
+    expect(tab.button).toMatchObject({ hidden: false, textContent: '확인 창 열기' });
+    tab.click();
+    expect(tab.openCalls).toBe(2);
+    await waitUntil(() => stages.includes('POPUP_BLOCKED'));
+    expect(stages).toContain('POPUP_BLOCKED');
+    abort.abort();
+    await tab.runUntil(() => tab.closeCalls > 0);
+  });
+
+  it('offers to resend when the message-mode save request fails', async () => {
+    const attempt = await startAttempt();
+    const tab = await openGuideTab(attempt.relayUrl);
+    tab.click();
+    tab.failPosts = 1;
+    tab.postGrant('gr_message');
+    expect(tab.popups[0]!.closed).toBe(true);
+    await tab.runUntil(() => tab.status.className === 'warn');
+    expect(tab.button).toMatchObject({ hidden: false, textContent: '다시 보내기' });
+
+    tab.click();
+    await tab.runUntil(() => tab.closeCalls > 0);
+    await attempt.run;
+    expect(attempt.grants).toEqual(['gr_message']);
+    expect(tab.openCalls).toBe(1);
+    expect(tab.status).toEqual({ textContent: expect.stringContaining('Tidal 인증을 마쳤어요'), className: '' });
+  });
+
+  it('stops asking for a click once the app is gone', async () => {
+    const abort = new AbortController();
+    const attempt = await startAttempt({ signal: abort.signal });
+    const tab = await openGuideTab(attempt.relayUrl);
+    tab.click();
+    abort.abort(new VerificationShutdownError());
+    await tab.runUntil(() => tab.button.hidden);
+    expect(tab.status.textContent).toContain('연결이 끊겼어요');
+    expect(tab.popups[0]!.closed).toBe(true);
   });
 });
 

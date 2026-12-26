@@ -2,7 +2,9 @@ import { DEFAULT_LOCALE, type Locale } from '@bitchord/shared/i18n';
 import { desktopT } from '../../i18n';
 import {
   VerificationCancelledError,
+  VerificationShutdownError,
   VerificationTimeoutError,
+  closeFinishedAttempts,
   type LosslessVerifyStage,
 } from './loopbackVerifier';
 import type { LosslessProvider, LosslessStream, LosslessTrack } from './losslessProviders';
@@ -175,7 +177,9 @@ export class LosslessManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.activeAbort?.abort(new VerificationShutdownError());
     this.cancelVerify(false);
+    closeFinishedAttempts();
     if (this.checkTimer) {
       clearInterval(this.checkTimer);
       this.checkTimer = null;
