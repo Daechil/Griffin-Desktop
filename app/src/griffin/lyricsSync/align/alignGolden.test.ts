@@ -129,7 +129,7 @@ function inputs() {
 async function written() {
   const { targets, places, table, songs } = inputs();
   return {
-    algorithm: 1,
+    algorithm: 2,
     hopSec: HOP_SEC,
     mix: { word: mixOf('word'), lineEnd: mixOf('lineEnd'), lineStart: mixOf('lineStart') },
     // Android has to come within these.

@@ -26,6 +26,13 @@ const MIN_GAIN = 0.08;
 const STRONG_SCORE = 0.6;
 const CLEAR_RATIO = 1.5;
 
+/**
+ * How late this method hears a voice set in on this platform, by what the lyrics
+ * say: the median over the tuning songs of benchmark64.fixture.json that were
+ * right already. Line starts alone gave too few answers for a value of their own.
+ */
+export const BIAS_SEC: Record<LyricsKind, number> = { word: 0.18, lineEnd: 0.19, lineStart: 0.19 };
+
 /** Nobody notices words this little early or late; late ones grate sooner. */
 const isAlreadyRight = (offsetSec: number) => offsetSec < 0.25 && offsetSec > -0.15;
 
@@ -284,7 +291,7 @@ export interface AlignRequest {
   maxWindows?: number;
   /** How often the model may run. */
   maxRuns?: number;
-  /** What this method reads too late on this platform for these lyrics. */
+  /** What this method reads too late on this platform for these lyrics: BIAS_SEC, unless given. */
   biasSec?: number;
 }
 
@@ -295,7 +302,7 @@ const GUESSES_APART_SEC = 2;
 
 /** Measures how far a song's sound is behind its lyrics. */
 export async function align(request: AlignRequest): Promise<SongResult> {
-  const { target, durationSec, vocalsAt, wide = false, maxWindows, biasSec = 0 } = request;
+  const { target, durationSec, vocalsAt, wide = false, maxWindows, biasSec = BIAS_SEC[target.kind] } = request;
   if (wide) return alignWide(request);
   const centers = request.centersSec ?? placeWindows(target, durationSec, maxWindows);
   const windowSec = windowSecOf(durationSec);
@@ -324,7 +331,7 @@ export function guessesIn(scores: readonly (number | null)[], from: number): { m
 }
 
 /** From the middle of the song three guesses, and near its start and end the test of each. */
-async function alignWide({ target, durationSec, vocalsAt, maxWindows, maxRuns = MAX_RUNS, biasSec = 0 }: AlignRequest): Promise<SongResult> {
+async function alignWide({ target, durationSec, vocalsAt, maxWindows, maxRuns = MAX_RUNS, biasSec = BIAS_SEC[target.kind] }: AlignRequest): Promise<SongResult> {
   const nothing = decideSong([], 0, target.kind, biasSec);
   if (!roomFor(target, durationSec, maxWindows)) return nothing;
   const windowSec = windowSecOf(durationSec);

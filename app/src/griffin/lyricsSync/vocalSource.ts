@@ -29,6 +29,8 @@ const EDGE_FRAMES = 4;
 /** Lengths are often stated in whole seconds: a window past the end by less moves back into the song. */
 const SLACK_FRAMES = frameOf(1);
 const MAX_LENGTH_GAP_SEC = 0.5;
+/** A phrase under this share of the loudest one's level may be silent for a good part of it. */
+const QUIET_PHRASE = 0.25;
 
 /** One run of the model, on the song's frames. */
 interface Run {
@@ -85,12 +87,27 @@ function joined(runs: readonly Run[], span: Span): VocalWindow | null {
 interface StoredVocals {
   runs: Run[];
   frames: number;
+  /** Whether [from, to) may hold sound too quiet to count, which only the loudness of each frame could tell. */
+  mayBeQuiet: (from: number, to: number) => boolean;
+}
+
+/**
+ * From the level of each phrase, the one trace of loudness an analysis keeps.
+ * How long a phrase is it does not say, only how many the song fell into, the
+ * last cut short: each is looked for everywhere it can be.
+ */
+function quietIn(levels: readonly number[] | undefined, durationSec: number): StoredVocals['mayBeQuiet'] {
+  if (!levels?.length) return () => true;
+  const shortest = frameOf(durationSec) / levels.length;
+  const longest = levels.length > 1 ? frameOf(durationSec) / (levels.length - 1) : Infinity;
+  const loudest = Math.max(...levels);
+  return (from, to) => levels.some((level, i) => !(level >= QUIET_PHRASE * loudest) && i * shortest < to && (i + 1) * longest > from);
 }
 
 /**
  * The vocals in AutoMix's analysis of [videoId].
  * Null unless it was made of YouTube's sound, by this version, and of a song as
- * long as the one playing. It is not known how loud they were.
+ * long as the one playing. How loud each frame was is not known.
  */
 export async function storedVocals(videoId: string, durationSec: number): Promise<StoredVocals | null> {
   const analysis = analyzer.get(videoId) ?? (await getAnalysis(videoId).catch(() => undefined));
@@ -104,7 +121,7 @@ export async function storedVocals(videoId: string, durationSec: number): Promis
   // Whole frames can leave the last run one off the end of the song it reaches.
   const last = runs.at(-1)!;
   const end = last.startFrame + last.vocals.length;
-  return { runs, frames: Math.abs(end - frames) <= 1 ? end : frames };
+  return { runs, frames: Math.abs(end - frames) <= 1 ? end : frames, mayBeQuiet: quietIn(analysis.energyCurve, analysis.durationSec) };
 }
 
 /** [work], or the signal's reason as soon as it is aborted. */
@@ -205,7 +222,8 @@ export async function youtubeVocals({ videoId, durationSec, playing, centersSec,
   const stored = playing === audioKey ? await orAborted(storedVocals(videoId, durationSec), signal) : null;
   const windows = centersSec.map((centerSec) => {
     const span = stored && spanAt(centerSec, durationSec, stored.frames, false);
-    return span && joined(stored.runs, span);
+    // Without its loudness a quiet stretch would count as singing: that is worked out anew.
+    return span && !stored.mayBeQuiet(span.from, span.to) ? joined(stored.runs, span) : null;
   });
   const missing = centersSec.filter((_, i) => !windows[i]);
   const audio = missing.length ? (kept.audio ??= await youtubeAudio(videoId, mayDownload, signal)) : null;

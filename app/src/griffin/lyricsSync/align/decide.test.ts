@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { actionFor, align, decideSong, guessesIn, judgeWindow, replacesApplied, soleAnswer, stateFor, type AlignRequest, type Measured, type SongResult, type WindowReading } from './decide';
+import { actionFor, align, BIAS_SEC, decideSong, guessesIn, judgeWindow, replacesApplied, soleAnswer, stateFor, type AlignRequest, type Measured, type SongResult, type WindowReading } from './decide';
 import { curveOf, lyricsOf, random, sing, windowOf, type Sung } from './synth';
 import { buildTarget, frameOf, HOP_SEC, type LyricsKind } from './target';
 
@@ -219,7 +219,8 @@ interface Heard extends Partial<Omit<AlignRequest, 'target' | 'vocalsAt'>> {
 const listen = ({ song, kind, durationSec, lateSec = 0, shiftSec = 0, seed = 1, ...rest }: Heard) => {
   const curve = curveOf(song, durationSec, lateSec, seed + 100);
   const target = buildTarget(lyricsOf(song, kind, { shiftSec, waverSec: kind === 'word' ? 0 : 0.12, seed }), durationSec)!;
-  return align({ target, durationSec, vocalsAt: async (at) => windowOf(curve, durationSec, at), ...rest });
+  // Made-up singing sets in where its lyrics say: there is nothing to make up for.
+  return align({ target, durationSec, biasSec: 0, vocalsAt: async (at) => windowOf(curve, durationSec, at), ...rest });
 };
 const BREAKS: [number, number][] = [[70, 84], [140, 150]];
 const songOf = (seed: number, lateSec: number, durationSec = 200) =>
@@ -247,6 +248,15 @@ describe('a made-up song', () => {
       const result = await listen({ song: songOf(2, lateSec, 240), kind, durationSec: 240, lateSec, wide: true });
       expect(result).toMatchObject({ kind: 'constant', action: 'propose' });
       expect(Math.abs(result.ms! - lateSec * 1000)).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it.each(KINDS)('is given back less what the method hears late, unless told otherwise (%s)', async (kind) => {
+    for (const wide of [false, true]) {
+      const heard = { song: songOf(1, 1.3, 240), kind, durationSec: 240, lateSec: 1.3, wide };
+      const [plain, less] = [await listen(heard), await listen({ ...heard, biasSec: undefined })];
+      expect(plain.kind).toBe('constant');
+      expect(plain.ms! - less.ms!).toBeCloseTo(BIAS_SEC[kind] * 1000, -1);
     }
   });
 

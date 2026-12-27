@@ -48,7 +48,7 @@ import { useConnect } from '@/connect/session';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
-import { actionFor, type Flaw } from './align/decide';
+import { actionFor, BIAS_SEC, type Flaw } from './align/decide';
 import { prepareVoice, type VocalWindow } from './align/score';
 import { placeWindows } from './align/spans';
 import { buildTarget } from './align/target';
@@ -86,7 +86,8 @@ const SONG = sing({ seed: 3, to: LENGTH - 12 });
 /** Words nobody may find again in what is kept, logged or shown. */
 const WORDS = 'quartz umbrella';
 const LINES = lyricsOf(SONG, 'word').map((l): LyricLine => ({ ...l, text: WORDS }));
-const heardLate = (sec: number): Curve => curveOf(SONG, LENGTH, sec, 5);
+/** The song [sec] late, and as much later again as real singing is heard. */
+const heardLate = (sec: number): Curve => curveOf(SONG, LENGTH, sec + BIAS_SEC.word, 5);
 const job = (over: Partial<Job> = {}): Job => ({ trackId: ID, durationSec: LENGTH, playing: `yt:${ID}`, lines: LINES, lyricsId: lyricsIdOf(LINES)!, wide: false, ...over });
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -405,7 +406,7 @@ describe('what is written down', () => {
       fps: RATE / HOP,
       curve: world.curve.vocals.slice(from, from + 959),
     }));
-    world.analyses.set(ID, { fileKey: ID, analysisVersion: ANALYSIS_VERSION, durationSec: LENGTH, vocals });
+    world.analyses.set(ID, { fileKey: ID, analysisVersion: ANALYSIS_VERSION, durationSec: LENGTH, vocals, energyCurve: new Array(30).fill(1) });
     world.origins.set(ID, { origin: 'youtube', analysisVersion: ANALYSIS_VERSION, durationSec: LENGTH });
     const { evidence, kind } = await measured();
     expect(kind).toBe('constant');

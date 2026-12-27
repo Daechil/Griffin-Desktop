@@ -72,7 +72,7 @@ class FakeWorker {
     this.log.asked++;
     const answer = (data: unknown) => void (this.log.ended || this.onmessage?.({ data }));
     if (this.log.name === 'vocal.worker') void runVocalWorker(message, answer);
-    else if (this.log.name === 'analysis.worker') answer({ type: 'result', result: { vocals: [], gridConfidence: 0 } });
+    else if (this.log.name === 'analysis.worker') answer({ type: 'result', result: { vocals: [], gridConfidence: 0, energyCurve: LOUD } });
     else
       void Promise.all(
         message.vocalWindows.map(async (w: { offsetSec: number; left: Float32Array; right: Float32Array }) => ({
@@ -107,6 +107,8 @@ function song(durationSec: number, seed: number): Float32Array {
 }
 
 const DURATION = 200.413;
+/** The level of each 8 s phrase of a song that is never quiet. */
+const LOUD: number[] = Array.from({ length: 26 }, (_, i) => (i % 2 ? 1 : 0.6));
 const YOUTUBE = song(DURATION, 3);
 const FLAC = song(DURATION, 7);
 
@@ -328,6 +330,7 @@ describe("vocals from AutoMix's analysis", () => {
       path: `youtube:${id}`,
       durationSec: DURATION,
       analysisVersion: ANALYSIS_VERSION,
+      energyCurve: LOUD,
       vocals: startsSec.map((startSec, i) => ({ startSec, fps: VOCAL_FPS, curve: Array.from({ length: 959 }, () => i / 10) })),
       ...over,
     };
@@ -362,6 +365,28 @@ describe("vocals from AutoMix's analysis", () => {
     expect((await storedVocals(id, DURATION)) !== null).toBe(used);
     const { windows } = await youtubeVocals(request(id, { mayDownload: false }), signal());
     expect(windows[0] !== null).toBe(used);
+  });
+
+  /** LOUD, but for the phrases at [quiet]. */
+  const levels = (quiet: number[], level = 0.24) => LOUD.map((x, i) => (quiet.includes(i) ? level : x));
+
+  it.each<[string, number[] | undefined, number, boolean]>([
+    ['the opening of a song loud throughout', LOUD, 22, true],
+    ['an opening with a quiet phrase', levels([0]), 22, false],
+    ['one that is only softer', levels([0], 0.26), 22, true],
+    ['an opening while the end dies away', levels([24, 25]), 22, true],
+    ['an end dying away', levels([24, 25]), 170, false],
+    ['an end after a quiet opening', levels([0, 1]), 170, true],
+    ['an analysis without its levels', undefined, 22, false],
+    ['levels that are no numbers', levels([1], NaN), 22, false],
+  ])('are left where the sound may be too quiet to count: %s', async (_name, energyCurve, center, used) => {
+    const id = onDisk(newId(), { energyCurve } as Partial<TrackAnalysis>);
+    const kept = await youtubeVocals(request(id, { centersSec: [center], mayDownload: false }), signal());
+    expect(kept.sources).toEqual([used ? 'reused' : null]);
+    // Where it may be fetched, the loudness is had with the vocals.
+    const { sources, windows } = await youtubeVocals(request(id, { centersSec: [center] }), signal());
+    expect(sources).toEqual([used ? 'reused' : 'fresh']);
+    expect(Array.from(windows[0]!.levelDb).some((db) => db < 0)).toBe(!used);
   });
 
   it('are not measured against the length of another sound', async () => {
