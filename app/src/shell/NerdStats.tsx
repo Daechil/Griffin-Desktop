@@ -10,6 +10,7 @@ import { usePlayer } from '@/state/player';
 import { formatLosslessMissReason, useLosslessMiss } from '@/griffin/lossless/losslessResolve';
 import { t as i18nT, useLocale, useT } from '@/i18n';
 import { LyricsSyncStats } from '@/griffin/lyricsSync/diagnostics'; // GRIFFIN
+import { MeasureStats } from '@/griffin/lyricsSync/MeasureStats'; // GRIFFIN
 
 /**
  * Stats for nerds, under the artist in the full-screen player (the phone's
@@ -58,6 +59,7 @@ export function NerdStats() {
       {exclusiveLine && <span className="truncate text-emerald-300/85">{exclusiveLine}</span>}
       {automix && <AutomixLine videoId={nowPlaying.videoId} />}
       <LyricsSyncStats />
+      <MeasureStats /* GRIFFIN */ />
     </div>
   );
 }

@@ -25,7 +25,8 @@ import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
 import { LyricsView } from '@/shell/LyricsPanel';
 import { useConnect } from '@/connect/session';
 import { usePlayer } from '@/state/player';
-import { clearManualOffset, setManualOffset, useSyncRecords } from './store';
+import { lyricsIdOf } from './lyricsId';
+import { clearManualOffset, setAutoSync, setManualOffset, useSyncRecords } from './store';
 import { SyncSheet } from './SyncSheet';
 import { useAppliedOffset } from './useEffectiveOffset';
 
@@ -284,6 +285,28 @@ describe.each(VIEWS)('the song value in the $name lyrics', ({ view, drawn, slack
     frame(16, () => setManualOffset('song-a', ms, here));
     for (let i = 0; i < 17; i++) frame(16);
     expectDrawn(heard.sec * 1000 - ms);
+  });
+
+  it.each([null, 1_300])('is not moved by a measurement that is only written down (set by hand: %s)', async (byHand) => {
+    if (byHand !== null) setManualOffset('song-a', byHand, { audioKey: null, lyricsId: null });
+    heard.sec = 14;
+    const run = async (measured: boolean) => {
+      heard.sec = 14;
+      await render(view());
+      const at: unknown[] = [];
+      for (let i = 0; i < 200; i++) {
+        frame(16, () => {
+          if (measured && i === 50) setAutoSync('song-a', { ms: 2_400, audioKey: 'yt:song-a', lyricsId: lyricsIdOf(LINES)!, algo: 1, kind: 'constant', state: 'recorded', confidence: 0.9, at: 1 });
+        });
+        at.push(drawn());
+      }
+      act(() => root.render(null));
+      return at;
+    };
+    const without = await run(false);
+    expect(new Set(without).size).toBeGreaterThan(1);
+    expect(await run(true)).toEqual(without);
+    expect(useSyncRecords.getState().records.get('song-a')?.auto?.state).toBe('recorded');
   });
 
   it('goes back when the value is cleared', async () => {

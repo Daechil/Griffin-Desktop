@@ -188,15 +188,19 @@ export interface VocalRequest {
   mayDownload: boolean;
 }
 
+/** Where a window came from: AutoMix's kept analysis, which has no loudness, or the model run anew. */
+export type VocalSource = 'reused' | 'fresh';
+
 export interface YouTubeVocals {
   /** What these are the vocals of: always YouTube's sound, whatever plays. */
   audioKey: string;
   /** One for each middle, null where its sound could not be had. */
   windows: (VocalWindow | null)[];
+  sources: (VocalSource | null)[];
 }
 
-/** The vocals of YouTube's sound around each middle. Rejects when they cannot be worked out, or on [signal]. */
-export async function youtubeVocals({ videoId, durationSec, playing, centersSec, mayDownload }: VocalRequest, signal: AbortSignal): Promise<YouTubeVocals> {
+/** The vocals of YouTube's sound around each middle. Rejects when they cannot be worked out, or on [signal]. [kept] holds on to the sound between calls. */
+export async function youtubeVocals({ videoId, durationSec, playing, centersSec, mayDownload }: VocalRequest, signal: AbortSignal, kept: { audio?: TrackAudio | null } = {}): Promise<YouTubeVocals> {
   const audioKey = youtubeKey(videoId);
   const stored = playing === audioKey ? await orAborted(storedVocals(videoId, durationSec), signal) : null;
   const windows = centersSec.map((centerSec) => {
@@ -204,8 +208,10 @@ export async function youtubeVocals({ videoId, durationSec, playing, centersSec,
     return span && joined(stored.runs, span);
   });
   const missing = centersSec.filter((_, i) => !windows[i]);
-  const audio = missing.length ? await youtubeAudio(videoId, mayDownload, signal) : null;
-  if (!audio) return { audioKey, windows };
+  const audio = missing.length ? (kept.audio ??= await youtubeAudio(videoId, mayDownload, signal)) : null;
+  const sources = windows.map((w) => (w ? ('reused' as const) : null));
+  if (!audio) return { audioKey, windows, sources };
   const fresh = await heard(audio, missing, durationSec, signal);
-  return { audioKey, windows: windows.map((w) => w ?? fresh.shift()!) };
+  const all = windows.map((w) => w ?? fresh.shift()!);
+  return { audioKey, windows: all, sources: all.map((w, i) => sources[i] ?? (w && 'fresh')) };
 }

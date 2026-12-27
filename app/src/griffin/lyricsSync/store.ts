@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { create } from 'zustand';
-import { editedManual, type CarriedOver, type ManualSync, type SongSyncRecord } from './offsets';
+import { editedManual, type AutoSync, type CarriedOver, type ManualSync, type SongSyncRecord } from './offsets';
 
 /**
  * The per-song sync records: on disk in IndexedDB, and whole in memory, where
@@ -103,6 +103,11 @@ export function clearManualOffset(trackKey: string) {
     const { manual: _gone, ...rest } = record;
     return rest.auto || rest.autoOff || rest.rejects?.length || rest.deltas?.length ? rest : undefined;
   });
+}
+
+/** Writes down the song's last measurement. What was set by hand, and everything else, stays. */
+export function setAutoSync(trackKey: string, auto: AutoSync) {
+  update(trackKey, (record) => ({ ...(record ?? { v: 1, trackKey }), auto }));
 }
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);

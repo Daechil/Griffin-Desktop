@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SongSyncRecord } from './offsets';
+import { songOffset, type AutoSync, type SongSyncRecord } from './offsets';
 
 /** A database that outlives the module, so importing the store again is a restart. */
 const { disk, mockConfigSet } = vi.hoisted(() => ({
@@ -176,6 +176,34 @@ describe('per-song sync store', () => {
     for (const key of ['newer', 'broken', 'nan']) expect(store.songRecord(key)).toBeUndefined();
     expect(store.songRecord('fine')?.manual?.ms).toBe(500);
     expect(disk.rows.size).toBe(5);
+  });
+
+  it('takes a measurement in beside everything else, and has it again after a restart', async () => {
+    const auto: AutoSync = {
+      ms: 1_310, audioKey: 'yt:song-a', lyricsId: 'L1', algo: 1, kind: 'constant', state: 'recorded', confidence: 0.8, at: 20,
+      evidence: { windowsAsked: 3, wide: false, action: 'apply', windows: [] },
+    };
+    // Rows from before there was any evidence: read as they are, and worth what they were.
+    const older = { ...row('song-a', 10), autoOff: true, rejects: [{ algo: 0, audioKey: 'yt:song-a', lyricsId: 'L1' }] };
+    const { evidence: _, ...plain } = auto;
+    const applied = { v: 1 as const, trackKey: 'song-b', auto: { ...plain, state: 'applied' as const } };
+    disk.rows.set('song-a', older).set('song-b', applied);
+    const store = await start();
+    await store.syncStoreReady;
+    expect(store.songRecord('song-b')).toEqual(applied);
+    expect(songOffset(store.songRecord('song-b'), { audioKey: 'yt:song-a', lyricsId: 'L1', autoEnabled: true }).songMs).toBe(1_310);
+
+    store.setAutoSync('song-a', auto);
+    store.setAutoSync('song-c', auto);
+    await store.syncStoreSaved();
+    expect(disk.rows.get('song-a')).toEqual({ ...older, auto });
+
+    const again = await start();
+    await again.syncStoreReady;
+    expect(again.songRecord('song-a')).toEqual({ ...older, auto });
+    expect(again.songRecord('song-c')).toEqual({ v: 1, trackKey: 'song-c', auto });
+    again.clearManualOffset('song-a');
+    expect(again.songRecord('song-a')?.auto).toEqual(auto);
   });
 
   it('writes only the numbers and ids of the record', async () => {

@@ -1,4 +1,5 @@
 import { normalizeLyricsOffsetMs } from '@/lyrics/settings';
+import type { Evidence } from './measure';
 
 /**
  * How far one song's lyrics are moved, and why. The Android app keeps the same
@@ -37,6 +38,8 @@ export interface AutoSync {
   state: 'recorded' | 'applied' | 'proposed' | 'accepted' | 'rejected';
   confidence: number;
   at: number;
+  /** What it went by, to be judged again by other thresholds. No value is worked out from it here. */
+  evidence?: Evidence;
 }
 
 /** A measurement the user threw away: not to come back under the same three. */
