@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AddonConfig } from '@/addons/store';
 import type { AddonStream, AddonTrack } from '@/addons/models';
+import { mapSearch } from '@/data/music/mappers';
 import {
   configureOriginalNames,
   registerTier3Resolver,
@@ -94,6 +95,28 @@ describe('addonStreamFor strict guards & OriginalNames fallback integration', ()
     expect(searchMock).not.toHaveBeenCalled();
     expect(fetchYouTubeEnglish).not.toHaveBeenCalled();
     expect(searchAppleMusic).not.toHaveBeenCalled();
+  });
+
+  it('looks up a song played from the search top card', async () => {
+    const run = (text: string) => ({ text });
+    const { top } = mapSearch({
+      contents: [{
+        type: 'MusicCardShelf',
+        title: { text: '사라지네 (Vocal. 이스마엘)' },
+        subtitle: { text: '노래 • ProjectMoon • 3:27', runs: ['노래', ' • ', 'ProjectMoon', ' • ', '3:27'].map(run) },
+        on_tap: { payload: { videoId: 'vid00000001' } },
+      }],
+    });
+    const item = top[0]!;
+    searchMock.mockResolvedValue([makeRow({ id: 't1', title: item.title, artist: 'ProjectMoon', durationSec: 207 })]);
+    const result = await addonStreamFor({
+      title: item.title,
+      artist: item.artists.map((a) => a.name).join(', '),
+      album: null,
+      durationSec: 207,
+    });
+    expect(searchMock).toHaveBeenCalled();
+    expect(result).not.toBeNull();
   });
 
   it('retries localized Hangul miss with English OriginalNames within ±3s', async () => {

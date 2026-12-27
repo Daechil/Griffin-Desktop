@@ -209,6 +209,95 @@ describe('search', () => {
   });
 });
 
+// GRIFFIN: a song played from the top card needs its artist, or the lossless lookup is skipped.
+describe('search top card credits', () => {
+  type RawRun = { text: string; navigationEndpoint?: unknown };
+  const link = (text: string, browseId: string, pageType: string): RawRun => ({
+    text,
+    navigationEndpoint: {
+      browseEndpoint: { browseId, browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType } } },
+    },
+  });
+  const artist = (name: string, id: string) => link(name, id, 'MUSIC_PAGE_TYPE_ARTIST');
+  const album = (name: string) => link(name, 'MPREb_album', 'MUSIC_PAGE_TYPE_ALBUM');
+  const dot: RawRun = { text: ' • ' };
+  const plain = (text: string): RawRun => ({ text });
+  const watch = { watchEndpoint: { videoId: 'vid00000001' } };
+
+  /** The captured search page with its card's title, subtitle and link replaced. */
+  const search = (title: string, runs: RawRun[], onTap: unknown = watch) => {
+    const raw = fixture('search-all');
+    const sections = raw.contents.tabbedSearchResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents;
+    const card = sections.find((s: Record<string, unknown>) => s.musicCardShelfRenderer).musicCardShelfRenderer;
+    Object.assign(card, { title: { runs: [{ text: title }] }, subtitle: { runs }, onTap });
+    return mapSearch(new YTMusic.Search({ success: true, status_code: 200, data: raw } as never, actions, { is_filtered: false } as never));
+  };
+  const top = (title: string, runs: RawRun[], onTap?: unknown) => search(title, runs, onTap).top[0]!;
+
+  it.each([
+    ['Korean', '노래', '조회수 123만회'],
+    ['Korean plays', '노래', '1.2억회 재생'],
+    ['English', 'Song', '1.2M plays'],
+  ])('credits a %s song card to its linked artist only', (_, type, tally) => {
+    const item = top('사라지네 (Vocal. 이스마엘)', [
+      plain(type), dot, artist('ProjectMoon', 'UCpm'), dot, album('Limbus Company'), dot, plain(tally), dot, plain('3:27'),
+    ]);
+    expect(item).toMatchObject({ kind: 'song', id: 'vid00000001', title: '사라지네 (Vocal. 이스마엘)' });
+    expect(item.artists).toEqual([{ name: 'ProjectMoon', id: 'UCpm' }]);
+  });
+
+  it.each([' & ', ' 및 ', ', '])('credits every artist joined by "%s"', (joiner) => {
+    const item = top('APT.', [plain('Song'), dot, artist('ROSÉ', 'UCrose'), plain(joiner), artist('Bruno Mars', 'UCbm'), dot, plain('2:50')]);
+    expect(item.artists).toEqual([{ name: 'ROSÉ', id: 'UCrose' }, { name: 'Bruno Mars', id: 'UCbm' }]);
+  });
+
+  it('keeps an unlinked artist credited next to a linked one', () => {
+    const item = top('Duet', [plain('노래'), dot, artist('ProjectMoon', 'UCpm'), plain(' 및 이스마엘'), dot, plain('3:27')]);
+    expect(item.artists).toEqual([{ name: 'ProjectMoon', id: 'UCpm' }, { name: '이스마엘', id: null }]);
+  });
+
+  it.each([
+    ['separate runs', [plain('노래'), dot, plain('ProjectMoon'), dot, plain('3:27')]],
+    ['one run', [plain('Song • ProjectMoon • 1.2M plays • 3:27')]],
+    ['a tally before the name', [plain('동영상'), dot, plain('조회수 12만회'), dot, plain('ProjectMoon'), dot, plain('1:03:27')]],
+  ])('reads an artist without a link from %s', (_, runs) => {
+    expect(top('사라지네', runs).artists).toEqual([{ name: 'ProjectMoon', id: null }]);
+  });
+
+  it('keeps an unlinked name containing "&" whole', () => {
+    const item = top('The Boxer', [plain('Song'), dot, plain('Simon & Garfunkel'), dot, plain('5:09')]);
+    expect(item.artists).toEqual([{ name: 'Simon & Garfunkel', id: null }]);
+  });
+
+  it.each([
+    ['노래', '조회수 1.2억회', '3:27'],
+    ['Song', '1,234 views', '1:03:27'],
+    ['동영상', '조회수 없음', '0:27'],
+    ['Video', 'No views', '3:27'],
+  ])('never takes "%s", "%s" or "%s" for an artist', (type, tally, length) => {
+    expect(top('Untitled', [plain(type), dot, album('Album'), dot, plain(tally), dot, plain(length)]).artists).toEqual([]);
+  });
+
+  it.each([['Video', '1.2B views'], ['동영상', '조회수 12억회']])('files a "%s" card under videos with its channel', (type, tally) => {
+    const results = search('Gangnam Style', [
+      plain(type), dot, link('officialpsy', 'UCpsy', 'MUSIC_PAGE_TYPE_USER_CHANNEL'), dot, plain(tally), dot, plain('4:13'),
+    ]);
+    expect(results.top[0]).toMatchObject({ kind: 'video', artists: [{ name: 'officialpsy', id: 'UCpsy' }] });
+    expect(results.videos.map((v) => v.id)).toContain('vid00000001');
+    expect(results.songs.map((v) => v.id)).not.toContain('vid00000001');
+  });
+
+  it.each([
+    ['artist', 'UCiu', [plain('아티스트'), dot, plain('월간 시청자 2540만명')]],
+    ['album', 'MPREb_x', [plain('앨범'), dot, artist('Radiohead', 'UCrh'), dot, plain('1997년')]],
+    ['album', 'MPREb_x', [plain('Single'), dot, artist('Lady Gaga', 'UClg'), plain(' & '), artist('Bruno Mars', 'UCbm'), dot, plain('2024')]],
+    ['playlist', 'VLPLx', [plain('재생목록'), dot, link('Dave', 'UCd', 'MUSIC_PAGE_TYPE_USER_CHANNEL')]],
+  ])('leaves an %s card (%s) as it was', (kind, browseId, runs) => {
+    const item = top('Card', runs, { browseEndpoint: { browseId } });
+    expect(item).toMatchObject({ kind, id: browseId, title: 'Card', artists: [], subtitle: runs.map((r) => r.text).join('') });
+  });
+});
+
 describe('suggestions', () => {
   it('splits completions into typed and remaining parts', async () => {
     // As YouTube.js's getSearchSuggestions reads them.

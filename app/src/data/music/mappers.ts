@@ -99,6 +99,31 @@ function artistsOf(list: { name: string; channel_id?: string | undefined }[] | u
   return (list ?? []).filter((a) => a.name).map((a) => ({ name: a.name, id: a.channel_id ?? null }));
 }
 
+// GRIFFIN: top card credits. Its subtitle reads "Song • Artist & Artist • Album • 1.2M plays • 3:27", in English or Korean.
+const CARD_TYPE = /^(song|video|노래|동영상)$/i;
+const CARD_FACT = /^\d+(:\d{2})+$|^(no|[\d.,]+\s*[KMB]?)\s+(views?|plays?)$|^(조회수|재생)\s+(없음|[\d.,])|^[\d.,]+\s*[천만억]?\s*회/i;
+
+/** GRIFFIN: the part that links a channel, else the first unlinked part that is no type, count or length. */
+function cardArtists(subtitle: unknown): ArtistRef[] {
+  const parts: ArtistRef[][] = [[]];
+  for (const run of (subtitle as { runs?: { text: string; endpoint?: unknown }[] } | undefined)?.runs ?? []) {
+    const id = linkOf(run.endpoint)?.browseId ?? null;
+    (id ? [run.text] : run.text.split(' • ')).forEach((name, i) => {
+      if (i > 0) parts.push([]);
+      parts.at(-1)!.push({ name, id });
+    });
+  }
+  const credit =
+    parts.find((part) => part.some((a) => a.id?.startsWith('UC'))) ??
+    parts.find((part, i) => {
+      const words = part.map((a) => a.name).join('').trim();
+      return words && !part.some((a) => a.id) && !(i === 0 && CARD_TYPE.test(words)) && !CARD_FACT.test(words);
+    });
+  return (credit ?? [])
+    .map(({ name, id }) => ({ name: id ? name : name.replace(/^\s*[,&및](\s+|$)|(,|\s[&및])\s*$/g, '').trim(), id }))
+    .filter((a) => a.name);
+}
+
 function kindOf(itemType: string | undefined, id: string | undefined): ItemKind {
   switch (itemType) {
     case 'song':
@@ -595,13 +620,13 @@ export function mapSearch(search: { contents?: readonly unknown[] | null }): Sea
       const id = link?.browseId ?? videoId;
       if (id) {
         const subtitle = text(card.subtitle);
-        const kind = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^Video/i.test(subtitle) ? 'video' : 'song') : undefined, id);
+        const kind = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^(Video|동영상)/i.test(subtitle) ? 'video' : 'song') : undefined, id);
         const item: MusicItem = {
           kind,
           id,
           title: text(card.title),
           subtitle,
-          artists: [],
+          artists: kind === 'song' || kind === 'video' ? cardArtists(card.subtitle) : [], // GRIFFIN
           album: null,
           thumbnail: thumbnailOf(card),
           wide: false,
