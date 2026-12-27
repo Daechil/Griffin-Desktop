@@ -22,8 +22,8 @@ export function keepObserved(trackKey: string, auto: AutoSync) {
   if (state === undefined || state === 'recorded' || state === 'rejected') setAutoSync(trackKey, auto);
 }
 
-/** Follows the setting from here on. */
-function startObserving() {
+/** Follows the setting from here on; returns what ends that, and any measurement with it. */
+function startObserving(): () => void {
   const enabled = () => usePlayer.getState().showNerdStats;
   let stop: (() => void) | null = null;
   const follow = () => {
@@ -39,20 +39,28 @@ function startObserving() {
         });
   };
   follow();
-  usePlayer.subscribe(follow);
+  const unfollow = usePlayer.subscribe(follow);
+  return () => {
+    unfollow();
+    stop?.();
+  };
 }
 
-let observing = false;
+/** What ends the observing under way. */
+let ending: (() => void)[] | null = null;
 
 /**
  * From the first call on, lossless sounds are compared with YouTube's, and songs
  * are observed while Developer Stats are on; the calls after it change nothing.
  */
 export function observe() {
-  if (observing) return;
-  observing = true;
-  startObserving();
-  startDeltas();
+  ending ??= [startObserving(), startDeltas()];
+}
+
+/** Leaves no timer and no subscription of observe() behind, and lets it be called anew. The app never does; tests have to. */
+export function stopObserving() {
+  for (const end of ending ?? []) end();
+  ending = null;
 }
 
 const VERDICTS: Record<AutoSync['kind'], I18nKey> = {

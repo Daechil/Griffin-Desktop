@@ -68,26 +68,49 @@ export function takeIn(deltas: readonly AudioDelta[] = [], found: Omit<AudioDelt
   return [next, ...others].sort((a, b) => b.at - a.at).slice(0, KEPT_DELTAS);
 }
 
-/** The stream of a sound whose engine did not hand it over: exclusive output does not. The same song of the same source, asked for again. */
-async function askForStream({ trackId, addon: { configId, trackId: id } }: DeltaJob): Promise<ResolvedAddonStream | null> {
-  const [{ streamForKey, trackKey }, { isLosslessKey }, { addonById }, { isMuzoUrl }] = await Promise.all([
-    import('@/addons/resolve'),
-    import('@/griffin/lossless/losslessResolve'),
-    import('@/addons/store'),
-    import('@bitchord/shared/griffin/muzo'),
-  ]);
+/**
+ * The stream of a sound whose engine did not hand it over: exclusive output does
+ * not. The same song of the same source, asked for again. Nothing is asked once
+ * [signal] is aborted; an answer already on its way is for the caller to leave.
+ */
+async function askForStream({ trackId, addon: { configId, trackId: id } }: DeltaJob, signal: AbortSignal): Promise<ResolvedAddonStream | null> {
+  if (!id) return null; // known by its length only
+  const [{ streamForKey, trackKey }, { isLosslessKey, streamLosslessForKey }, { ensureLosslessLoaded }, { addonById }, { isAllowedHttpsUrl, isMuzoUrl }] =
+    await Promise.all([
+      import('@/addons/resolve'),
+      import('@/griffin/lossless/losslessResolve'),
+      import('@/griffin/lossless/losslessStore'),
+      import('@/addons/store'),
+      import('@bitchord/shared/griffin/muzo'),
+    ]);
+  signal.throwIfAborted();
   if (isMuzoUrl(addonById(configId)?.baseUrl ?? '')) {
     // Straight from the app: resolveMuzoStream would tell the listener of a failure that is none of theirs.
     const answer = await desktop?.griffinLossless?.muzoResolveStream?.(configId, trackId);
-    return answer?.ok ? ({ ...answer.stream, transport: null } as ResolvedAddonStream) : null;
+    if (!answer?.ok || !isAllowedHttpsUrl(answer.stream.url)) return null;
+    const mirrors = (answer.stream.mirrors ?? []).filter((url) => isAllowedHttpsUrl(url));
+    return { ...answer.stream, mirrors, transport: null } as ResolvedAddonStream;
   }
   const builtIn = `${configId}:${id}`;
-  return streamForKey(isLosslessKey(builtIn) ? builtIn : trackKey(configId, id));
+  if (!isLosslessKey(builtIn)) return streamForKey(trackKey(configId, id));
+  await ensureLosslessLoaded();
+  // Nobody waits for this one: it fails at once where a song to be played would sit out a cooldown.
+  return streamLosslessForKey(builtIn, { call: { foreground: false, signal } });
 }
 
-const measureDelta: MeasureDelta = async (job, signal) => {
+/** [work], or the signal's reason as soon as it is aborted. */
+function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+export const measureDelta: MeasureDelta = async (job, signal) => {
   const { trackId, audioKey } = job;
-  const stream = streamOfSound(trackId, audioKey) ?? (await askForStream(job));
+  const stream = streamOfSound(trackId, audioKey) ?? (await orAborted(askForStream(job, signal), signal));
   if (!stream) return null;
   signal.throwIfAborted();
   const { losslessHead, youtubeHead } = await import('./headDecode');

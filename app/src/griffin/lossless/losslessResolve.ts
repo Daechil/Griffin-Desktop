@@ -859,7 +859,7 @@ export async function matchAndStreamLossless(
 /** Opens a stream for a directly-selected built-in row (`lossless:{tidal|qobuz}:{id}`). */
 export async function streamLosslessForKey(
   key: string,
-  opts: { transport?: LosslessResolveTransport } = {},
+  opts: { transport?: LosslessResolveTransport; call?: LosslessTransportCallOptions } = {},
 ): Promise<ResolvedAddonStream | null> {
   const parsed = parseLosslessKey(key);
   if (!parsed) return null;
@@ -867,7 +867,7 @@ export async function streamLosslessForKey(
   if (!transport.isVerified(parsed.providerId)) return null;
   let payload: LosslessStreamPayload | null;
   try {
-    payload = await transport.stream(parsed.providerId, parsed.trackId);
+    payload = await transport.stream(parsed.providerId, parsed.trackId, opts.call);
   } catch (error) {
     trackLog.w(`${PROVIDER_LABELS[parsed.providerId]}: stream failed for ${parsed.trackId} (${safeLosslessErrorCode(error)})`);
     return null;

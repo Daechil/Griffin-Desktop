@@ -1,16 +1,24 @@
 // @vitest-environment happy-dom
 // The player's state, the lyrics cache, the records and the gate are the real ones; time and what a measurement hears are not.
+import { MUZO_ENDPOINT } from '@bitchord/shared/griffin/muzo';
 import { QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { world } = vi.hoisted(() => ({
+const { world, VERIFIED } = vi.hoisted(() => ({
+  VERIFIED: { enabled: true, verified: true, refusedUntilMs: null },
   world: {
     bytes: new Map<string, Promise<unknown>>(),
     /** Every row written to the disk. */
     disk: [] as unknown[],
     heads: { youtube: vi.fn(), lossless: vi.fn() },
     byKey: vi.fn(),
+    /** What the page asks the app's main process for. */
+    app: { stream: vi.fn(), muzoResolveStream: vi.fn() },
   },
+}));
+vi.mock('@/desktop', async (original) => ({
+  ...(await original<object>()),
+  desktop: { griffinLossless: { ...world.app, onChange: () => () => {}, onNotice: () => () => {}, snapshot: async () => ({ providers: { tidal: VERIFIED, qobuz: VERIFIED } }) } },
 }));
 vi.mock('idb', () => ({
   openDB: async () => ({ getAll: async () => [], get: async () => undefined, put: async (_s: string, v: unknown) => void world.disk.push(structuredClone(v)), delete: async () => void world.disk.push(null) }),
@@ -19,7 +27,8 @@ vi.mock('@/playback/automix/analysis/analyzer', () => ({ analyzer: { bytes: worl
 vi.mock('./headDecode', () => ({ youtubeHead: world.heads.youtube, losslessHead: world.heads.lossless }));
 vi.mock('@/addons/resolve', async (original) => ({ ...(await original<typeof import('@/addons/resolve')>()), streamForKey: world.byKey }));
 
-import type { ResolvedAddonStream } from '@/addons/resolve';
+import { trackKey, type ResolvedAddonStream } from '@/addons/resolve';
+import { useAddons } from '@/addons/store';
 import { useConnect } from '@/connect/session';
 import { queryClient } from '@/lib/queryClient';
 import { line, type LyricLine } from '@/lyrics/model';
@@ -34,7 +43,7 @@ import type { AudioDelta, AutoSync, ManualSync, SongSyncRecord } from '../offset
 import { startRunner } from '../runner';
 import { songRecord, syncStoreSaved, useAutoSync, useSyncRecords } from '../store';
 import { readAppliedOffset } from '../useEffectiveOffset';
-import { DELTA_ALGO, startDeltas, takeIn, type DeltaJob, type MeasureDelta } from './deltaRunner';
+import { DELTA_ALGO, measureDelta, startDeltas, takeIn, type DeltaJob, type MeasureDelta } from './deltaRunner';
 import { ENVELOPE_RATE, envelopeOf } from './envelope';
 import { song } from './testSounds';
 
@@ -97,6 +106,8 @@ beforeEach(async () => {
   world.bytes.clear();
   world.disk.length = 0;
   world.byKey.mockReset().mockResolvedValue(null);
+  for (const asked of Object.values(world.app)) asked.mockReset().mockResolvedValue(null);
+  useAddons.setState({ sources: [] });
   useSyncRecords.setState({ records: new Map() });
   useAutoSync.setState({ on: true });
   useKaraoke.setState({ on: false });
@@ -562,12 +573,87 @@ describe('the sounds it compares', () => {
     expect(world.byKey).not.toHaveBeenCalled();
   });
 
-  it('are asked for by their number on exclusive output, which does not say', async () => {
-    world.byKey.mockResolvedValue(stream);
-    onLossless(200.9, A, '77');
-    await settled();
-    expect(world.byKey).toHaveBeenCalledExactlyOnceWith('lossless:tidal:77');
-    expect(world.heads.lossless).toHaveBeenCalledWith(stream, expect.any(AbortSignal));
+  describe('on exclusive output, which does not say which it plays', () => {
+    /** Of which no test here was handed the stream. */
+    const unheard = { ...tidal, trackId: '78' };
+    const custom = { configId: 'mine', name: 'Mine', trackId: '77' };
+    const muzo = { configId: 'muzo', name: 'Muzo', trackId: A };
+    const play = (addon: LoadedTrack['addon']) => noteAudioSource(loaded(A, addon), 200.9);
+    const muzoAnswers = (url: string, mirrors?: string[]) => {
+      useAddons.setState({ sources: [{ id: 'muzo', label: 'Muzo', baseUrl: MUZO_ENDPOINT, enabled: true }] as never });
+      world.app.muzoResolveStream.mockResolvedValue({ ok: true, stream: { url, mirrors, durationSec: 201, format: stream.format } });
+    };
+
+    it.each(['tidal', 'qobuz'])('are asked of %s by their number, as nothing anyone waits for', async (provider) => {
+      world.app.stream.mockResolvedValue({ url: stream.url, transport: null, format: stream.format });
+      play({ configId: `lossless:${provider}`, name: provider, trackId: '77' });
+      await settled();
+      expect(world.app.stream).toHaveBeenCalledExactlyOnceWith(provider, '77', { foreground: false });
+      expect(world.heads.lossless).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: stream.url, trackId: '77' }), expect.any(AbortSignal));
+      expect(world.byKey).not.toHaveBeenCalled();
+    });
+
+    it('are asked of any other addon by their number', async () => {
+      world.byKey.mockResolvedValue(stream);
+      play(custom);
+      await settled();
+      expect(world.byKey).toHaveBeenCalledExactlyOnceWith(trackKey('mine', '77'));
+      expect(world.heads.lossless).toHaveBeenCalledExactlyOnceWith(stream, expect.any(AbortSignal));
+    });
+
+    it.each([custom, { ...tidal }, muzo])('are not asked of $name without a number', async (addon) => {
+      muzoAnswers('https://cdn.test/m.flac');
+      play({ ...addon, trackId: '' });
+      expect(readAppliedOffset(A, LYRICS).now.audioKey).toBe(`addon:${addon.configId}:d201`);
+      await wait(5000);
+      for (const asked of [world.byKey, world.app.stream, world.app.muzoResolveStream, world.heads.lossless]) expect(asked).not.toHaveBeenCalled();
+    });
+
+    it('are taken from Muzo at safe addresses only', async () => {
+      muzoAnswers('https://cdn.test/m.flac', ['http://cdn.test/1', 'https://cdn.test/2', 'file:///c:/3', '']);
+      play(muzo);
+      await settled();
+      expect(world.app.muzoResolveStream).toHaveBeenCalledExactlyOnceWith('muzo', A);
+      expect(world.heads.lossless.mock.calls[0]![0]).toMatchObject({ url: 'https://cdn.test/m.flac', mirrors: ['https://cdn.test/2'], transport: null });
+    });
+
+    it.each(['http://cdn.test/m.flac', 'file:///c:/m.flac', ''])('are not taken from Muzo at %j', async (url) => {
+      muzoAnswers(url, ['https://cdn.test/2']);
+      play(muzo);
+      await vi.waitFor(async () => (await wait(10), expect(world.app.muzoResolveStream).toHaveBeenCalledTimes(1)));
+      await wait(5000);
+      expect(world.heads.lossless).not.toHaveBeenCalled();
+      expect(deltas()).toBeUndefined();
+    });
+
+    it.each<[string, LoadedTrack['addon'], () => ReturnType<typeof vi.fn>]>([
+      ['Tidal', unheard, () => world.app.stream],
+      ['Muzo', muzo, () => world.app.muzoResolveStream],
+      ['another addon', custom, () => world.byKey],
+    ])('are not waited for from %s once the song is left', async (_name, addon, asked) => {
+      muzoAnswers('https://cdn.test/m.flac');
+      let answer = (_: unknown) => {};
+      asked().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const measure = vi.fn(measureDelta);
+      start(measure);
+      play(addon);
+      await vi.waitFor(async () => (await wait(10), expect(asked()).toHaveBeenCalledTimes(1)));
+      const over = vi.fn();
+      (measure.mock.results[0]!.value as Promise<unknown>).catch(() => {}).finally(over);
+      goTo(B);
+      await wait(0);
+      expect(over).toHaveBeenCalled(); // though there is no answer yet
+      answer(stream);
+      await wait(1000);
+      expect(world.heads.lossless).not.toHaveBeenCalled();
+    });
+
+    it('are not even asked for when the song is left before that', async () => {
+      play(unheard);
+      goTo(B);
+      await wait(5000);
+      expect(world.app.stream).not.toHaveBeenCalled();
+    });
   });
 
   it('are left alone when one cannot be had, and the other is not fetched to its end', async () => {

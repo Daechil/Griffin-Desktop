@@ -4,6 +4,7 @@ import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LoadedTrack } from '@/playback/youtube/engine';
 import { curveOf, lyricsOf, random, sing, type Curve } from './align/synth';
 
 const HOP = 1024;
@@ -11,7 +12,8 @@ const RATE = 44100;
 const LENGTH = 200;
 const ID = 'zebralanter';
 
-const { world, fetchTrackAudio, lyrics } = vi.hoisted(() => ({
+const { world, fetchTrackAudio, lyrics, heads } = vi.hoisted(() => ({
+  heads: { youtubeHead: vi.fn(), losslessHead: vi.fn() },
   world: {
     curve: null as unknown as { vocals: number[]; levelDb: number[] },
     workers: [] as { ended: boolean }[],
@@ -23,6 +25,7 @@ const { world, fetchTrackAudio, lyrics } = vi.hoisted(() => ({
   lyrics: { data: undefined as unknown },
 }));
 vi.mock('@/playback/automix/fetchAudio', () => ({ fetchTrackAudio }));
+vi.mock('./delta/headDecode', () => heads);
 vi.mock('@/playback/automix/db', () => ({ getAnalysis: async (id: string) => world.analyses.get(id), putAnalysis: async () => {} }));
 vi.mock('idb', () => ({
   openDB: async () => ({
@@ -41,6 +44,8 @@ import { line, type LyricLine } from '@/lyrics/model';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { ANALYSIS_VERSION } from '@/playback/automix/analysis/types';
 import { NerdStats } from '@/shell/NerdStats';
+import { useConnect } from '@/connect/session';
+import { useKaraoke } from '@/playback/karaoke/store';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { actionFor, type Flaw } from './align/decide';
@@ -50,7 +55,7 @@ import { buildTarget } from './align/target';
 import { useAudioIdentity } from './audioIdentity';
 import { lyricsIdOf } from './lyricsId';
 import { measureSong, voiceNumbers } from './measure';
-import { keepObserved } from './MeasureStats';
+import { keepObserved, observe, stopObserving } from './MeasureStats';
 import { songOffset, type AutoSync } from './offsets';
 import type { Job } from './runner';
 import { setManualOffset, songRecord, syncStoreSaved, useSyncRecords } from './store';
@@ -140,6 +145,7 @@ beforeEach(() => {
   );
 });
 afterEach(async () => {
+  stopObserving();
   act(() => usePlayer.setState({ showNerdStats: false, nowPlaying: null, status: 'idle' }));
   act(() => root.unmount());
   host.remove();
@@ -168,6 +174,7 @@ describe('observing', () => {
   });
 
   it('never happens with Developer Stats off: nothing is fetched, run, or written down', async () => {
+    observe();
     await wait(180_000);
     expect(fetchTrackAudio).not.toHaveBeenCalled();
     expect(world.workers).toEqual([]);
@@ -201,7 +208,7 @@ describe('observing', () => {
   it('leaves no timer and no second observer behind, however often it is switched or drawn', async () => {
     const began = vi.spyOn(globalThis, 'setInterval');
     const ended = vi.spyOn(globalThis, 'clearInterval');
-    /** The runners at work: each has one interval. */
+    /** What is at work: the runner and the comparing of sounds have one interval each. */
     const running = () => {
       const over = new Set(ended.mock.calls.map(([timer]) => timer));
       return began.mock.results.filter(({ value }, i) => began.mock.calls[i]![1] === 500 && !over.has(value)).length;
@@ -211,12 +218,44 @@ describe('observing', () => {
       act(() => root.render(null));
       statsOn(false);
     }
-    expect(running()).toBe(0);
+    expect(running()).toBe(1); // sounds are compared with the stats off too
     statsOn();
-    expect(running()).toBe(1);
+    expect(running()).toBe(2);
     await wait(60_000);
     expect(world.workers).toHaveLength(1);
     expect(fetchTrackAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends whole, with its timers, its subscriptions and its measurement, and can begin anew', async () => {
+    const stores = [usePlayer, useAudioIdentity, useKaraoke, useConnect];
+    /** Net subscriptions made from here on. */
+    let held = 0;
+    for (const store of stores) {
+      const subscribe = store.subscribe as (listener: never) => () => void;
+      vi.spyOn(store as { subscribe: typeof subscribe }, 'subscribe').mockImplementation((listener) => {
+        const off = subscribe(listener);
+        held += 1;
+        return () => ((held -= 1), off());
+      });
+    }
+    act(() => root.render(null));
+    const idle = vi.getTimerCount();
+    usePlayer.setState({ showNerdStats: true });
+    for (let i = 0; i < 2; i++) {
+      held = 0;
+      observe();
+      observe();
+      expect(vi.getTimerCount()).toBe(idle + 2);
+      expect(held).toBe(8); // the setting, three of the runner's and four of the comparing
+      await wait(32_000);
+      expect(world.workers).toHaveLength(i + 1);
+      stopObserving();
+      stopObserving();
+      expect(held).toBe(0);
+      await wait(5000);
+      expect(world.workers[i]).toEqual({ ended: true });
+      expect(vi.getTimerCount()).toBe(idle);
+    }
   });
 
   it.each<[string, () => void]>([
@@ -433,4 +472,53 @@ describe('what is written down', () => {
 it('a line without words costs nothing: not a download', async () => {
   await expect(measureSong(job({ lines: [line(0, '')] }), new AbortController().signal)).rejects.toThrow('no line');
   expect(fetchTrackAudio).not.toHaveBeenCalled();
+});
+
+// The last one here: it loads every module anew, which any test after it would have to wait for.
+describe('for a listener with Developer Stats off', () => {
+  it('opening the lyrics is enough to have a lossless sound compared with YouTube’s, and nothing else is measured', async () => {
+    stopObserving();
+    vi.resetModules(); // the panel's file does its part when it is loaded: as in an app just started
+    const { envelopeOf, ENVELOPE_RATE } = await import('./delta/envelope');
+    const { song } = await import('./delta/testSounds');
+    heads.youtubeHead.mockResolvedValue(envelopeOf(song(7, { hiss: 0.001 }), ENVELOPE_RATE));
+    heads.losslessHead.mockResolvedValue(envelopeOf(song(7, { lateSec: 1.5, hiss: 0.002 }), ENVELOPE_RATE));
+
+    const fresh = {
+      ...(await import('@/state/player')),
+      ...(await import('@/state/ui')),
+      ...(await import('@/lib/queryClient')),
+      ...(await import('./audioIdentity')),
+      ...(await import('./store')),
+    };
+    const observer = new QueryObserver(fresh.queryClient, { queryKey: ['lyrics', ID], queryFn: () => null, staleTime: Infinity });
+    fresh.queryClient.setQueryData(['lyrics', ID], lyrics.data);
+    const close = observer.subscribe(() => {});
+    fresh.useUi.setState({ fullScreen: false, sidePanel: 'lyrics' });
+    fresh.usePlayer.setState({ showNerdStats: false, status: 'playing', nowPlaying: usePlayer.getState().nowPlaying });
+    const from = { configId: 'lossless:tidal', sourceName: 'Tidal', trackId: '1', url: 'https://cdn.test/a.flac', transport: null, format: { kbps: 1000 } };
+    fresh.noteAudioSource({ videoId: ID, addon: null, stream: { mode: 'direct' } } as LoadedTrack, LENGTH);
+    fresh.noteStartingSource(ID, from as never, LENGTH + 0.5, true);
+    await wait(60_000);
+    expect(heads.losslessHead).not.toHaveBeenCalled(); // no lyrics were opened yet
+
+    await import('@/shell/LyricsPanel');
+    await wait(29_000);
+    expect(heads.losslessHead).not.toHaveBeenCalled();
+    await wait(3000);
+    await vi.waitFor(async () => (await wait(10), expect(heads.losslessHead).toHaveBeenCalled())); // its modules load in real time
+    expect(heads.losslessHead).toHaveBeenCalledExactlyOnceWith(from, expect.any(AbortSignal));
+    expect(heads.youtubeHead).toHaveBeenCalledExactlyOnceWith(ID, expect.any(AbortSignal));
+    await vi.waitFor(async () => (await wait(10), expect(fresh.songRecord(ID)?.deltas).toMatchObject([{ toAudio: 'addon:lossless:tidal:1', ms: 1500 }])));
+    expect(fresh.usePlayer.getState().showNerdStats).toBe(false);
+    expect(fresh.songRecord(ID)?.auto).toBeUndefined();
+    expect(fetchTrackAudio).not.toHaveBeenCalled();
+    expect(world.workers).toEqual([]);
+
+    const timers = vi.getTimerCount();
+    (await import('./MeasureStats')).stopObserving();
+    expect(vi.getTimerCount()).toBe(timers - 1);
+    close();
+    fresh.queryClient.clear();
+  });
 });

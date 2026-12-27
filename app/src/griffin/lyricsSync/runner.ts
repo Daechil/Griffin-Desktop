@@ -97,13 +97,13 @@ function currentJob(): Job | null {
   return { trackId, durationSec, playing, lines: lyrics.lines, lyricsId, wide: !!lyrics.timingSuspect || (mayBeVideo && !lyrics.retimed) };
 }
 
-/** Live, as the browser gives it. Null while unknown, which counts as running on it. */
+/** Live, as the browser gives it: asking again leaves it until there is another answer. Null while unknown, which counts as running on it. */
 let battery: { charging: boolean } | null = null;
 export function askBattery(): void {
-  battery = null;
-  void (navigator as { getBattery?: () => Promise<{ charging: boolean }> }).getBattery?.().then(
+  const asked = (navigator as { getBattery?: () => Promise<{ charging: boolean }> }).getBattery?.();
+  void Promise.resolve(asked ?? null).then(
     (b) => (battery = b),
-    () => {},
+    () => (battery = null),
   );
 }
 

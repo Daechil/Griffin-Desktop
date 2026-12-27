@@ -28,7 +28,7 @@ import { useUi } from '@/state/ui';
 import { useAudioIdentity } from './audioIdentity';
 import { lyricsIdOf } from './lyricsId';
 import { modelGate } from './modelGate';
-import { ALGO, isDue, startRunner, type Job, type RunnerOptions } from './runner';
+import { ALGO, askBattery, countBegun, isDue, startRunner, withinLimit, type Job, type RunnerOptions } from './runner';
 import { setManualOffset, useSyncRecords } from './store';
 import { youtubeVocals } from './vocalSource';
 
@@ -376,6 +376,20 @@ describe('songs begun in an hour', () => {
     expect(measure).toHaveBeenCalledTimes(10);
     process.off('unhandledRejection', unhandled);
     expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it('are still 30, plugged in, while the browser is asked once more', async () => {
+    askBattery();
+    await wait(0);
+    for (let i = 0; i < 10; i++) countBegun();
+    expect(withinLimit(Date.now())).toBe(true);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { getBattery: () => new Promise(() => {}) }));
+    askBattery();
+    expect(withinLimit(Date.now())).toBe(true);
+    await wait(1000);
+    expect(withinLimit(Date.now())).toBe(true);
+    charging = false; // the one it knows is live
+    expect(withinLimit(Date.now())).toBe(false);
   });
 
   it('follow the plug being pulled', async () => {
