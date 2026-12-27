@@ -52,7 +52,10 @@ export interface AudioDelta {
   confidence: number;
   algo: number;
   at: number;
+  /** Two playings of the song agreed on it. */
   verified: boolean;
+  /** The playing before this one had found another. Absent otherwise. */
+  disputed?: true;
 }
 
 /** All that is kept of a song: numbers and ids, never sound or words. */

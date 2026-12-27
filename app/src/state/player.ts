@@ -35,7 +35,7 @@ import { equalPowerCrossfade } from '@/playback/equalPowerFade';
 import { hasLocalDownload, updateDownloadedDuration } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { trackLog } from '@/playback/trackLog';
-import { noteAudioSource } from '@/griffin/lyricsSync/audioIdentity'; // GRIFFIN
+import { noteAudioSource, noteStartingSource } from '@/griffin/lyricsSync/audioIdentity'; // GRIFFIN
 import type { LoadedTrack, SourceMergeResult, StreamStats, TrackMeta, YouTubeEngine } from '@/playback/youtube/engine';
 import type { AutomixGraph, AutoDJSnapshot } from '@/playback/automix';
 
@@ -407,6 +407,7 @@ function getDecks(): Promise<Deck[]> {
         const { queue, index } = usePlayer.getState();
         const entry = queue[index];
         const paused = deck.engine.isPaused();
+        noteAudioSource(track, deck.engine.durationSec()); // GRIFFIN: before anything is drawn from the new place
         usePlayer.setState((s) => ({
           deck: s.deck + 1,
           status: paused ? 'paused' : 'playing',
@@ -418,6 +419,7 @@ function getDecks(): Promise<Deck[]> {
         syncAutomix();
       };
       engine.onMergeSource = (videoId, meta, stream) => swapSourceUpgrade(deck, videoId, meta, stream);
+      engine.onAudioSource = (videoId, from, sec) => noteStartingSource(videoId, from, sec, decks?.[active] === deck && !isRemote()); // GRIFFIN
       bindElement(deck, n);
       return deck;
     });
@@ -2459,6 +2461,7 @@ async function swapSourceUpgrade(
   fade.pending = false;
   const from = front;
   const to = back;
+  noteAudioSource(track, back.engine.durationSec()); // GRIFFIN: with the place, not after it
   active = 1 - active;
   const { queue, index } = usePlayer.getState();
   const entry = queue[index];

@@ -1,11 +1,12 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { create } from 'zustand';
+import type { ResolvedAddonStream } from '@/addons/resolve';
 import { sha256HexSync } from '@/griffin/lyrics/songBackgroundClean';
 import type { TrackAnalysis } from '@/playback/automix/analysis/types';
 import type { TrackAudio } from '@/playback/automix/fetchAudio';
 import { useDownloads } from '@/playback/downloadedStore';
 import type { LoadedTrack } from '@/playback/youtube/engine';
-import { addonDurationKey } from './offsets';
+import { addonDurationKey, sameAudioKey } from './offsets';
 
 /**
  * Which sound is playing. One song can come from YouTube, from an addon or from
@@ -45,8 +46,10 @@ function salt(): string {
 export const localKey = (path: string, sizeBytes: number, savedAt: number) =>
   `local:${sha256HexSync(JSON.stringify([salt(), path, sizeBytes, savedAt])).slice(0, 16)}`;
 
+type AudioSource = Pick<LoadedTrack, 'videoId' | 'addon'> & { stream: Pick<LoadedTrack['stream'], 'mode'> };
+
 /** The sound of a loaded track, or null when it cannot be told: never a guess, and never YouTube's by default. */
-export function audioKeyOf(track: LoadedTrack, playedSec: number | undefined): string | null {
+export function audioKeyOf(track: AudioSource, playedSec: number | undefined): string | null {
   if (track.addon) return addonKey(track.addon.configId, track.addon.trackId, playedSec);
   const { mode } = track.stream;
   if (mode === 'direct' || mode === 'SABR') return youtubeKey(track.videoId);
@@ -61,15 +64,49 @@ export function audioKeyOf(track: LoadedTrack, playedSec: number | undefined): s
 /** The sound in front, and the queue's id of the song it plays. */
 export const useAudioIdentity = create<{ trackId: string | null; audioKey: string | null }>()(() => ({ trackId: null, audioKey: null }));
 
-/** Called as a track goes in front. Naming it must never be what stops it. */
-export function noteAudioSource(track: LoadedTrack, playedSec: number | undefined): void {
-  let audioKey: string | null = null;
+/** What else measuring the sound in front takes. */
+let front: { addon: LoadedTrack['addon']; playedSec: number | undefined } = { addon: null, playedSec: undefined };
+export const soundInFront = () => ({ ...useAudioIdentity.getState(), ...front });
+
+/** How long YouTube's own sound of a song really is, once it has been in front: the last one's. */
+let original: { trackId: string; sec: number } | null = null;
+export const youtubeSeconds = (trackId: string) => (original?.trackId === trackId ? original.sec : null);
+
+/** Naming a sound must never be what stops it. */
+function nameOf(track: AudioSource, playedSec: number | undefined): string | null {
   try {
-    audioKey = audioKeyOf(track, playedSec);
+    return audioKeyOf(track, playedSec);
   } catch {
-    // Unknown.
+    return null; // unknown
   }
+}
+
+/** Called as a track goes in front, before the player's position is that track's. */
+export function noteAudioSource(track: LoadedTrack | AudioSource, playedSec: number | undefined): void {
+  const audioKey = nameOf(track, playedSec);
+  front = { addon: track.addon, playedSec };
+  if (playedSec && audioKey && sameAudioKey(audioKey, youtubeKey(track.videoId))) original = { trackId: track.videoId, sec: playedSec };
   useAudioIdentity.setState({ trackId: track.videoId, audioKey });
+}
+
+/** The front deck's song and the next one's, and a source or two that were changed for another. */
+const KEPT_STREAMS = 4;
+/** In memory only, and in no state that is shown: the addresses are signed. */
+let streams: { trackId: string; audioKey: string; from: ResolvedAddonStream }[] = [];
+export const streamOfSound = (trackId: string, audioKey: string) =>
+  streams.find((s) => s.trackId === trackId && sameAudioKey(s.audioKey, audioKey))?.from ?? null;
+
+/**
+ * Called as a deck is about to be heard, which is before its engine says so.
+ * [from]: the addon's stream it has, or null for YouTube's own sound. Only the
+ * deck in front says what is heard; the one behind it has a stream to remember.
+ */
+export function noteStartingSource(videoId: string, from: ResolvedAddonStream | null, playedSec: number, inFront: boolean): void {
+  const addon = from && { configId: from.configId, name: from.sourceName, trackId: from.trackId };
+  const track: AudioSource = { videoId, addon, stream: { mode: addon ? 'addon' : 'direct' } };
+  const audioKey = from && nameOf(track, playedSec);
+  if (from && audioKey) streams = [{ trackId: videoId, audioKey, from }, ...streams].slice(0, KEPT_STREAMS);
+  if (inFront) noteAudioSource(track, playedSec);
 }
 
 // ---- What AutoMix's analyses were made of ----

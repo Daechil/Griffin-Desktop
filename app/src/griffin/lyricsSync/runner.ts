@@ -68,13 +68,13 @@ export function isDue(record: SongSyncRecord | undefined, trackKey: string, lyri
 }
 
 /** Whether a lyrics view is on screen. */
-function lyricsOpen(): boolean {
+export function lyricsOpen(): boolean {
   const { fullScreen, fullScreenPanel, sidePanel } = useUi.getState();
   return (fullScreen ? fullScreenPanel : sidePanel) === 'lyrics';
 }
 
 /** The lyrics that views of the song are drawing right now. */
-const shownLyrics = (trackId: string) =>
+export const shownLyrics = (trackId: string) =>
   queryClient.getQueryCache().findAll({ queryKey: ['lyrics', trackId], type: 'active' })[0]?.state.data as LyricsResult | null | undefined;
 
 /** The song that plays on this computer, as something to measure. Null when it is not one, or not yet. */
@@ -99,21 +99,26 @@ function currentJob(): Job | null {
 
 /** Live, as the browser gives it. Null while unknown, which counts as running on it. */
 let battery: { charging: boolean } | null = null;
-/** When the songs of the last hour were begun. */
-let begun: number[] = [];
+export function askBattery(): void {
+  battery = null;
+  void (navigator as { getBattery?: () => Promise<{ charging: boolean }> }).getBattery?.().then(
+    (b) => (battery = b),
+    () => {},
+  );
+}
 
-function withinLimit(now: number): boolean {
+/** When the measurements of the last hour were begun, those of delta/deltaRunner.ts too. */
+let begun: number[] = [];
+export const countBegun = () => void begun.push(Date.now());
+
+export function withinLimit(now: number): boolean {
   begun = begun.filter((at) => now - at < HOUR_MS);
   return begun.length < (battery?.charging ? PER_HOUR : PER_HOUR_ON_BATTERY);
 }
 
 /** Starts watching what plays; returns what ends it, and any measurement with it. */
 export function startRunner<T>({ enabled, observing, measure, keep }: RunnerOptions<T>): () => void {
-  battery = null;
-  void (navigator as { getBattery?: () => Promise<{ charging: boolean }> }).getBattery?.().then(
-    (b) => (battery = b),
-    () => {},
-  );
+  askBattery();
   /** One playing of one song; [tries] by the lyrics they were made with. */
   let play = { trackId: '', listenedMs: 0, tries: new Map<string, number>() };
   let running: { job: Job; stopping: AbortController } | null = null;
@@ -132,7 +137,7 @@ export function startRunner<T>({ enabled, observing, measure, keep }: RunnerOpti
     if (!release) return;
     const { tries } = play;
     tries.set(job.lyricsId, (tries.get(job.lyricsId) ?? 0) + 1);
-    begun.push(Date.now());
+    countBegun();
     running = { job, stopping };
     try {
       const result = await measure(job, stopping.signal);

@@ -25,8 +25,10 @@ import { GriffinLyricsView } from '@/griffin/lyrics/GriffinLyricsView';
 import { LyricsView } from '@/shell/LyricsPanel';
 import { useConnect } from '@/connect/session';
 import { usePlayer } from '@/state/player';
+import { noteAudioSource, useAudioIdentity } from './audioIdentity';
+import { DELTA_ALGO, takeIn } from './delta/deltaRunner';
 import { lyricsIdOf } from './lyricsId';
-import { clearManualOffset, setAutoSync, setManualOffset, useSyncRecords } from './store';
+import { clearManualOffset, setAutoSync, setManualOffset, updateDeltas, useSyncRecords } from './store';
 import { SyncSheet } from './SyncSheet';
 import { useAppliedOffset } from './useEffectiveOffset';
 
@@ -45,6 +47,7 @@ beforeEach(() => {
   Object.assign(heard, { sec: 0, paused: false, delaySec: 0, remote: false, audio });
   useLyricsSettings.setState({ offsetMs: 0 });
   useSyncRecords.setState({ records: new Map() });
+  useAudioIdentity.setState({ trackId: null, audioKey: null });
   usePlayer.setState({ nowPlaying: null, status: 'playing', mixing: false });
   nowMs = 1_000;
   frames = new Map();
@@ -286,6 +289,48 @@ describe.each(VIEWS)('the song value in the $name lyrics', ({ view, drawn, slack
     expectDrawn(27_500);
     frame(0, () => setManualOffset('song-a', -2_500, here));
     expectDrawn(32_500);
+  });
+
+  describe('and another sound of the song', () => {
+    const TIDAL = 'addon:tidal:1';
+    const onSound = (addon: { configId: string; name: string; trackId: string } | null) =>
+      noteAudioSource({ videoId: 'song-a', addon, stream: { mode: addon ? 'addon' : 'direct' } }, 200);
+    const onLossless = () => onSound({ configId: 'tidal', name: 'Tidal', trackId: '1' });
+    const findDelta = (ms: number) => updateDeltas('song-a', (deltas) => takeIn(deltas, { toAudio: TIDAL, ms, confidence: 1, algo: DELTA_ALGO, at: 1 }));
+    beforeEach(() => {
+      onSound(null);
+      setManualOffset('song-a', 0, { audioKey: 'yt:song-a', lyricsId: null });
+      heard.sec = 30;
+    });
+
+    it('moves the words on the very frame the sound changes, under 3 s backwards too', async () => {
+      findDelta(2_500);
+      await render(view());
+      frame(0);
+      expectDrawn(30_000);
+      frame(0, onLossless);
+      expectDrawn(27_500);
+      frame(0, () => onSound(null));
+      expectDrawn(30_000);
+    });
+
+    it.each([1_500, -1_500])('sets off the moment a difference of %i ms is found out, and is there within the glide', async (ms) => {
+      await render(view());
+      frame(0, onLossless);
+      expectDrawn(30_000);
+      frame(16, () => findDelta(ms));
+      for (let i = 0; i < 17; i++) frame(16);
+      expectDrawn(heard.sec * 1000 - ms);
+    });
+
+    it('moves the words of a paused song at once', async () => {
+      findDelta(1_500);
+      heard.paused = true;
+      await render(view());
+      expectDrawn(30_000);
+      act(onLossless);
+      expectDrawn(28_500);
+    });
   });
 
   it.each([1_000, -1_000])('settles on a %i ms change within the glide', async (ms) => {

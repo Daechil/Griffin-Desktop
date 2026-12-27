@@ -40,9 +40,12 @@ export const modelGate = {
 
   // ---- For the lyrics ----
 
+  /** Nothing is to be asked of YouTube for now. For what runs no model and so needs no gate. */
+  resting: () => Date.now() < restingUntil,
+
   /** Takes the gate and returns what gives it back, or null while it is not to be had. [stop] is called when the analyzer needs it. */
   enter(stop: () => void): (() => void) | null {
-    if (analysing || measuring || Date.now() < restingUntil) return null;
+    if (analysing || measuring || modelGate.resting()) return null;
     let leave!: () => void;
     const mine = { stop, left: new Promise<void>((resolve) => (leave = resolve)) };
     measuring = mine;

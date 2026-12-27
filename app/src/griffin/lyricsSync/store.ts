@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { create } from 'zustand';
-import { editedManual, type AutoSync, type CarriedOver, type ManualSync, type SongSyncRecord } from './offsets';
+import { editedManual, type AudioDelta, type AutoSync, type CarriedOver, type ManualSync, type SongSyncRecord } from './offsets';
 
 /**
  * The per-song sync records: on disk in IndexedDB, and whole in memory, where
@@ -109,6 +109,19 @@ export function clearManualOffset(trackKey: string) {
 export function setAutoSync(trackKey: string, auto: AutoSync) {
   update(trackKey, (record) => ({ ...(record ?? { v: 1, trackKey }), auto }));
 }
+
+/** Changes what is known of the differences between the song's sounds. */
+export function updateDeltas(trackKey: string, change: (deltas: readonly AudioDelta[]) => AudioDelta[]) {
+  update(trackKey, (record) => {
+    const { deltas = [], ...rest } = record ?? { v: 1 as const, trackKey };
+    const next = change(deltas);
+    if (next.length) return { ...rest, deltas: next };
+    return rest.manual || rest.auto || rest.autoOff || rest.rejects?.length ? rest : undefined;
+  });
+}
+
+/** Whether automatic values apply at all. Off until there is a setting for it: nothing puts a result in force before that either. */
+export const useAutoSync = create<{ on: boolean }>()(() => ({ on: false }));
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 

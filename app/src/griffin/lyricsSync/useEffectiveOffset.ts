@@ -4,9 +4,11 @@ import { useConnect } from '@/connect/session';
 import type { LyricLine } from '@/lyrics/model';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { isRemote } from '@/state/player';
+import { useAudioIdentity } from './audioIdentity';
+import { useDeltaHold } from './delta/deltaRunner';
 import { lyricsIdOf } from './lyricsId';
 import { appliedOffsetMs, songOffset, type SongOffset, type SyncNow } from './offsets';
-import { songRecord, useSyncRecords } from './store';
+import { songRecord, useAutoSync, useSyncRecords } from './store';
 
 /** The lyrics last drawn and the song they are for: what a manual value is set against. */
 export const useShownLyrics = create<{ trackId: string | null; lyricsId: string | null }>()(() => ({ trackId: null, lyricsId: null }));
@@ -22,19 +24,33 @@ export interface AppliedOffset {
 /** The value in force at this instant, straight from the stores in memory. */
 export function readAppliedOffset(trackId: string, lyricsId: string | null): AppliedOffset {
   const globalMs = useLyricsSettings.getState().offsetMs;
-  // Sounds are not told apart yet, and nothing measures them.
-  const now: SyncNow = { audioKey: null, lyricsId, autoEnabled: false };
-  const record = songRecord(trackId);
   // A phone's sound comes out of the phone: what was set for this computer's does not apply.
+  const sound = useAudioIdentity.getState();
+  const audioKey = sound.trackId === trackId && !isRemote() ? sound.audioKey : null;
+  const now: SyncNow = {
+    audioKey,
+    lyricsId,
+    autoEnabled: useAutoSync.getState().on,
+    measuring: audioKey !== null && useDeltaHold.getState().trackId === trackId,
+  };
+  const record = songRecord(trackId);
   const song = songOffset(record && !isRemote() ? record : undefined, now);
   return { ms: appliedOffsetMs({ globalMs, songMs: song.songMs }), globalMs, song, now };
 }
 
-/** [readAppliedOffset] for components: renders again when a part of it changes. */
-export function useAppliedOffset(trackId: string): AppliedOffset {
+/** Renders again when a part of [readAppliedOffset] changes, which held words get no frame to notice. */
+function useWhatApplies(trackId: string) {
   useLyricsSettings((s) => s.offsetMs);
   useSyncRecords((s) => s.records.get(trackId));
+  useAudioIdentity((s) => (s.trackId === trackId ? s.audioKey : null));
+  useDeltaHold((s) => s.trackId === trackId);
+  useAutoSync((s) => s.on);
   useConnect((s) => s.remote); // what isRemote() goes by
+}
+
+/** [readAppliedOffset] for components. */
+export function useAppliedOffset(trackId: string): AppliedOffset {
+  useWhatApplies(trackId);
   const lyricsId = useShownLyrics((s) => (s.trackId === trackId ? s.lyricsId : null));
   return readAppliedOffset(trackId, lyricsId);
 }
@@ -78,8 +94,6 @@ export function useEffectiveOffset(trackId: string, lines: readonly LyricLine[])
 
   useEffect(() => useShownLyrics.setState({ trackId, lyricsId }), [trackId, lyricsId]);
 
-  useLyricsSettings((s) => s.offsetMs);
-  useSyncRecords((s) => s.records.get(trackId));
-  useConnect((s) => s.remote); // as in useAppliedOffset: held words get no frame to notice a phone taking over
+  useWhatApplies(trackId);
   return { ...refs, offsetMs: readAppliedOffset(trackId, lyricsId).ms };
 }

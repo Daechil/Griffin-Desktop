@@ -4,6 +4,7 @@ import { useT, type I18nKey } from '@/i18n';
 import { useLyrics } from '@/lyrics/useLyrics';
 import { usePlayer } from '@/state/player';
 import { lyricsIdOf } from './lyricsId';
+import { startDeltas } from './delta/deltaRunner';
 import type { WindowEvidence } from './measure';
 import type { AutoSync } from './offsets';
 import { startRunner } from './runner';
@@ -43,11 +44,15 @@ function startObserving() {
 
 let observing = false;
 
-/** Songs are observed from the first call on, while Developer Stats are on; the calls after it change nothing. */
+/**
+ * From the first call on, lossless sounds are compared with YouTube's, and songs
+ * are observed while Developer Stats are on; the calls after it change nothing.
+ */
 export function observe() {
   if (observing) return;
   observing = true;
   startObserving();
+  startDeltas();
 }
 
 const VERDICTS: Record<AutoSync['kind'], I18nKey> = {

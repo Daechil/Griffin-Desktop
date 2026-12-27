@@ -249,6 +249,7 @@ export class YouTubeEngine {
   onRecovered: (track: LoadedTrack) => void = () => {};
   /** Optional dual-deck equal-power crossfade hook for upgrading seamlessly from normal to lossless. */
   onMergeSource: ((videoId: string, meta: TrackMeta, stream: ResolvedAddonStream) => Promise<SourceMergeResult>) | null = null;
+  onAudioSource: (videoId: string, from: ResolvedAddonStream | null, sec: number) => void = () => {}; // GRIFFIN: about to be heard; null: YouTube's own
 
   isExclusiveActive(): boolean {
     return this.exclusiveSession !== null;
@@ -1226,6 +1227,7 @@ export class YouTubeEngine {
     if (best && !best.active) player.selectVariantTrack(best, true);
     const variant = best ?? variants.find((t) => t.active) ?? null;
 
+    this.onAudioSource(key, resolved, length); // GRIFFIN: it is heard before the caller hears of it
     if (autoplay) {
       this.audio.muted = false;
       await this.audio.play().catch((error: unknown) => {
@@ -1465,6 +1467,7 @@ export class YouTubeEngine {
     const format = `${selected.label} ${mode}`;
     if (direct) this.direct = resolved;
 
+    this.onAudioSource(videoId, null, this.durationSec()); // GRIFFIN: as for an addon's
     if (autoplay) {
       this.audio.muted = false;
       await this.audio.play().catch((error: unknown) => {
