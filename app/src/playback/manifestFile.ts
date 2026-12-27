@@ -670,6 +670,7 @@ export async function fetchManifestAudio(
   signal?: AbortSignal,
   /** Stop after about this many audio bytes, keeping the start of the track (analysis needs no more). */
   maxBytes = Infinity,
+  atOnce = 8, // GRIFFIN: segments asked for at a time
 ): Promise<{ bytes: Uint8Array; ext: string }> {
   const manifestBytes = await fetchBytes(manifestUrl, signal, MAX_MANIFEST_BYTES);
   const manifestText = decoder.decode(manifestBytes);
@@ -699,7 +700,7 @@ export async function fetchManifestAudio(
   let nextIdx = 0;
   let completed = 0;
   let budget = maxBytes - init.byteLength;
-  const workers = Math.min(8, plan.media.length);
+  const workers = Math.min(atOnce, plan.media.length);
   await Promise.all(
     Array.from({ length: workers }, async () => {
       for (;;) {
