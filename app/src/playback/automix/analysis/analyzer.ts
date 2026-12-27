@@ -7,6 +7,7 @@ import { collectGarbage } from '@/lib/gc';
 import { trackLog } from '@/playback/trackLog';
 import { premiumRouteActive } from '@/playback/youtube/premium';
 import { withOrigin } from '@/griffin/lyricsSync/audioIdentity'; // GRIFFIN
+import { modelGate } from '@/griffin/lyricsSync/modelGate'; // GRIFFIN: one model at a time, this one first
 import { getAnalysis, putAnalysis } from '../db';
 import { fetchTrackAudio, type TrackAudio } from '../fetchAudio';
 import type { AnalyzeRequest, AnalyzeResponse } from './analysis.worker';
@@ -110,6 +111,7 @@ class Analyzer {
         const count = (this.audioFailed.get(videoId)?.count ?? 0) + 1;
         const wait = Math.min(MAX_RETRY_FAILED_MS, RETRY_FAILED_MS * 2 ** (count - 1));
         setBounded(this.audioFailed, videoId, { count, until: Date.now() + wait }, MAX_ANALYZED_IN_MEMORY);
+        modelGate.rest(wait); // GRIFFIN
       },
     );
     this.bytes.set(videoId, held);
@@ -196,12 +198,14 @@ class Analyzer {
   private async run(): Promise<void> {
     if (this.running) return;
     this.running = true;
+    modelGate.hold(); // GRIFFIN
     // Let the cache lookups above answer before downloading anything.
     await new Promise((r) => setTimeout(r, 50));
     while (this.queue.length > 0) {
       const { videoId, tags } = this.queue.shift()!;
       if (this.status.get(videoId) !== 'pending') continue;
       this.setStatus(videoId, 'analyzing');
+      await modelGate.clear(); // GRIFFIN: under a second, and never rejects
       const started = performance.now();
       try {
         const analysis = await withOrigin(this.trackAudio(videoId), this.analyzeOne(videoId, tags)); // GRIFFIN
@@ -218,12 +222,14 @@ class Analyzer {
           addBoundedSet(this.truncated, videoId, MAX_ANALYZED_IN_MEMORY);
         } else {
           setBounded(this.failedAt, videoId, Date.now(), MAX_ANALYZED_IN_MEMORY);
+          modelGate.rest(RETRY_FAILED_MS); // GRIFFIN
         }
         this.bytes.delete(videoId);
         this.setStatus(videoId, 'error');
       }
     }
     this.running = false;
+    modelGate.free(); // GRIFFIN
     // what the analyses decoded and handed back, at once rather than whenever V8 next looks
     collectGarbage();
   }
