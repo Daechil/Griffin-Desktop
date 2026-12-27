@@ -21,7 +21,11 @@ export const modelGate = {
   /** It is about to run a model, not just to find an analysis it kept: whoever has one running ends it. */
   async clear(): Promise<void> {
     if (!measuring) return;
-    measuring.stop();
+    try {
+      measuring.stop();
+    } catch {
+      // Whatever went wrong there, the analyzer goes ahead.
+    }
     let timer: ReturnType<typeof setTimeout>;
     await Promise.race([measuring.left, new Promise((resolve) => (timer = setTimeout(resolve, MAKE_WAY_MS)))]);
     clearTimeout(timer!);

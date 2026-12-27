@@ -118,6 +118,7 @@ beforeEach(() => {
   keep.mockClear();
   useSyncRecords.setState({ records: new Map() });
   useKaraoke.setState({ on: false });
+  usePlayer.setState({ queue: [], index: 0 });
   useUi.setState({ fullScreen: false, sidePanel: 'lyrics', fullScreenPanel: null });
   showLyrics(A);
   play(A);
@@ -176,6 +177,25 @@ describe('a song is measured', () => {
     start();
     await wait(32_000);
     expect(measure.mock.calls[0]![0].wide).toBe(true);
+  });
+
+  describe("when the row is a music video's", () => {
+    const VIDEO_ROW = { videoId: A, title: 'T', artists: [], album: null, thumbnail: `https://i.ytimg.com/vi/${A}/hq720.jpg`, durationSec: LENGTH };
+    it.each<[string, { mode?: string; lyrics?: object; wide: boolean }]>([
+      ['in the wide search with words found by its name', { wide: true }],
+      ['in the plain one with words already moved to its time', { lyrics: { retimed: true }, wide: false }],
+      ['in the plain one while an addon plays the song', { mode: 'addon', wide: false }],
+      ['in the plain one with words YouTube gave for the video itself', { lyrics: { source: 'youtube-music' }, wide: false }],
+      ['in the wide one all the same when moved words are in doubt', { lyrics: { retimed: true, timingSuspect: true }, wide: true }],
+      ['in the wide one all the same when words are in doubt beside an addon', { mode: 'addon', lyrics: { timingSuspect: true }, wide: true }],
+    ])('%s', async (_name, { mode, lyrics, wide }) => {
+      usePlayer.setState({ queue: [{ track: VIDEO_ROW }] as never, index: 0 });
+      showLyrics(A, LINES, lyrics);
+      play(A, LENGTH, mode);
+      start();
+      await wait(32_000);
+      expect(measure.mock.calls[0]![0].wide).toBe(wide);
+    });
   });
 });
 
@@ -344,6 +364,20 @@ describe('songs begun in an hour', () => {
     expect(measure).toHaveBeenCalledTimes(limit + 1);
   });
 
+  it.each<[string, object]>([
+    ['cannot tell', { getBattery: undefined }],
+    ['refuses to tell', { getBattery: () => Promise.reject(new DOMException('no', 'NotAllowedError')) }],
+  ])('are 10, as on battery, where the browser %s', async (_name, nav) => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), nav));
+    start();
+    await listen(15);
+    expect(measure).toHaveBeenCalledTimes(10);
+    process.off('unhandledRejection', unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   it('follow the plug being pulled', async () => {
     start();
     await listen(12);
@@ -439,6 +473,20 @@ describe("AutoMix's analyzer", () => {
     await wait(1500);
     expect(world.workers[0]!.from - asked).toBeLessThan(1000);
     release();
+  });
+
+  it('goes ahead though telling the other to stop fails', async () => {
+    const release = modelGate.enter(() => {
+      throw new Error('stop');
+    })!;
+    const next = newSong();
+    request(next);
+    await wait(30_000);
+    expect(analyzer.statusOf(next)).toBe('done');
+    release();
+    const after = modelGate.enter(() => {});
+    expect(after).toBeInstanceOf(Function);
+    after!();
   });
 
   it('is rested with after a failure, for as long', async () => {

@@ -11,6 +11,13 @@ import type { Segment, VersionTimeMap } from '@/playback/versionSwitch';
  * video runs the other way, so it goes in as `map.inverted()`.
  */
 
+declare module '@/lyrics/repository' {
+  interface LyricsResult {
+    /** The times were a song's and are its music video's now. */
+    retimed?: boolean;
+  }
+}
+
 /** A moment of the song within [s]'s stretch, held to its edges, as video time. */
 const within = (s: Segment, songMs: number) => s.toStartMs + Math.min(Math.max(songMs - s.fromStartMs, 0), s.durationMs);
 
@@ -94,6 +101,7 @@ export function songLyricsOnVideoTime(result: LyricsResult, songToVideo: Version
   return {
     ...result,
     lines,
+    retimed: true,
     // It was the song's, and these are on the video's time now.
     matchedDurationSec: undefined,
     ttml: writeTtml(lines),

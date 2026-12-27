@@ -44,7 +44,7 @@ export interface Job {
   /** The lyrics as looked up, before any value is applied to them. */
   lines: readonly LyricLine[];
   lyricsId: string;
-  /** The lyrics may be far off: a music video, or times in doubt. */
+  /** The lyrics may be far off: times in doubt, or a song's own under its music video. */
   wide: boolean;
 }
 
@@ -92,8 +92,9 @@ function currentJob(): Job | null {
   // The queue's length is YouTube's, in whole seconds; the element's is exact, but its own sound's.
   const exact = playing === youtubeKey(trackId) ? (getAudio()?.duration ?? NaN) : NaN;
   const durationSec = Number.isFinite(exact) && exact > 0 ? exact : nowPlaying.durationSec;
-  const mayBeVideo = !!videoPair(queue[index]?.track ?? null, trackId, durationSec).throughSong;
-  return { trackId, durationSec, playing, lines: lyrics.lines, lyricsId, wide: !!lyrics.timingSuspect || mayBeVideo };
+  const only = lyrics.source === 'local' ? undefined : lyrics.source;
+  const mayBeVideo = !!videoPair(queue[index]?.track ?? null, trackId, durationSec, { only, songAudio: mode === 'addon' }).throughSong;
+  return { trackId, durationSec, playing, lines: lyrics.lines, lyricsId, wide: !!lyrics.timingSuspect || (mayBeVideo && !lyrics.retimed) };
 }
 
 /** Live, as the browser gives it. Null while unknown, which counts as running on it. */
@@ -108,6 +109,7 @@ function withinLimit(now: number): boolean {
 
 /** Starts watching what plays; returns what ends it, and any measurement with it. */
 export function startRunner<T>({ enabled, observing, measure, keep }: RunnerOptions<T>): () => void {
+  battery = null;
   void (navigator as { getBattery?: () => Promise<{ charging: boolean }> }).getBattery?.().then(
     (b) => (battery = b),
     () => {},

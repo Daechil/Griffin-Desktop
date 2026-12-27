@@ -43,6 +43,13 @@ function startObserving() {
 
 let observing = false;
 
+/** Songs are observed from the first call on, while Developer Stats are on; the calls after it change nothing. */
+export function observe() {
+  if (observing) return;
+  observing = true;
+  startObserving();
+}
+
 const VERDICTS: Record<AutoSync['kind'], I18nKey> = {
   constant: 'stats.measuredConstant',
   verified: 'stats.measuredVerified',
@@ -54,17 +61,12 @@ const seconds = (ms: number) => `${ms < 0 ? '-' : '+'}${(Math.abs(ms) / 1000).to
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 
 /**
- * What was measured of the song that plays, for the lyrics it has now. The
- * first time the stats are shown starts the observing, which then goes on
- * beside the docked lyrics too, where the stats are not.
+ * What was measured of the song that plays, for the lyrics it has now. Songs
+ * are observed beside the docked lyrics too, where these stats are not.
  */
 export function MeasureStats() {
   const t = useT();
-  useEffect(() => {
-    if (observing) return;
-    observing = true;
-    startObserving();
-  }, []);
+  useEffect(observe, []);
   const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? '');
   const auto = useSyncRecords((s) => s.records.get(videoId)?.auto);
   const here = useConnect((s) => !s.remote);

@@ -475,11 +475,12 @@ async function openGuideTab(relayUrl: string, opts: { blockPopups?: boolean } = 
   const popups: Array<{ closed: boolean; close(): void }> = [];
   const listeners = new Map<string, (event: unknown) => void>();
   const texts: Array<{ text: string; warn: boolean }> = [];
-  const page = { status, button, popups, texts, openCalls: 0, closeCalls: 0, failPosts: 0 };
+  const page = { status, button, popups, texts, openCalls: 0, opened: [] as string[], closeCalls: 0, failPosts: 0 };
   let tick: (() => void) | null = null;
   const windowStub = {
-    open: () => {
+    open: (url: string) => {
       page.openCalls++;
+      page.opened.push(url);
       if (opts.blockPopups) return null;
       const popup = {
         closed: false,
@@ -701,6 +702,21 @@ describe('guide tab page', () => {
     expect(tab.status.textContent).toContain('Tidal 인증을 마쳤어요');
     expect(tab.button.hidden).toBe(true);
     expect(tab.texts.filter((t) => t.warn)).toEqual([]);
+  });
+
+  it('keeps an address with markup in it inside the script, and opens it unchanged', async () => {
+    const abort = new AbortController();
+    const address = 'https://api.zarz.moe/v2/challenge?id=</script><script>window.close()</script><!--';
+    const attempt = await startAttempt({ signal: abort.signal, fetchChallenge: async () => address });
+    const html = await (await fetch(attempt.relayUrl)).text();
+    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html.match(/<\/script/g)).toHaveLength(1);
+    expect(html).toContain('\\u003c/script>');
+    const tab = await openGuideTab(attempt.relayUrl);
+    tab.click();
+    expect(tab.opened).toEqual([address]);
+    abort.abort();
+    await tab.runUntil(() => tab.closeCalls > 0);
   });
 
   it('still explains a popup that was closed before the check finished', async () => {

@@ -126,12 +126,13 @@ export async function measureSong(job: Job, signal: AbortSignal): Promise<AutoSy
     centersSec.forEach((center, i) => heard.set(center, { window: windows[i]!, source: sources[i]! }));
   };
   // Where the plain search listens is known beforehand: decoded once, by one worker.
-  const centers = wide ? [] : placeWindows(target, durationSec);
-  if (centers.length) await hear(centers);
+  const centersSec = wide ? undefined : placeWindows(target, durationSec);
+  if (centersSec?.length) await hear(centersSec);
   const result = await align({
     target,
     durationSec,
     wide,
+    centersSec,
     vocalsAt: async (center) => {
       if (!heard.has(center)) await hear([center]);
       return heard.get(center)!.window;

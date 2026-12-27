@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { line } from '@/lyrics/model';
-import { middlePlaces, phrasesAround, placeWindows, roomFor, testWindows, windowSecOf } from './spans';
+import { bestSet, middlePlaces, phrasesAround, placeWindows, roomFor, testWindows, windowSecOf } from './spans';
+import { random } from './synth';
 import { buildTarget, type Target } from './target';
 
 /** A 2 s line every [every] seconds, over each stretch. */
@@ -94,5 +95,77 @@ describe('a wide search', () => {
     expect(testWindows(t, 240, 10, 120, [60, 200])).toEqual([60, 200]);
     expect(testWindows(t, 240, 10, 120, [100, 119])).not.toContain(100);
     expect(testWindows(even(70), 70, 10, 35)).toEqual([]);
+  });
+});
+
+describe('the choice of places', () => {
+  type Zones = Parameters<typeof bestSet>[0];
+  /** Every combination there is, in the order the places are named: what the choice used to be made by. */
+  function tryAll(zones: Zones, apart: number) {
+    let best: Zones[number][number][] = [];
+    let bestPhrases = 0;
+    const pick = (zone: number, chosen: typeof best, phrases: number) => {
+      if (zone === zones.length) {
+        if (chosen.length > best.length || (chosen.length === best.length && phrases > bestPhrases)) [best, bestPhrases] = [chosen, phrases];
+        return;
+      }
+      for (const place of zones[zone]!) {
+        if (chosen.every((c) => Math.abs(c.at - place.at) >= apart - 1e-9)) pick(zone + 1, [...chosen, place], phrases + place.phrases);
+      }
+      pick(zone + 1, chosen, phrases);
+    };
+    pick(0, [], 0);
+    return best;
+  }
+
+  it('is the one that trying every combination makes, equals and missing places included', () => {
+    const next = random(41);
+    const shares = [[[0, 1]], [[0, 0.5], [0.5, 1]], [[0, 0.4], [0.35, 0.65], [0.6, 1]]];
+    const sizes = new Set<number>();
+    for (let i = 0; i < 3000; i++) {
+      // Past 650 s the zones overlap by more than a window, so a place of the first may come after one of the second.
+      const durationSec = [60, 90, 112, 150, 240, 700, 1800][i % 7]!;
+      const apart = 0.75 * Math.min(43.3, durationSec);
+      const kept = [0.05, 0.3, 1][i % 3]!;
+      const step = Math.max(1, durationSec / 40);
+      const zones = shares[Math.floor(3 * next())]!.map(([from, to]) => {
+        const places = [];
+        for (let at = from! * durationSec + step * next(); at <= to! * durationSec; at += step) {
+          if (next() < kept) places.push({ at, phrases: 4 + Math.floor(3 * next()) });
+        }
+        return places;
+      });
+      const chosen = bestSet(zones, apart);
+      expect(chosen).toEqual(tryAll(zones, apart));
+      sizes.add(chosen.length);
+    }
+    expect([...sizes].sort()).toEqual([0, 1, 2, 3]);
+  });
+
+  it('is the one for whole songs too, short and long', () => {
+    for (const [durationSec, every] of [[95, 4], [200, 3], [431, 7], [900, 5]] as const) {
+      const t = lyrics(durationSec, [3, durationSec * 0.3, every], [durationSec * 0.36, durationSec * 0.7, every + 2], [durationSec * 0.75, durationSec, every]);
+      const at = placeWindows(t, durationSec);
+      const inWindow = (c: number) => phrasesAround(t, c, 43.3);
+      expect(at).toHaveLength(roomFor(t, durationSec));
+      // Nothing one second away from a chosen place, and as far from the others, has more.
+      at.forEach((c, i) => {
+        for (const other of [c - 1, c + 1]) {
+          const zone = at.length === 3 ? [[0, 0.4], [0.35, 0.65], [0.6, 1]][i]! : [[0, 0.5], [0.5, 1]][i]!;
+          const inside = other >= Math.max(21.65, zone[0]! * durationSec) && other <= Math.min(durationSec - 21.65, zone[1]! * durationSec);
+          if (inside && at.every((o, k) => k === i || Math.abs(o - other) >= 0.75 * 43.3)) expect(inWindow(other)).toBeLessThanOrEqual(inWindow(c));
+        }
+      });
+    }
+  });
+
+  it.each([900, 1800, 3600])('of a song of %d s holds nothing up: under 10 ms', (durationSec) => {
+    const t = even(durationSec);
+    const took = Array.from({ length: 8 }, () => {
+      const from = performance.now();
+      expect(placeWindows(t, durationSec)).toHaveLength(3);
+      return performance.now() - from;
+    });
+    expect(Math.min(...took)).toBeLessThan(10);
   });
 });

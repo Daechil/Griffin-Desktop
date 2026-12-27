@@ -276,6 +276,8 @@ export interface AlignRequest {
   durationSec: number;
   /** The vocals of the window around a moment; null when they cannot be had. Costs two runs of the model. */
   vocalsAt: (centerSec: number) => Promise<VocalWindow | null>;
+  /** What placeWindows says for this song, where it was asked already. */
+  centersSec?: readonly number[];
   /** Look up to 45 s away: a video without a map, or lyrics whose times are doubtful. */
   wide?: boolean;
   /** 1 for a sound of which only the beginning can be had. */
@@ -295,7 +297,7 @@ const GUESSES_APART_SEC = 2;
 export async function align(request: AlignRequest): Promise<SongResult> {
   const { target, durationSec, vocalsAt, wide = false, maxWindows, biasSec = 0 } = request;
   if (wide) return alignWide(request);
-  const centers = placeWindows(target, durationSec, maxWindows);
+  const centers = request.centersSec ?? placeWindows(target, durationSec, maxWindows);
   const windowSec = windowSecOf(durationSec);
   const reach = frameOf(NEAR_SEC);
   const readings: WindowReading[] = [];

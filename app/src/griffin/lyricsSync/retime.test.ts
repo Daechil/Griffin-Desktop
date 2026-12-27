@@ -123,6 +123,10 @@ describe('song time → video time: a whole result', () => {
     expect(moved).toMatchObject({ rawFormat: 'ttml', synced: true, wordSynced: true, source: 'better-lyrics' });
   });
 
+  it('says that its times were moved', () => {
+    expect(songLyricsOnVideoTime(result(), songToVideo([0, 12, 200]))!.retimed).toBe(true);
+  });
+
   it('no longer states the song’s length: the words are the video’s now', () => {
     expect(songLyricsOnVideoTime(result(), songToVideo([0, 12, 200]))!.matchedDurationSec).toBeUndefined();
   });

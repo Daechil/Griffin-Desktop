@@ -32,7 +32,8 @@ vi.mock('idb', () => ({
     delete: async () => {},
   }),
 }));
-vi.mock('@/lyrics/useLyrics', () => ({ useLyrics: () => lyrics }));
+vi.mock('@/lyrics/useLyrics', async (original) => ({ ...(await original<object>()), useLyrics: () => lyrics }));
+vi.mock('@uimaxbai/am-lyrics/am-lyrics.js', () => ({}));
 
 import { setLocale } from '@/i18n';
 import { queryClient } from '@/lib/queryClient';
@@ -154,6 +155,18 @@ const statsOn = (showNerdStats = true) => act(() => usePlayer.setState({ showNer
 const shown = () => [...host.querySelectorAll<HTMLElement>('[data-testid="nerd-stats-measured"]')].map((e) => e.textContent!);
 
 describe('observing', () => {
+  // The first test here: no stats were on screen in this file yet. All a panel does is load its views.
+  it('needs no full-screen player: the setting and the docked lyrics are enough', async () => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    await import('@/shell/LyricsPanel');
+    useUi.setState({ fullScreen: false, sidePanel: 'lyrics' });
+    statsOn();
+    await wait(60_000);
+    expect(songRecord(ID)?.auto?.state).toBe('recorded');
+    expect(fetchTrackAudio).toHaveBeenCalledTimes(1);
+  });
+
   it('never happens with Developer Stats off: nothing is fetched, run, or written down', async () => {
     await wait(180_000);
     expect(fetchTrackAudio).not.toHaveBeenCalled();
@@ -183,6 +196,27 @@ describe('observing', () => {
     useUi.setState({ fullScreen: false, sidePanel: 'lyrics' });
     await wait(60_000);
     expect(songRecord(ID)?.auto?.state).toBe('recorded');
+  });
+
+  it('leaves no timer and no second observer behind, however often it is switched or drawn', async () => {
+    const began = vi.spyOn(globalThis, 'setInterval');
+    const ended = vi.spyOn(globalThis, 'clearInterval');
+    /** The runners at work: each has one interval. */
+    const running = () => {
+      const over = new Set(ended.mock.calls.map(([timer]) => timer));
+      return began.mock.results.filter(({ value }, i) => began.mock.calls[i]![1] === 500 && !over.has(value)).length;
+    };
+    for (let i = 0; i < 20; i++) {
+      statsOn();
+      act(() => root.render(null));
+      statsOn(false);
+    }
+    expect(running()).toBe(0);
+    statsOn();
+    expect(running()).toBe(1);
+    await wait(60_000);
+    expect(world.workers).toHaveLength(1);
+    expect(fetchTrackAudio).toHaveBeenCalledTimes(1);
   });
 
   it.each<[string, () => void]>([

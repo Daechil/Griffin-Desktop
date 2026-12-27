@@ -5,9 +5,14 @@ import { endMs, isGap, type LyricLine, type LyricWord } from '@/lyrics/model';
 import { adjustedLyricsPositionMs, adjustedLyricsSeekTargetSec } from '@/lyrics/settings';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
 import { useT } from '@/i18n';
+import { observe } from '@/griffin/lyricsSync/MeasureStats';
 import { useEffectiveOffset } from '@/griffin/lyricsSync/useEffectiveOffset';
 import { furiganaSegments, type FuriganaSegment } from './furigana';
 import type { GriffinLineOverlay, SubLineSize } from './types';
+
+// Every lyrics panel loads this file, whichever view it draws, and only songs with one open are measured:
+// Developer Stats need not have been on screen. Later, so that every module it leans on is there.
+queueMicrotask(observe);
 
 declare module 'react' {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -448,6 +453,7 @@ export function GriffinLyricsView({
         manualScrollUntilRef.current = performance.now() + 4_000;
       }}
       onTouchMove={takeScroll}
+      onPointerDown={takeScroll}
       onKeyDown={takeScroll}
     >
       {(statusMessage || engineBadge || loading) && (

@@ -218,6 +218,16 @@ describe('a menu open over the translated lyrics', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('takes a scroll for the listener’s own once they hold the scroll bar', async () => {
+    heard.sec = 14.4;
+    await open();
+    frame(120);
+    expect(view().hasAttribute('data-auto-scroll')).toBe(true);
+    // Pressing the bar is a pointer event on the list itself: no wheel, touch or key comes with it.
+    act(() => void view().dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    expect(view().hasAttribute('data-auto-scroll')).toBe(false);
+  });
+
   it('still closes when something else is scrolled', async () => {
     heard.sec = 14.4;
     await open();

@@ -148,7 +148,8 @@ function verifyPageHtml(label: string, challengeUrl: string, token: string, page
   const title = desktopT(locale, 'lossless.pageTitle', { label });
   const start = desktopT(locale, 'lossless.pageStart', { appName });
   const startBtn = desktopT(locale, 'lossless.pageStartBtn');
-  const js = (value: string) => JSON.stringify(value);
+  // Escaped, so that no value can end the script it stands in.
+  const js = (value: string) => JSON.stringify(value).replace(/</g, '\\u003c');
   const openBtn = js(desktopT(locale, 'lossless.pageOpenBtn'));
   const end = (outcome: LoopbackOutcome, warn: boolean, closeAfterMs: number) =>
     `${outcome}:[${js(outcomeText(outcome, label, locale))},${warn},${closeAfterMs}]`;

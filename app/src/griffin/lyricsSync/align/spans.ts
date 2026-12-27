@@ -44,16 +44,20 @@ export function phrasesAround(target: Target, centerSec: number, windowSec: numb
   return target.phraseStartsSec.filter((s) => s >= from && s < from + windowSec).length;
 }
 
-/** The same, or 0 where the lyrics around it are too few or too full to be told apart. */
-function usefulPhrases(target: Target, centerSec: number, windowSec: number): number {
-  const phrases = phrasesAround(target, centerSec, windowSec);
-  if (phrases < MIN_PHRASES) return 0;
-  const from = frameOf(centerSec - windowSec / 2);
+/** The same for one place after another, or 0 where the lyrics around it are too few or too full to be told apart. */
+function usefulPhrases(target: Target, windowSec: number): (centerSec: number) => number {
+  /** How many frames are sung before each. */
+  const sungBefore = new Uint32Array(target.frames + 1);
+  for (let f = 0; f < target.frames; f++) sungBefore[f + 1] = sungBefore[f]! + target.sung[f]!;
+  const inSong = (frame: number) => Math.min(target.frames, Math.max(0, frame));
   const length = frameOf(windowSec);
-  let sung = 0;
-  for (let f = Math.max(0, from); f < Math.min(target.frames, from + length); f++) sung += target.sung[f]!;
-  const share = sung / length;
-  return share >= SUNG_SHARE_MIN && share <= SUNG_SHARE_MAX ? phrases : 0;
+  return (centerSec) => {
+    const from = frameOf(centerSec - windowSec / 2);
+    const share = (sungBefore[inSong(from + length)]! - sungBefore[inSong(from)]!) / length;
+    if (share < SUNG_SHARE_MIN || share > SUNG_SHARE_MAX) return 0;
+    const phrases = phrasesAround(target, centerSec, windowSec);
+    return phrases < MIN_PHRASES ? 0 : phrases;
+  };
 }
 
 /** Every second from one end to the other, both ends and [extra] included, in order. */
@@ -70,34 +74,79 @@ interface Place {
   phrases: number;
 }
 
-/** One place from each zone or none, far enough apart: as many as can be, then the most phrases, then the earliest. */
-function bestSet(zones: readonly (readonly Place[])[], apart: number): Place[] {
-  let best: Place[] = [];
+/** The first place with the most phrases of those before each index, and of those from it on. */
+function bestSides(places: readonly Place[]) {
+  const before: (number | null)[] = [null];
+  const from: (number | null)[] = Array.from({ length: places.length + 1 }, () => null);
+  const phrases = (i: number | null) => (i === null ? 0 : places[i]!.phrases);
+  places.forEach((p, i) => before.push(p.phrases > phrases(before[i]!) ? i : before[i]!));
+  for (let i = places.length - 1; i >= 0; i--) from[i] = places[i]!.phrases >= phrases(from[i + 1]!) ? i : from[i + 1]!;
+  return { before, from };
+}
+
+/** For each of [places], the best of [others] far enough from it on either side; both are in order, so one pass finds them all. */
+function partners(places: readonly Place[], others: readonly Place[], apart: number): (number | null)[] {
+  const { before, from } = bestSides(others);
+  let left = 0;
+  let right = 0;
+  return places.map(({ at }) => {
+    while (left < others.length && at - others[left]!.at >= apart - EPS) left++;
+    while (right < others.length && others[right]!.at - at < apart - EPS) right++;
+    const [a, b] = [before[left]!, from[right]!];
+    return a === null || (b !== null && others[b]!.phrases > others[a]!.phrases) ? b : a;
+  });
+}
+
+/**
+ * One place from each zone or none, far enough apart: as many as can be, then
+ * the most phrases, then the earliest. Each zone's places are in order, and
+ * there are three zones at most, laid out as in [ZONES]: the first and the last
+ * are then never too near each other once both are far enough from the middle.
+ */
+export function bestSet(zones: readonly (readonly Place[])[], apart: number): Place[] {
+  /** By zone, the index of the place; null leaves the zone out, which comes after all its places. */
+  type Choice = (number | null)[];
+  let best: Choice = zones.map(() => null);
+  let bestCount = 0;
   let bestPhrases = 0;
-  const pick = (zone: number, chosen: Place[], phrases: number) => {
-    if (zone === zones.length) {
-      if (chosen.length > best.length || (chosen.length === best.length && phrases > bestPhrases)) {
-        best = chosen;
-        bestPhrases = phrases;
-      }
-      return;
+  const offer = (choice: Choice) => {
+    let count = 0;
+    let phrases = 0;
+    choice.forEach((i, zone) => {
+      if (i === null) return;
+      count++;
+      phrases += zones[zone]![i]!.phrases;
+    });
+    let order = bestCount - count || bestPhrases - phrases;
+    for (let zone = 0; !order && zone < zones.length; zone++) {
+      if (choice[zone] !== best[zone]) order = (choice[zone] ?? Infinity) - (best[zone] ?? Infinity);
     }
-    for (const place of zones[zone]!) {
-      if (chosen.every((c) => Math.abs(c.at - place.at) >= apart - EPS)) pick(zone + 1, [...chosen, place], phrases + place.phrases);
-    }
-    pick(zone + 1, chosen, phrases);
+    if (order < 0) [best, bestCount, bestPhrases] = [choice, count, phrases];
   };
-  pick(0, [], 0);
-  return best;
+  const only = (chosen: Record<number, number | null>): Choice => zones.map((_, zone) => chosen[zone] ?? null);
+
+  zones.forEach((places, zone) => {
+    offer(only({ [zone]: bestSides(places).from[0]! }));
+    for (let later = zone + 1; later < zones.length; later++) {
+      partners(places, zones[later]!, apart).forEach((partner, i) => offer(only({ [zone]: i, [later]: partner })));
+    }
+  });
+  if (zones.length === 3) {
+    const [first, middle, last] = zones as [readonly Place[], readonly Place[], readonly Place[]];
+    const [before, after] = [partners(middle, first, apart), partners(middle, last, apart)];
+    middle.forEach((_, i) => offer([before[i]!, i, after[i]!]));
+  }
+  return best.flatMap((i, zone) => (i === null ? [] : [zones[zone]![i]!]));
 }
 
 /** The middles of the windows to hear. Their number is what the song is judged by (K). */
 export function placeWindows(target: Target, durationSec: number, atMost?: number): number[] {
   const room = roomFor(target, durationSec, atMost);
   const windowSec = windowSecOf(durationSec);
+  const useful = usefulPhrases(target, windowSec);
   const zones = (ZONES[room] ?? []).map(([from, to]) =>
     placesIn(Math.max(from * durationSec, windowSec / 2), Math.min(to * durationSec, durationSec - windowSec / 2), [durationSec / 2])
-      .map((at) => ({ at, phrases: usefulPhrases(target, at, windowSec) }))
+      .map((at) => ({ at, phrases: useful(at) }))
       .filter((p) => p.phrases > 0),
   );
   return bestSet(zones, apartSecOf(durationSec)).map((p) => p.at);
@@ -124,16 +173,17 @@ export function testWindows(target: Target, durationSec: number, offsetSec: numb
   const apart = apartSecOf(durationSec);
   const first = windowSec / 2;
   const last = durationSec - windowSec / 2;
+  const useful = usefulPhrases(target, windowSec);
   const usable = (at: number) => at >= first - EPS && at <= last + EPS && Math.abs(at - middleSec) >= apart - EPS;
   const places = ([from, to]: Zone): Place[] =>
     placesIn(from * durationSec, to * durationSec, [first, last, middleSec - apart, middleSec + apart].map((at) => at - offsetSec))
-      .map((lyricsAt) => ({ at: lyricsAt + offsetSec, phrases: usefulPhrases(target, lyricsAt, windowSec) }))
+      .map((lyricsAt) => ({ at: lyricsAt + offsetSec, phrases: useful(lyricsAt) }))
       .filter((p) => usable(p.at) && p.phrases > 0);
   const again = ([from, to]: Zone): Place[] =>
     heard
       .map((at) => ({ at, lyricsAt: at - offsetSec }))
       .filter(({ at, lyricsAt }) => usable(at) && lyricsAt >= from * durationSec - EPS && lyricsAt <= to * durationSec + EPS)
-      .map(({ at, lyricsAt }) => ({ at, phrases: usefulPhrases(target, lyricsAt, windowSec) }))
+      .map(({ at, lyricsAt }) => ({ at, phrases: useful(lyricsAt) }))
       .filter((p) => p.phrases > 0)
       .sort((a, b) => a.at - b.at);
   const zones = [ZONES[room]![0]!, ZONES[room]!.at(-1)!].map((zone) => {
