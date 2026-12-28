@@ -389,14 +389,14 @@ export async function lrclib(q: LyricsQuery): Promise<Parsed | null> {
   const secs = Math.floor(q.durationMs / 1000);
   const exact = json<{ syncedLyrics?: string }>(
     await lyricsGet(urlWith('https://lrclib.net/api/get', { track_name: title, artist_name: artist, duration: secs })),
-  )?.syncedLyrics;
-  let synced = exact;
+  );
+  const synced = exact?.syncedLyrics; // GRIFFIN: [exact] whole, for its length
   if (!synced) {
     const hits = json<{ syncedLyrics?: string; duration?: number }[]>(await lyricsGet(urlWith('https://lrclib.net/api/search', { track_name: title, artist_name: artist })));
     const hit = match.nearestSong((hits ?? []).filter((h) => h.syncedLyrics?.trim()), q); // GRIFFIN: of this song's own entries
     return hit ? match.withCut(fromLines(parseLrc(hit.syncedLyrics!), hit.syncedLyrics), hit, q) : null;
   }
-  return synced ? fromLines(parseLrc(synced), synced) : null;
+  return match.withCut(fromLines(parseLrc(synced), synced), exact!, q); // GRIFFIN: with its length
 }
 
 // ---- Genius (Genius.kt) ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import { getAudio, isRemote, usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { roomFor } from './align/spans';
 import { buildTarget } from './align/target';
+import { MAX_SONG_SEC } from './align/whole';
 import { useAudioIdentity, youtubeKey } from './audioIdentity';
 import { lyricsIdOf } from './lyricsId';
 import { modelGate } from './modelGate';
@@ -177,8 +178,8 @@ export function startRunner<T>({ enabled, observing, measure, keep }: RunnerOpti
     if (!job || !(job.durationSec > 0) || (play.tries.get(job.lyricsId) ?? 0) >= MAX_TRIES) return;
     if (!isDue(songRecord(trackId), trackId, job.lyricsId, observing)) return;
     const target = buildTarget(job.lines, job.durationSec);
-    if (!target || !roomFor(target, job.durationSec)) {
-      play.tries.set(job.lyricsId, MAX_TRIES); // too short, or too few lines: that will not change
+    if (!target || !roomFor(target, job.durationSec) || job.durationSec > MAX_SONG_SEC) {
+      play.tries.set(job.lyricsId, MAX_TRIES); // too short, too long, or too few lines: that will not change
       return;
     }
     void run(job);

@@ -17,6 +17,8 @@ const { world, fetchTrackAudio } = vi.hoisted(() => {
     analyses: new Map<string, unknown>(),
     origins: new Map<string, unknown>(),
     truncated: false,
+    /** Whether what a worker answers cannot be read back. */
+    unreadable: false,
     model: null as null | ((left: Float32Array, right: Float32Array) => Promise<Float32Array | null>),
     workers: [] as { name: string; asked: number; ended: boolean }[],
     decodedAt: [] as number[],
@@ -64,13 +66,14 @@ import { storedVocals, youtubeVocals, type VocalRequest } from './vocalSource';
 class FakeWorker {
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onerror: ((e: { message: string }) => void) | null = null;
+  onmessageerror: (() => void) | null = null;
   readonly log: (typeof world.workers)[number];
   constructor(url: URL) {
     world.workers.push((this.log = { name: /([\w.]+)\.ts/.exec(String(url))![1]!, asked: 0, ended: false }));
   }
   postMessage(message: any) {
     this.log.asked++;
-    const answer = (data: unknown) => void (this.log.ended || this.onmessage?.({ data }));
+    const answer = (data: unknown) => void (this.log.ended || (world.unreadable ? this.onmessageerror?.() : this.onmessage?.({ data })));
     if (this.log.name === 'vocal.worker') void runVocalWorker(message, answer);
     else if (this.log.name === 'analysis.worker') answer({ type: 'result', result: { vocals: [], gridConfidence: 0, energyCurve: LOUD } });
     else
@@ -116,6 +119,7 @@ beforeEach(() => {
   for (const kept of [world.songs, world.downloads, world.analyses, world.origins]) kept.clear();
   world.songs.set(1, YOUTUBE).set(2, FLAC);
   world.truncated = false;
+  world.unreadable = false;
   world.model = null;
   world.workers = [];
   world.decodedAt = [];
@@ -263,6 +267,58 @@ describe('vocals worked out anew', () => {
     world.model = model;
     await expect(youtubeVocals(request(newId()), signal())).rejects.toThrow();
     expect(world.workers).toEqual([{ name: 'vocal.worker', asked: 1, ended: true }]);
+  });
+
+  it('end the worker when its answer cannot be read, rather than wait for ever', async () => {
+    world.unreadable = true;
+    await expect(youtubeVocals(request(newId()), signal())).rejects.toThrow('could not be read');
+    expect(world.workers).toEqual([{ name: 'vocal.worker', asked: 1, ended: true }]);
+  });
+
+  describe('let the decoded song go once the song is left', () => {
+    const tasks = async (count: number) => {
+      for (let i = 0; i < count; i++) await new Promise((resolve) => setTimeout(resolve));
+    };
+    /** The song, telling of each piece that is cut out of it. */
+    const watched = (onCut: () => void) => {
+      const pcm = YOUTUBE.subarray(0);
+      const cut = vi.fn((from?: number, to?: number) => {
+        onCut();
+        return YOUTUBE.subarray(from, to);
+      });
+      world.songs.set(1, Object.assign(pcm, { subarray: cut }));
+      return cut;
+    };
+    const centersSec = [22, 60, 100, 140, 178];
+
+    it('with no further window cut out', async () => {
+      const leaving = new AbortController();
+      const cut = watched(() => leaving.abort());
+      await expect(youtubeVocals(request(newId(), { centersSec }), leaving.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      await tasks(20);
+      expect(cut).toHaveBeenCalledTimes(4); // both sides of the first window's two runs
+      expect(world.workers).toEqual([]);
+    });
+
+    it('with none at all, if it was still being decoded', async () => {
+      const cut = watched(() => {});
+      const leaving = new AbortController();
+      const decode = OfflineAudioContext.prototype.decodeAudioData;
+      let decoded = () => {};
+      vi.spyOn(OfflineAudioContext.prototype, 'decodeAudioData').mockImplementation(async function (this: OfflineAudioContext, ...args) {
+        await new Promise<void>((resolve) => (decoded = resolve));
+        return decode.apply(this, args);
+      });
+      const work = youtubeVocals(request(newId(), { centersSec }), leaving.signal);
+      const refused = expect(work).rejects.toMatchObject({ name: 'AbortError' });
+      await tasks(3);
+      leaving.abort();
+      await refused;
+      decoded();
+      await tasks(20);
+      expect(world.decodedAt).toEqual([SR]);
+      expect(cut).not.toHaveBeenCalled();
+    });
   });
 
   it('stop at once when the song is left: while the model runs, and before it starts', async () => {

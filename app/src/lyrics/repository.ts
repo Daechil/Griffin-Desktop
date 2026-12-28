@@ -12,7 +12,7 @@ import { forCrossCatalogue } from '@/griffin/originalNames';
 import { useDownloads } from '@/playback/downloadedStore';
 import { betterOf, heldToLength, isRight, judged } from '@/griffin/lyrics/lyricsFit'; // GRIFFIN: words timed to another cut
 import { vouchedIsrc } from '@/griffin/lyrics/providerMatch'; // GRIFFIN
-import { crossChecked } from '@/griffin/lyrics/lyricsCrossCheck'; // GRIFFIN: words of no stated length
+import { crossCheck } from '@/griffin/lyrics/lyricsCrossCheck'; // GRIFFIN: words of no stated length
 
 /**
  * Where the player gets its lyrics: a port of LyricsRepository.kt.
@@ -241,13 +241,16 @@ export async function lookupLyrics(
 
     // Genius starts lazily: only if it's reached.
     const racing = sequence.map((source) => ({ source, job: source === 'genius' ? null : run(source) }));
+    const crossChecked = crossCheck(racing, track.durationMs); // GRIFFIN: held to the others
+    let doubtful: LyricsResult | null = null; // GRIFFIN: with its mark, for when there is nothing else
     let lineSynced: LyricsResult | null = null;
     let plain: LyricsResult | null = null;
     let foundWinner: LyricsResult | null = null;
     for (const entry of racing) {
       if (entry.source === 'genius' && (lineSynced || plain)) continue;
-      const found = await crossChecked(await (entry.job ?? run(entry.source)), racing, track.durationMs); // GRIFFIN: held to the others
-      if (!found || found.timingSuspect) continue; // GRIFFIN: doubtful words come last
+      const found = await crossChecked(await (entry.job ?? run(entry.source))); // GRIFFIN
+      if (found?.timingSuspect) doubtful ??= found; // GRIFFIN: doubtful words come last
+      if (!found || found.timingSuspect) continue; // GRIFFIN
       if (found.wordSynced) {
         foundWinner = found;
         break;
@@ -259,7 +262,7 @@ export async function lookupLyrics(
       if (found.synced) lineSynced ??= found;
       else plain ??= found;
     }
-    return foundWinner ?? lineSynced ?? plain ?? (await Promise.all(racing.map((e) => e.job))).find((r) => r) ?? null; // GRIFFIN
+    return foundWinner ?? lineSynced ?? plain ?? doubtful; // GRIFFIN
   };
 
   let winner = (await track.throughSong?.((song) => lookupLyrics(song, { only, ignoreLocal: true, onSource }))) ?? (await runPass(track.title, track.artist)); // GRIFFIN: the video's paired song first

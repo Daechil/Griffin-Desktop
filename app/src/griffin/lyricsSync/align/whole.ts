@@ -49,8 +49,11 @@ export interface WholeRequest {
 
 // ---- What is heard --------------------------------------------------------------------------
 
-/** Decoding a longer song takes over 400 MB for a moment, and a computer that plays music should not have to give that. */
-const MAX_SONG_SEC = 420;
+/**
+ * Decoding a longer song takes over 400 MB for a moment, and a computer that plays music should not have to give that.
+ * A wide search decodes all of the song as well, so runner.ts begins neither past this.
+ */
+export const MAX_SONG_SEC = 420;
 
 /** The middles of the stretches a song is heard in, from its start to its end. */
 export function stretches(durationSec: number): number[] {
@@ -68,10 +71,13 @@ export interface Joined {
   seams: number[];
 }
 
+/** The level of what was not heard, or is no number. */
+const SILENCE_DB = -120;
+
 /** One curve for the song from its stretches in order. Where two overlap, the later takes over in the middle. */
 export function joined(windows: readonly (VocalWindow | null)[], durationSec: number): Joined {
   const frames = frameOf(durationSec);
-  const out: Joined = { vocals: new Float64Array(frames), levelDb: new Float64Array(frames).fill(-120), heard: new Uint8Array(frames), seams: [] };
+  const out: Joined = { vocals: new Float64Array(frames), levelDb: new Float64Array(frames).fill(SILENCE_DB), heard: new Uint8Array(frames), seams: [] };
   let end = 0;
   for (const w of windows) {
     if (!w?.vocals.length) continue;
@@ -82,7 +88,8 @@ export function joined(windows: readonly (VocalWindow | null)[], durationSec: nu
     for (let f = from; f < Math.min(end, frames); f++) {
       const vocal = w.vocals[f - w.startFrame]!;
       out.vocals[f] = Number.isFinite(vocal) ? Math.min(1, Math.max(0, vocal)) : 0;
-      out.levelDb[f] = w.levelDb[f - w.startFrame]!;
+      const level = w.levelDb[f - w.startFrame]!;
+      out.levelDb[f] = Number.isFinite(level) ? level : SILENCE_DB;
       out.heard[f] = 1;
     }
   }

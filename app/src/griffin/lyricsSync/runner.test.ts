@@ -216,6 +216,8 @@ describe('nothing is begun', () => {
     ['for fewer than six sung lines', () => showLyrics(A, LINES.slice(0, 5))],
     ['for a song under 30 s', () => play(A, 29)],
     ['for a song of unknown length', () => play(A, 0)],
+    ['for a song over 7 minutes', () => play(A, 421)],
+    ['for one whose times are in doubt either', () => (play(A, 421), showLyrics(A, LINES, { timingSuspect: true }))],
     ['for a file on this computer', () => play(A, LENGTH, 'local')],
     ['for a song that is no YouTube video', () => (showLyrics('disk:1'), play('disk:1'))],
     ['while the song is still loading', () => usePlayer.setState((s) => ({ nowPlaying: { ...s.nowPlaying!, stream: null } }))],
@@ -390,6 +392,19 @@ describe('songs begun in an hour', () => {
     expect(withinLimit(Date.now())).toBe(true);
     charging = false; // the one it knows is live
     expect(withinLimit(Date.now())).toBe(false);
+  });
+
+  it('do not count one over 7 minutes, which is never begun', async () => {
+    charging = false;
+    start();
+    for (let i = 0; i < 12; i++) {
+      const id = newSong();
+      showLyrics(id, LINES, { timingSuspect: i % 2 > 0 });
+      play(id, 421);
+      await wait(40_000);
+    }
+    await listen(10);
+    expect(measure).toHaveBeenCalledTimes(10);
   });
 
   it('follow the plug being pulled', async () => {

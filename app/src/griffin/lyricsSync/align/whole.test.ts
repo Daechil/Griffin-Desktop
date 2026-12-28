@@ -114,6 +114,17 @@ describe('what is not answered', () => {
   });
 });
 
+it('a level that is no number counts as silence, and spoils nothing around it', async () => {
+  const song = songOf(1);
+  const curve = curveOf(song, DURATION, 0, 101);
+  const broken = curve.levelDb.map((db, f) => (f % 500 === 250 ? [NaN, Infinity, -Infinity][(f / 250) % 3]! : db));
+  const frames = joined([{ startFrame: 0, vocals: [0.5, 0.5, 0.5, 0.5], levelDb: [-20, NaN, Infinity, -Infinity], seams: [] }], 4 * HOP_SEC);
+  expect(Array.from(frames.levelDb)).toEqual([-20, -120, -120, -120]);
+  const result = await alignWhole({ lines: lyricsOf(song, 'word', { seed: 1 }), durationSec: DURATION, biasSec: 0, vocalsAt: hear({ ...curve, levelDb: broken }) });
+  expect(result).toMatchObject({ kind: 'verified' });
+  expect(result.readings.flatMap((r) => [r.score, r.rival, r.ratio, r.prominence, r.gain]).every(Number.isFinite)).toBe(true);
+});
+
 describe('the stretches a song is heard in', () => {
   it('leave no gap', () => {
     for (const sec of [30, 43.3, 60, 200, 420]) {

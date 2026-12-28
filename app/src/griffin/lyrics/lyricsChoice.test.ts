@@ -29,6 +29,17 @@ vi.mock('@/griffin/originalNames', () => ({
     return null;
   },
 }));
+/** Whom the comparison doubts whatever the others say. */
+const doubts = vi.hoisted(() => [] as string[]);
+vi.mock('./lyricsCrossCheck', async (original) => {
+  const { crossCheck } = await original<typeof import('./lyricsCrossCheck')>();
+  return {
+    crossCheck: (...given: Parameters<typeof crossCheck>): ReturnType<typeof crossCheck> => {
+      const check = crossCheck(...given);
+      return async (found) => (found && doubts.includes(found.source) ? { ...found, timingSuspect: true } : check(found));
+    },
+  };
+});
 
 const { forgetLyrics, lookupLyrics, setPeerLyrics, sharedResult } = await import('@/lyrics/repository');
 const { useLyricsSettings } = await import('@/lyrics/settings');
@@ -42,6 +53,7 @@ const order = (...ids: string[]) => useLyricsSettings.setState({ order: ids as n
 beforeEach(() => {
   for (const name of Object.keys(answers)) delete answers[name];
   asked.length = 0;
+  doubts.length = 0;
   saved.lrc = null;
   names.others = [];
   names.tried = 0;
@@ -125,8 +137,35 @@ describe('words without a stated length, off from all the others', () => {
   it('give way also while syllables are preferred', async () => {
     useLyricsSettings.setState({ preferSyllables: true });
     answers.lyricsPlus = () => ({ lines: bySyllable(-17_000), ttml: null });
-    answers.lrclib = () => ({ lines: sung(0), ttml: null });
+    answers.lrclib = () => ({ lines: sung(0), ttml: null, matchedDurationSec: 200 });
     expect((await lookupLyrics(track))?.source).toBe('lrclib');
+  });
+
+  it('keep their mark when they are all that is left', async () => {
+    doubts.push('lyrics-plus', 'better-lyrics-portato');
+    answers.lyricsPlus = () => ({ lines: bySyllable(0), ttml: null });
+    answers.betterLyricsPortato = () => ({ lines: sung(0), ttml: null });
+    expect(await lookupLyrics(track)).toMatchObject({ source: 'lyrics-plus', timingSuspect: true });
+    // Other names are tried then, as with any doubtful words.
+    expect(names.tried).toBe(1);
+  });
+
+  it('hold a lookup up for 3 s in all, however many wait for a slow provider', async () => {
+    vi.useFakeTimers();
+    try {
+      order('lyrics-plus', 'better-lyrics-portato', 'unison', 'lrclib', 'kugou');
+      answers.lyricsPlus = answers.betterLyricsPortato = answers.unison = () => ({ lines: bySyllable(-17_000), ttml: null });
+      answers.lrclib = () => ({ lines: sung(0), ttml: null, matchedDurationSec: 200 });
+      answers.kugou = () => new Promise(() => {});
+      let found: Awaited<ReturnType<typeof lookupLyrics>> | undefined;
+      void lookupLyrics(track).then((r) => (found = r));
+      await vi.advanceTimersByTimeAsync(2990);
+      expect(found).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(found?.source).toBe('lrclib');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stay word by word when the others are near, few or none', async () => {

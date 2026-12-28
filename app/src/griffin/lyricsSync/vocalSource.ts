@@ -166,11 +166,13 @@ function unpacked(sound: Int16Array): Float32Array<ArrayBuffer> {
 /**
  * The stretches of sound the model reads for each window. A function of its
  * own so that the whole decoded song (~85 MB) is out of scope, and collectable,
- * before the model runs.
+ * before the model runs. Decoding cannot be stopped, but nothing is done with
+ * the song once [signal] is aborted.
  */
-async function cutOut(audio: TrackAudio, centersSec: readonly number[], durationSec: number) {
+async function cutOut(audio: TrackAudio, centersSec: readonly number[], durationSec: number, signal: AbortSignal) {
   const context = new OfflineAudioContext({ numberOfChannels: 1, length: 1, sampleRate: VOCAL_SR });
   const buffer = await context.decodeAudioData(audio.bytes.slice(0)); // decoding takes the bytes away, and they may be the analyzer's
+  signal.throwIfAborted();
   const left = buffer.getChannelData(0);
   const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
   const frames = Math.floor(buffer.length / HOP) + 1;
@@ -188,6 +190,7 @@ async function cutOut(audio: TrackAudio, centersSec: readonly number[], duration
   for (const centerSec of centersSec) {
     cuts.push(cutAt(centerSec));
     await nextTask(); // a whole song's cuts in one go would hold up the page
+    signal.throwIfAborted();
   }
   return cuts;
 }
@@ -195,7 +198,7 @@ async function cutOut(audio: TrackAudio, centersSec: readonly number[], duration
 /** The windows of [centersSec] heard in [audio]: one worker for all, gone with the last of them, a failure or an abort. */
 async function heard(audio: TrackAudio, centersSec: readonly number[], durationSec: number, signal: AbortSignal): Promise<(VocalWindow | null)[]> {
   signal.throwIfAborted(); // before ~85 MB are decoded for nobody
-  const cuts = await orAborted(cutOut(audio, centersSec, durationSec), signal);
+  const cuts = await orAborted(cutOut(audio, centersSec, durationSec, signal), signal);
   // The task that decoded the song still holds on to it: only from the next one on can its ~85 MB be collected.
   await orAborted(nextTask(), signal);
   collectGarbage();
@@ -206,6 +209,7 @@ async function heard(audio: TrackAudio, centersSec: readonly number[], durationS
     new Promise<Exclude<VocalRunResponse, { error: string }>>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<VocalRunResponse>) => ('error' in data ? reject(new Error(data.error)) : resolve(data));
       worker.onerror = (e) => reject(new Error(e.message || 'worker error'));
+      worker.onmessageerror = () => reject(new Error('the answer could not be read'));
       const [left, right] = [unpacked(sound.left), unpacked(sound.right)];
       worker.postMessage({ left, right } satisfies VocalRunRequest, [left.buffer, right.buffer]);
     });
