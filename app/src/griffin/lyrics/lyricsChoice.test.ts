@@ -109,6 +109,39 @@ describe('choosing among providers', () => {
   });
 });
 
+describe('words without a stated length, off from all the others', () => {
+  const sung = (offMs: number) => Array.from({ length: 20 }, (_, i) => line(30_000 + i * 7000 + offMs, `words ${i}`));
+  const bySyllable = (offMs: number) => sung(offMs).map((l) => ({ ...l, words: [{ startMs: l.timeMs, endMs: l.timeMs + 900, text: l.text, syllables: [] }] }));
+  beforeEach(() => order('lyrics-plus', 'better-lyrics-portato', 'lrclib', 'genius'));
+
+  it('give way to the line-timed ones that fit', async () => {
+    answers.lyricsPlus = () => ({ lines: bySyllable(-17_000), ttml: null });
+    answers.lrclib = () => ({ lines: sung(0), ttml: null, matchedDurationSec: 200 });
+    const found = await lookupLyrics(track);
+    expect(found).toMatchObject({ source: 'lrclib' });
+    expect(found?.timingSuspect).toBeUndefined();
+  });
+
+  it('give way also while syllables are preferred', async () => {
+    useLyricsSettings.setState({ preferSyllables: true });
+    answers.lyricsPlus = () => ({ lines: bySyllable(-17_000), ttml: null });
+    answers.lrclib = () => ({ lines: sung(0), ttml: null });
+    expect((await lookupLyrics(track))?.source).toBe('lrclib');
+  });
+
+  it('stay word by word when the others are near, few or none', async () => {
+    answers.lyricsPlus = () => ({ lines: bySyllable(-2000), ttml: null });
+    answers.lrclib = () => ({ lines: sung(0), ttml: null, matchedDurationSec: 200 });
+    expect(await lookupLyrics(track)).toMatchObject({ source: 'lyrics-plus', wordSynced: true });
+    delete answers.lrclib;
+    answers.lyricsPlus = () => ({ lines: bySyllable(-17_000), ttml: null });
+    forgetLyrics();
+    const alone = await lookupLyrics(track);
+    expect(alone).toMatchObject({ source: 'lyrics-plus', wordSynced: true });
+    expect(alone?.timingSuspect).toBeUndefined();
+  });
+});
+
 describe('looking again under the original names', () => {
   beforeEach(() => {
     names.others = [{ title: 'Second', artist: 'Artist' }, { title: 'Third', artist: 'Artist' }];

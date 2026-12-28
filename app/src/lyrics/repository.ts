@@ -12,6 +12,7 @@ import { forCrossCatalogue } from '@/griffin/originalNames';
 import { useDownloads } from '@/playback/downloadedStore';
 import { betterOf, heldToLength, isRight, judged } from '@/griffin/lyrics/lyricsFit'; // GRIFFIN: words timed to another cut
 import { vouchedIsrc } from '@/griffin/lyrics/providerMatch'; // GRIFFIN
+import { crossChecked } from '@/griffin/lyrics/lyricsCrossCheck'; // GRIFFIN: words of no stated length
 
 /**
  * Where the player gets its lyrics: a port of LyricsRepository.kt.
@@ -245,7 +246,7 @@ export async function lookupLyrics(
     let foundWinner: LyricsResult | null = null;
     for (const entry of racing) {
       if (entry.source === 'genius' && (lineSynced || plain)) continue;
-      const found = await (entry.job ?? run(entry.source));
+      const found = await crossChecked(await (entry.job ?? run(entry.source)), racing, track.durationMs); // GRIFFIN: held to the others
       if (!found || found.timingSuspect) continue; // GRIFFIN: doubtful words come last
       if (found.wordSynced) {
         foundWinner = found;
