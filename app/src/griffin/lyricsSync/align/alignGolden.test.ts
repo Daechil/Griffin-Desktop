@@ -7,6 +7,7 @@ import { mixOf } from './score';
 import { placeWindows, testWindows } from './spans';
 import { curveOf, lyricsOf, random, sing, windowOf, type Curve, type Sung } from './synth';
 import { buildTarget, HOP_SEC, type LyricsKind } from './target';
+import { alignWhole, stretches, WHOLE_BIAS_SEC } from './whole';
 
 /**
  * alignGolden.fixture.json: what goes in and what has to come out, for this app
@@ -18,6 +19,7 @@ import { buildTarget, HOP_SEC, type LyricsKind } from './target';
  * - `vocals`: two hex digits a frame, over 255; `quiet`: [from, to) frames at -60 dBFS, the rest at -20.
  * - A window around c starts at frame max(0, round((c - length / 2) / hop)) and holds floor(length / hop)
  *   frames, fewer at the end of the song; its seam is at half its frames, rounded down.
+ * - `expectWhole`: what the same song comes to when it is heard as a whole, in windows around `stretches` (whole.ts).
  */
 const FILE = fileURLToPath(new URL('./alignGolden.fixture.json', import.meta.url));
 
@@ -45,6 +47,12 @@ function runs(target: NonNullable<ReturnType<typeof buildTarget>>) {
   return out;
 }
 
+const heardIn = ({ vocals, quiet }: SongCase): Curve => ({
+  vocals: Array.from({ length: vocals.length / 2 }, (_, f) => parseInt(vocals.slice(2 * f, 2 * f + 2), 16) / 255),
+  levelDb: Array.from({ length: vocals.length / 2 }, (_, f) => (quiet.some(([a, b]) => f >= a && f < b) ? -60 : -20)),
+});
+const withoutSums = (result: SongResult) => ({ ...result, readings: result.readings.map(({ sums: _, ...r }) => r) });
+
 const solve = {
   targets: ({ durationSec, lines }: TargetCase) => {
     const t = buildTarget(unpack(lines), durationSec)!;
@@ -55,16 +63,19 @@ const solve = {
     return { windows: placeWindows(t, durationSec), tests: tests.map((x) => testWindows(t, durationSec, x.offsetSec, x.middleSec, x.heard)) };
   },
   table: ({ windows, ms, sure }: TableCase) => actionFor(windows, ms, sure),
-  songs: async ({ durationSec, wide, biasSec, lines, vocals, quiet }: SongCase) => {
-    const curve: Curve = {
-      vocals: Array.from({ length: vocals.length / 2 }, (_, f) => parseInt(vocals.slice(2 * f, 2 * f + 2), 16) / 255),
-      levelDb: Array.from({ length: vocals.length / 2 }, (_, f) => (quiet.some(([a, b]) => f >= a && f < b) ? -60 : -20)),
-    };
+  songs: async (c: SongCase) => {
+    const { durationSec, wide, biasSec, lines } = c;
+    const curve = heardIn(c);
     const result: SongResult = await align({
       target: buildTarget(unpack(lines), durationSec)!, durationSec, wide, biasSec,
       vocalsAt: async (at) => windowOf(curve, durationSec, at),
     });
-    return { ...result, readings: result.readings.map(({ sums: _, ...r }) => r) };
+    return withoutSums(result);
+  },
+  whole: async (c: SongCase) => {
+    const curve = heardIn(c);
+    const { durationSec, biasSec } = c;
+    return { stretches: stretches(durationSec), ...withoutSums(await alignWhole({ lines: unpack(c.lines), durationSec, biasSec, vocalsAt: async (at) => windowOf(curve, durationSec, at) })) };
   },
 };
 
@@ -129,15 +140,16 @@ function inputs() {
 async function written() {
   const { targets, places, table, songs } = inputs();
   return {
-    algorithm: 2,
+    algorithm: 3,
     hopSec: HOP_SEC,
     mix: { word: mixOf('word'), lineEnd: mixOf('lineEnd'), lineStart: mixOf('lineStart') },
+    wholeBiasSec: WHOLE_BIAS_SEC,
     // Android has to come within these.
     tolerance: { offsetSec: 0.01, value: 1e-6 },
     targets: targets.map((c) => ({ ...c, expect: solve.targets(c) })),
     places: places.map((c) => ({ ...c, expect: solve.places(c) })),
     table: table.map((c) => ({ ...c, expect: solve.table(c) })),
-    songs: await Promise.all(songs.map(async (c) => ({ ...c, expect: await solve.songs(c) }))),
+    songs: await Promise.all(songs.map(async (c) => ({ ...c, expect: await solve.songs(c), expectWhole: await solve.whole(c) }))),
   };
 }
 type Golden = Awaited<ReturnType<typeof written>>;
@@ -164,6 +176,7 @@ describe('the answers both apps have to give', () => {
     for (const c of golden.table) expect(solve.table(c)).toBe(c.expect);
   });
   it.each(golden.songs)('songs: $name', async (c) => expectSame(await solve.songs(c), c.expect));
+  it.each(golden.songs)('heard as a whole: $name', async (c) => expectSame(await solve.whole(c), c.expectWhole));
 
   it('cover each kind of lyrics and each way a song can come out', () => {
     const seen = golden.songs.map((c) => c.expect);
@@ -172,6 +185,9 @@ describe('the answers both apps have to give', () => {
     expect(seen.map((r) => r.windowsAsked)).toEqual([3, 3, 3, 1, 2, 3, 3, 3, 3, 3, 3]);
     const known = [-1300, 2950, 0, 1200, 2500, 30_000, -30_000];
     known.forEach((ms, i) => expect(Math.abs(seen[i]!.ms! - ms)).toBeLessThanOrEqual(100));
+    // Heard as a whole, a song is never moved by more than 6 s.
+    expect(golden.songs.map((c) => c.expectWhole.kind)).toEqual(['constant', 'constant', 'verified', 'constant', 'constant', 'unsure', 'unsure', 'unsure', 'unsure', 'unsure', 'unsure']);
+    known.slice(0, 5).forEach((ms, i) => expect(Math.abs(golden.songs[i]!.expectWhole.ms! - ms)).toBeLessThanOrEqual(100));
     expect(new Set(golden.targets.map((c) => c.expect.kind))).toEqual(new Set(['word', 'lineEnd', 'lineStart']));
     // The windows a wide search keeps although the richest lyrics cannot be heard.
     expect(golden.places.flatMap((c) => c.expect.tests.map((t) => t.length))).toEqual([2, 2, 2]);

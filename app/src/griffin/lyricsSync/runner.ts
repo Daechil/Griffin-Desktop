@@ -24,7 +24,7 @@ import { videoPair } from './videoPair';
  */
 
 /** The number of this method on this platform: formula, thresholds and biases. Any change to them raises it. Android counts its own. */
-export const ALGO = 2;
+export const ALGO = 3;
 
 const TICK_MS = 500;
 const LISTENED_MS = 30_000;

@@ -1,11 +1,11 @@
 import { align, type SongResult, type WindowReading } from './align/decide';
 import type { VocalWindow } from './align/score';
-import { placeWindows } from './align/spans';
 import { buildTarget, HOP_SEC } from './align/target';
+import { alignWhole, joined, stretches } from './align/whole';
 import { youtubeKey } from './audioIdentity';
 import type { AutoSync } from './offsets';
 import { ALGO, type Job } from './runner';
-import { youtubeVocals, type VocalSource } from './vocalSource';
+import { youtubeVocals, type VocalRequest, type VocalSource } from './vocalSource';
 
 /**
  * Measures one song and writes down everything that was gone by, in numbers:
@@ -13,7 +13,7 @@ import { youtubeVocals, type VocalSource } from './vocalSource';
  * here moves any words.
  */
 
-/** One stretch of the song: the raw number behind each of the seven tests, and which of them it failed. */
+/** One stretch of the song, or all of it: the raw number behind each test, and which of them it failed. */
 export interface WindowEvidence {
   centerSec: number;
   /** AutoMix's kept analysis, which does not know how loud its frames were, or the model's own run. Null when it could not be heard. */
@@ -43,6 +43,7 @@ export interface Evidence {
   /** What the table allows this result, before the first release's limit; [AutoSync.state] does not follow it here. */
   action: SongResult['action'];
   drift?: SongResult['drift'];
+  /** The whole song, its first half and its second; the windows of a wide search are 43 s each. */
   windows: WindowEvidence[];
 }
 
@@ -74,7 +75,7 @@ const WIDE_SEC = 45;
 /** A wide search scores 6 s to each side of its guess and takes the best within 2 s of it. */
 function edgeOf({ measuredSec, sums }: WindowReading, wide: boolean): number | null {
   if (measuredSec === null) return null;
-  const guess = (sums.from + (sums.parts.length - 1) / 2) * HOP_SEC;
+  const guess = wide ? (sums.from + (sums.parts.length - 1) / 2) * HOP_SEC : 0;
   const near = (wide ? AROUND_GUESS_SEC : NEAR_SEC) - Math.abs(measuredSec - guess);
   return round(Math.max(0, wide ? Math.min(near, WIDE_SEC - Math.abs(measuredSec)) : near), 2);
 }
@@ -111,6 +112,20 @@ export function evidenceOf(result: SongResult, heard: ReadonlyMap<number, Heard>
   };
 }
 
+/** What was heard of the whole song and of each half, under the middles of [result]'s readings. */
+function heardInParts({ readings }: SongResult, heard: ReadonlyMap<number, Heard>, durationSec: number): Map<number, Heard> {
+  const song = joined([...heard.values()].map((h) => h.window), durationSec);
+  const frames = song.heard.length;
+  const halves = [[0, frames], [0, frames >> 1], [frames >> 1, frames]] as const;
+  return new Map(
+    readings.map((r, i) => {
+      const inPart = (_: number, f: number) => !!song.heard[f] && f >= halves[i]![0] && f < halves[i]![1];
+      const vocals = song.vocals.filter(inPart);
+      return [r.centerSec, vocals.length ? { window: { startFrame: halves[i]![0], vocals, levelDb: song.levelDb.filter(inPart), seams: [] }, source: 'fresh' } : { window: null, source: null }];
+    }),
+  );
+}
+
 /** The song's sound against the lyrics' own times: neither the global value nor one set by hand comes in. Always `recorded`. */
 export async function measureSong(job: Job, signal: AbortSignal): Promise<AutoSync> {
   signal.throwIfAborted();
@@ -121,23 +136,18 @@ export async function measureSong(job: Job, signal: AbortSignal): Promise<AutoSy
   const heard = new Map<number, Heard>();
   /** One download, however often a wide search goes back for more. */
   const kept = {};
-  const hear = async (centersSec: number[]) => {
-    const { windows, sources } = await youtubeVocals({ videoId: trackId, durationSec, playing, centersSec, mayDownload: true }, signal, kept);
-    centersSec.forEach((center, i) => heard.set(center, { window: windows[i]!, source: sources[i]! }));
+  const hearing = (request: Pick<VocalRequest, 'playing'>, centersOf: (center: number) => number[]) => async (center: number) => {
+    if (!heard.has(center)) {
+      const centersSec = centersOf(center);
+      const { windows, sources } = await youtubeVocals({ videoId: trackId, durationSec, centersSec, mayDownload: true, ...request }, signal, kept);
+      centersSec.forEach((c, i) => heard.set(c, { window: windows[i]!, source: sources[i]! }));
+    }
+    return heard.get(center)!.window;
   };
-  // Where the plain search listens is known beforehand: decoded once, by one worker.
-  const centersSec = wide ? undefined : placeWindows(target, durationSec);
-  if (centersSec?.length) await hear(centersSec);
-  const result = await align({
-    target,
-    durationSec,
-    wide,
-    centersSec,
-    vocalsAt: async (center) => {
-      if (!heard.has(center)) await hear([center]);
-      return heard.get(center)!.window;
-    },
-  });
+  const result = wide
+    ? await align({ target, durationSec, wide, vocalsAt: hearing({ playing }, (center) => [center]) })
+    : // All of it at the first question: decoded once, by one worker. Nothing of AutoMix's analysis, which lacks the loudness this goes by.
+      await alignWhole({ lines, durationSec, vocalsAt: hearing({ playing: null }, () => stretches(durationSec)) });
   return {
     ms: result.ms ?? 0,
     audioKey: youtubeKey(trackId),
@@ -147,6 +157,6 @@ export async function measureSong(job: Job, signal: AbortSignal): Promise<AutoSy
     state: 'recorded',
     confidence: round(result.confidence),
     at: Date.now(),
-    evidence: evidenceOf(result, heard, wide),
+    evidence: evidenceOf(result, wide ? heard : heardInParts(result, heard, durationSec), wide),
   };
 }

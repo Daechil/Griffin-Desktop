@@ -300,7 +300,10 @@ const MAX_RUNS = 10;
 const GUESSES = 3;
 const GUESSES_APART_SEC = 2;
 
-/** Measures how far a song's sound is behind its lyrics. */
+/**
+ * Measures how far a song's sound is behind its lyrics, from a few windows. The app
+ * only searches widely this way: whole.ts hears all of a song it need not search.
+ */
 export async function align(request: AlignRequest): Promise<SongResult> {
   const { target, durationSec, vocalsAt, wide = false, maxWindows, biasSec = BIAS_SEC[target.kind] } = request;
   if (wide) return alignWide(request);

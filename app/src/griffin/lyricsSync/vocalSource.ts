@@ -124,6 +124,8 @@ export async function storedVocals(videoId: string, durationSec: number): Promis
   return { runs, frames: Math.abs(end - frames) <= 1 ? end : frames, mayBeQuiet: quietIn(analysis.energyCurve, analysis.durationSec) };
 }
 
+const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve));
+
 /** [work], or the signal's reason as soon as it is aborted. */
 function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -144,6 +146,23 @@ async function youtubeAudio(videoId: string, mayDownload: boolean, signal: Abort
   return audio;
 }
 
+/** Steps from 0 to full scale, with room for sound up to four times as loud. */
+const STEPS = 8192;
+/** Sound in half the memory, for the minutes of it that wait for the model: off by 0.00012 at most, 78 dB below full scale. */
+function packed(sound: Float32Array): Int16Array {
+  const out = new Int16Array(sound.length);
+  for (let i = 0; i < out.length; i++) {
+    const v = sound[i]! * STEPS;
+    out[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v; // cut off after the point, which is quicker than rounding
+  }
+  return out;
+}
+function unpacked(sound: Int16Array): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(sound.length);
+  for (let i = 0; i < out.length; i++) out[i] = sound[i]! / STEPS;
+  return out;
+}
+
 /**
  * The stretches of sound the model reads for each window. A function of its
  * own so that the whole decoded song (~85 MB) is out of scope, and collectable,
@@ -155,37 +174,47 @@ async function cutOut(audio: TrackAudio, centersSec: readonly number[], duration
   const left = buffer.getChannelData(0);
   const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
   const frames = Math.floor(buffer.length / HOP) + 1;
-  return centersSec.map((centerSec) => {
+  const cutAt = (centerSec: number) => {
     const span = spanAt(centerSec, durationSec, frames, !!audio.truncated);
     if (!span) return null;
     const starts = [...new Set([span.first, Math.max(span.first, span.end - RUN_FRAMES)])];
     const sounds = starts.map((startFrame) => {
       const [a, b] = [startFrame * HOP, (Math.min(span.end, startFrame + RUN_FRAMES) - 1) * HOP];
-      return { startFrame, left: left.slice(a, b), right: right.slice(a, b) };
+      return { startFrame, left: packed(left.subarray(a, b)), right: packed(right.subarray(a, b)) };
     });
     return { span, sounds };
-  });
+  };
+  const cuts: ReturnType<typeof cutAt>[] = [];
+  for (const centerSec of centersSec) {
+    cuts.push(cutAt(centerSec));
+    await nextTask(); // a whole song's cuts in one go would hold up the page
+  }
+  return cuts;
 }
 
 /** The windows of [centersSec] heard in [audio]: one worker for all, gone with the last of them, a failure or an abort. */
 async function heard(audio: TrackAudio, centersSec: readonly number[], durationSec: number, signal: AbortSignal): Promise<(VocalWindow | null)[]> {
   signal.throwIfAborted(); // before ~85 MB are decoded for nobody
   const cuts = await orAborted(cutOut(audio, centersSec, durationSec), signal);
+  // The task that decoded the song still holds on to it: only from the next one on can its ~85 MB be collected.
+  await orAborted(nextTask(), signal);
   collectGarbage();
   if (!cuts.some(Boolean)) return cuts.map(() => null);
   signal.throwIfAborted();
   const worker = new Worker(new URL('./vocal.worker.ts', import.meta.url), { type: 'module' });
-  const run = ({ left, right }: VocalRunRequest) =>
+  const run = (sound: { left: Int16Array; right: Int16Array }) =>
     new Promise<Exclude<VocalRunResponse, { error: string }>>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<VocalRunResponse>) => ('error' in data ? reject(new Error(data.error)) : resolve(data));
       worker.onerror = (e) => reject(new Error(e.message || 'worker error'));
+      const [left, right] = [unpacked(sound.left), unpacked(sound.right)];
       worker.postMessage({ left, right } satisfies VocalRunRequest, [left.buffer, right.buffer]);
     });
   try {
     const windows: (VocalWindow | null)[] = [];
     for (const cut of cuts) {
       const runs: Run[] = [];
-      for (const sound of cut?.sounds ?? []) runs.push({ startFrame: sound.startFrame, ...(await orAborted(run(sound), signal)) });
+      // Taken out of the list as they are heard: a whole song's are ~45 MB.
+      for (let sound; (sound = cut?.sounds.shift()); ) runs.push({ startFrame: sound.startFrame, ...(await orAborted(run(sound), signal)) });
       windows.push(cut && joined(runs, cut.span));
     }
     return windows;

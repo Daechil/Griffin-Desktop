@@ -1,4 +1,5 @@
 /** One stretch of a song at a time: how much of it is a voice, and how loud it is, frame by frame. */
+import { collectGarbage } from '@/lib/gc';
 import { vocalCurve } from '@/playback/automix/analysis/models';
 
 /** Both sides at 44.1 kHz, no longer than one run of the model. */
@@ -33,6 +34,8 @@ self.onmessage = async (e: MessageEvent<VocalRunRequest>) => {
     }
     const levelDb = levels(left, right, vocals.length);
     postMessage({ vocals, levelDb } satisfies VocalRunResponse, { transfer: [vocals.buffer as ArrayBuffer, levelDb.buffer as ArrayBuffer] });
+    // A run leaves ~60 MB of spectra behind, and the next one of a whole song would add its own to them.
+    setTimeout(collectGarbage);
   } catch (error) {
     postMessage({ error: String(error) } satisfies VocalRunResponse);
   }

@@ -90,8 +90,8 @@ function wordSpans(l: LyricLine): Span[] {
 
 const spansOf = (l: LyricLine): Span[] => (l.words.length ? wordSpans(l) : l.sungUntilMs !== null ? [[l.timeMs / 1000, Math.max(l.timeMs, l.sungUntilMs) / 1000]] : []);
 
-/** Null when no line is sung at a known time. */
-export function buildTarget(lines: readonly LyricLine[], durationSec: number): Target | null {
+/** The lines there are, in order, and which of them somebody sings: not credits, section names or lines that share the time 0. */
+export function writtenLines(lines: readonly LyricLine[], durationSec: number) {
   // Rests and lone notes only say that nobody sings, which the lines around them say too; parsers place them differently.
   const written = lines.filter((l) => l.text.trim() !== '' && !isInstrumentalMark(l.text)).sort((a, b) => a.timeMs - b.timeMs);
   const atZero = written.filter((l) => l.timeMs === 0).length;
@@ -102,6 +102,19 @@ export function buildTarget(lines: readonly LyricLine[], durationSec: number): T
     if (SECTION_NAME.test(text)) return false;
     return !(CREDITS.test(text) && (sec < CREDITS_WITHIN_SEC || sec > durationSec - CREDITS_WITHIN_SEC));
   };
+  return { written, isSung };
+}
+
+/** How long a line that does not say when it ends is taken to be sung, if the next one starts at [nextSec]. */
+export function guessedEndSec(l: LyricLine, nextSec: number | null): number {
+  const start = l.timeMs / 1000;
+  const longest = Math.min(nextSec === null ? Infinity : nextSec - GUESS_BEFORE_NEXT_SEC - start, GUESS_MAX_SEC);
+  return start + Math.max(0, Math.min(Math.max(guessedLengthSec(l.text), GUESS_MIN_SEC), longest));
+}
+
+/** Null when no line is sung at a known time. */
+export function buildTarget(lines: readonly LyricLine[], durationSec: number): Target | null {
+  const { written, isSung } = writtenLines(lines, durationSec);
   const sungLines = written.filter(isSung);
   if (!sungLines.length) return null;
 
@@ -129,8 +142,7 @@ export function buildTarget(lines: readonly LyricLine[], durationSec: number): T
       lead.push(...spans);
       reached = Math.max(reached, spans.at(-1)![1]);
     } else {
-      const longest = Math.min(next === null ? Infinity : next - GUESS_BEFORE_NEXT_SEC - start, GUESS_MAX_SEC);
-      const end = start + Math.max(0, Math.min(Math.max(guessedLengthSec(l.text), GUESS_MIN_SEC), longest));
+      const end = guessedEndSec(l, next);
       lead.push([start, end]);
       unknown.push([end, next === null ? Infinity : next - QUIET_BEFORE_NEXT_SEC]);
       if (next !== null) quiet.push([Math.max(end, next - QUIET_BEFORE_NEXT_SEC), next]);

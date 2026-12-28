@@ -11,8 +11,8 @@ import { frameOf, type Target } from './target';
 const WINDOW_SEC = 43.3;
 /** Windows sharing more than a quarter of their sound do not count as two. */
 const APART = 0.75;
-const MIN_SONG_SEC = 30;
-const MIN_LINES = 6;
+export const MIN_SONG_SEC = 30;
+export const MIN_LINES = 6;
 const MAX_WINDOWS = 3;
 export const MIN_PHRASES = 4;
 const SUNG_SHARE_MIN = 0.15;

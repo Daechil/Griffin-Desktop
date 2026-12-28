@@ -229,6 +229,33 @@ describe('vocals worked out anew', () => {
     expect(world.workers).toEqual([{ name: 'vocal.worker', asked: 4, ended: true }]);
   });
 
+  it('let the decoded song go before the model runs: in a later task, as the one that decoded it still holds on to it', async () => {
+    const order: string[] = [];
+    await new Promise((resolve) => setTimeout(resolve, 10)); // the worker of the test before collects after its last run
+    vi.stubGlobal('gc', () => order.push(`gc with ${world.workers.length} workers`));
+    const decode = OfflineAudioContext.prototype.decodeAudioData;
+    vi.spyOn(OfflineAudioContext.prototype, 'decodeAudioData').mockImplementation(function (this: OfflineAudioContext, ...args) {
+      setTimeout(() => order.push('next task'));
+      return decode.apply(this, args);
+    });
+    await youtubeVocals(request(newId()), signal());
+    expect(order.slice(0, 2)).toEqual(['next task', 'gc with 0 workers']);
+  });
+
+  it('give the model the sound as it was, also where it goes beyond full scale', async () => {
+    const loud = YOUTUBE.map((v, i) => 1.9 * v * (i % 3 ? 1 : -1));
+    world.songs.set(1, loud);
+    let off = 0;
+    let at = 0;
+    world.model = async (left, right) => {
+      if (!at++) for (let i = 0; i < left.length; i += 7) off = Math.max(off, Math.abs(left[i]! - loud[i]!), Math.abs(right[i]! - loud[i]!));
+      return loudness(left, right);
+    };
+    await youtubeVocals(request(newId(), { centersSec: [21.65] }), signal());
+    expect(at).toBe(2);
+    expect(off).toBeLessThan(1.3e-4);
+  });
+
   it.each([
     ['cannot load', async () => null],
     ['fails', async () => Promise.reject(new Error('out of memory'))],

@@ -48,10 +48,9 @@ import { useConnect } from '@/connect/session';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
-import { actionFor, BIAS_SEC, type Flaw } from './align/decide';
+import { BIAS_SEC, type Flaw } from './align/decide';
 import { prepareVoice, type VocalWindow } from './align/score';
-import { placeWindows } from './align/spans';
-import { buildTarget } from './align/target';
+import { WHOLE_BIAS_SEC } from './align/whole';
 import { useAudioIdentity } from './audioIdentity';
 import { lyricsIdOf } from './lyricsId';
 import { measureSong, voiceNumbers } from './measure';
@@ -63,8 +62,8 @@ import { readAppliedOffset, useShownLyrics } from './useEffectiveOffset';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** The song decodes to sample numbers, so a stretch of it says where it was cut from, and the "model" looks up what is sung there. */
-const PCM = Float32Array.from({ length: LENGTH * RATE }, (_, i) => i);
+/** The song decodes to the numbers of its frames, as a sound can hold them, so a stretch of it says where it was cut from, and the "model" looks up what is sung there. */
+const PCM = Float32Array.from({ length: LENGTH * RATE }, (_, i) => Math.floor(i / HOP) / 8192);
 class FakeWorker {
   onmessage: ((e: { data: unknown }) => void) | null = null;
   readonly log = { ended: false };
@@ -72,7 +71,7 @@ class FakeWorker {
     world.workers.push(this.log);
   }
   postMessage({ left }: { left: Float32Array }) {
-    const from = Math.round(left[0]! / HOP);
+    const from = Math.round(left[0]! * 8192);
     const frames = Math.floor(left.length / HOP) + 1;
     const cut = (values: number[], rest: number) => Float32Array.from({ length: frames }, (_, f) => values[from + f] ?? rest);
     setTimeout(() => this.log.ended || this.onmessage?.({ data: { vocals: cut(world.curve.vocals, 0), levelDb: cut(world.curve.levelDb, -120) } }), 1000);
@@ -87,7 +86,7 @@ const SONG = sing({ seed: 3, to: LENGTH - 12 });
 const WORDS = 'quartz umbrella';
 const LINES = lyricsOf(SONG, 'word').map((l): LyricLine => ({ ...l, text: WORDS }));
 /** The song [sec] late, and as much later again as real singing is heard. */
-const heardLate = (sec: number): Curve => curveOf(SONG, LENGTH, sec + BIAS_SEC.word, 5);
+const heardLate = (sec: number, biasSec = WHOLE_BIAS_SEC.word): Curve => curveOf(SONG, LENGTH, sec + biasSec, 5);
 const job = (over: Partial<Job> = {}): Job => ({ trackId: ID, durationSec: LENGTH, playing: `yt:${ID}`, lines: LINES, lyricsId: lyricsIdOf(LINES)!, wide: false, ...over });
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -352,15 +351,11 @@ describe('observing', () => {
 });
 
 describe('what is written down', () => {
-  /** The thresholds of today, for lyrics timed by word: each has to follow from the numbers kept. */
-  const failing = (w: NonNullable<AutoSync['evidence']>['windows'][number]) => {
-    const tests: Partial<Record<Flaw, boolean>> = {
-      voice: w.voice.high < 0.3 || w.voice.range < 0.15 || w.voice.sung < 0.08 || w.voice.sung > 0.92,
-      score: w.score < 0.45,
-      rival: w.lead < 0.08 || w.ratio < 1.25,
-      prominence: w.prominence < 4,
-      phrases: w.phrases < 4,
-    };
+  /** The thresholds of today: each has to follow from the numbers kept of the whole song and its halves. */
+  const failing = (w: NonNullable<AutoSync['evidence']>['windows'][number], i: number, all: (typeof w)[]) => {
+    const tests: Partial<Record<Flaw, boolean>> = i
+      ? { rival: Math.abs(w.ms! - all[0]!.ms!) > 160, prominence: w.prominence < 2.5 }
+      : { rival: w.lead < 0.1 };
     return Object.entries(tests).filter(([, fails]) => fails).map(([name]) => name).sort();
   };
 
@@ -368,10 +363,11 @@ describe('what is written down', () => {
     const { evidence, ms, kind } = await measured();
     expect(kind).toBe('constant');
     expect(evidence).toMatchObject({ windowsAsked: 3, wide: false, action: 'apply' });
-    expect(actionFor(evidence!.windowsAsked, ms, evidence!.windows.filter((w) => !w.failed.length))).toBe(evidence!.action);
-    for (const w of evidence!.windows) {
+    expect(evidence!.windows.map((w) => w.centerSec)).toEqual([LENGTH / 2, LENGTH / 4, (LENGTH * 3) / 4]);
+    expect(Math.abs(evidence!.windows[0]!.ms! - WHOLE_BIAS_SEC.word * 1000 - ms)).toBeLessThanOrEqual(5);
+    for (const [i, w] of evidence!.windows.entries()) {
       expect(w).toMatchObject({ failed: [], source: 'fresh' });
-      expect(failing(w)).toEqual([]);
+      expect(failing(w, i, evidence!.windows)).toEqual([]);
       expect(w.edgeSec).toBeCloseTo(6 - w.ms! / 1000, 1);
     }
     expect(world.workers).toEqual([{ ended: true }]);
@@ -383,9 +379,9 @@ describe('what is written down', () => {
     const { evidence, kind, ms, state } = await measured();
     expect({ kind, ms, state }).toEqual({ kind: 'unsure', ms: 0, state: 'recorded' });
     expect(evidence).toMatchObject({ windowsAsked: 3, action: null });
-    for (const w of evidence!.windows) {
-      expect(w.failed.length).toBeGreaterThan(0);
-      expect(failing(w)).toEqual(w.failed.filter((f) => !['unscored', 'edge', 'gain'].includes(f)).sort());
+    expect(evidence!.windows.some((w) => w.failed.length)).toBe(true);
+    for (const [i, w] of evidence!.windows.entries()) {
+      expect(failing(w, i, evidence!.windows)).toEqual(w.failed.filter((f) => f !== 'edge').sort());
     }
   });
 
@@ -394,13 +390,12 @@ describe('what is written down', () => {
     statsOn();
     await wait(60_000);
     expect(shown()[0]).toBe('측정(기록만) ?초 · 확신 부족 · 확신 구간 0/3');
-    expect(shown()[1]).toMatch(/구간 \?✗초 .* 목소리 0\.10\/0\.00\/0%✗ .* 탈락 · 새로 계산$/);
+    expect(shown()[1]).toMatch(/구간 \?✗초 .* 목소리 0\.10\/0\.00\/0% .* 탈락 · 새로 계산$/);
   });
 
-  it('tells windows of a kept analysis from those worked out anew', async () => {
-    // Two of its runs, which cover the first window and neither of the others.
-    const [first] = placeWindows(buildTarget(LINES, LENGTH)!, LENGTH);
-    const startFrame = Math.max(0, Math.round(((first! - 22) * RATE) / HOP));
+  it('is of a kept analysis only in a wide search: that one lacks the loudness a whole song is judged by', async () => {
+    // Two of its runs, which cover the window in the middle and none of the others.
+    const startFrame = Math.round(((LENGTH / 2 - 22) * RATE) / HOP);
     const vocals = [startFrame + 958, startFrame].map((from) => ({
       startSec: (from * HOP) / RATE,
       fps: RATE / HOP,
@@ -410,7 +405,9 @@ describe('what is written down', () => {
     world.origins.set(ID, { origin: 'youtube', analysisVersion: ANALYSIS_VERSION, durationSec: LENGTH });
     const { evidence, kind } = await measured();
     expect(kind).toBe('constant');
-    expect(evidence!.windows.map((w) => w.source)).toEqual(['reused', 'fresh', 'fresh']);
+    expect(evidence!.windows.map((w) => w.source)).toEqual(['fresh', 'fresh', 'fresh']);
+    const wide = await measured({ wide: true });
+    expect(new Set(wide.evidence!.windows.map((w) => w.source))).toEqual(new Set(['reused', 'fresh']));
   });
 
   it('says when a window could not be heard', async () => {
@@ -423,12 +420,13 @@ describe('what is written down', () => {
     );
     const { evidence } = await measured();
     expect(evidence!.windowsAsked).toBe(3);
-    expect(evidence!.windows.map((w) => w.source)).toEqual(['fresh', null, null]);
-    expect(evidence!.windows[1]).toMatchObject({ ms: null, edgeSec: null, voice: { high: 0, range: 0, sung: 0 } });
+    expect(evidence!.windows.map((w) => w.source)).toEqual(['fresh', 'fresh', null]);
+    expect(evidence!.windows[0]!.failed).toContain('voice');
+    expect(evidence!.windows[2]).toMatchObject({ ms: null, edgeSec: null, voice: { high: 0, range: 0, sung: 0 } });
   });
 
   it('of a wide search is a proposal at most, from a single download', async () => {
-    world.curve = heardLate(20);
+    world.curve = heardLate(20, BIAS_SEC.word);
     const { evidence, ms, state } = await measured({ wide: true });
     expect(Math.abs(ms - 20_000)).toBeLessThanOrEqual(100);
     expect(state).toBe('recorded');
