@@ -116,17 +116,19 @@ const shakaOver = (audio: FakeAudio) => ({
 });
 
 import { QueryObserver } from '@tanstack/react-query';
+import { unpin } from '@/addons/upgrade';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
 import { line } from '@/lyrics/model';
 import { getAudio, getPlayhead, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
+import { useAudioIdentity } from '../audioIdentity';
 import { lyricsIdOf } from '../lyricsId';
-import { useSyncRecords } from '../store';
+import { setManualOffset, useSyncRecords } from '../store';
 import { readAppliedOffset } from '../useEffectiveOffset';
 import { startDeltas, type MeasureDelta } from './deltaRunner';
 
-await import('@/playback/youtube/engine'); // the player loads it on its first song, in no time that is made up
+const { resetColdStartForTests } = await import('@/playback/youtube/engine'); // the player loads it on its first song, in no time that is made up
 
 const SONG = 'songaaaaaaa';
 const LINES = [line(10_000, 'one'), line(20_000, 'two')];
@@ -344,5 +346,91 @@ describe('a switch never waits for a measurement', () => {
       expect(await run(how, measure)).toEqual(plain);
       expect(measure).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe('the first song since the app started, on YouTube at once and lossless a moment later', () => {
+  /** The song as it was left the last time: moved by hand over YouTube's sound, by [ms], and no difference known. */
+  function left(ms: number | null) {
+    const manual = ms === null ? undefined : { ms, baseMs: 0, epoch: 0, lyricsId: LYRICS, audioKey: `yt:${SONG}`, setAt: 1 };
+    useSyncRecords.setState({ records: new Map([[SONG, { v: 1, trackKey: SONG, manual }]]) });
+  }
+  /** Starts the song with a copy on its way, which takes over by itself. */
+  async function coldStart(measure?: MeasureDelta) {
+    resetColdStartForTests();
+    unpin(SONG);
+    for (const { audio } of world.engines as Inside[]) empty(audio); // whatever the test before left there
+    useAudioIdentity.setState({ trackId: null, audioKey: null });
+    usePlayer.setState({ nowPlaying: null, status: 'idle' });
+    world.answers = [copy('tidal', '1')];
+    if (measure) stopDeltas = startDeltas(measure);
+    unwatch = usePlayer.subscribe(look);
+    seen.length = 0;
+    usePlayer.getState().playTracks([track], 0, { title: 'List', type: 'playlist', id: 'PL' });
+    await pass(2500);
+  }
+  const moved = () => readAppliedOffset(SONG, LYRICS);
+  /** What the words were moved by over [sound], every value once and in order. */
+  const values = (sound: string) => seen.filter((s) => s.sound === sound).map((s) => s.movedMs).filter((ms, i, all) => ms !== all[i - 1]);
+  const answersAfter = (ms: number) => vi.fn<MeasureDelta>(() => later(ms, { ms: 1500, confidence: 0.99 }));
+
+  it('changes over with a known difference, and no frame has the one with the value of the other', async () => {
+    await coldStart();
+    expect(sounds()).toEqual([`yt:${SONG}`, TIDAL]);
+    expect(mixed()).toEqual([]);
+  });
+
+  it('is measured once the lossless sound is in front; until then the value set by hand stays', async () => {
+    left(300);
+    const measure = answersAfter(8000);
+    await coldStart(measure);
+    expect(sounds()).toEqual([`yt:${SONG}`, TIDAL]);
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(measure.mock.calls[0]![0]).toMatchObject({ trackId: SONG, audioKey: TIDAL });
+    expect(moved()).toMatchObject({ ms: 300, song: { source: 'manual', notice: 'otherAudio' } });
+    expect([values(`yt:${SONG}`), values(TIDAL)]).toEqual([[300], [300]]);
+
+    await pass(8000);
+    expect(moved()).toMatchObject({ ms: 1800, song: { source: 'manual', notice: null } });
+    expect(values(TIDAL)).toEqual([300, 1800]);
+    expect(useSyncRecords.getState().records.get(SONG)!.manual!.ms).toBe(300); // what was set is not rewritten
+    expect(measure).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the value set by hand when the difference cannot be told', async () => {
+    left(300);
+    await coldStart(async () => null);
+    await pass(3000);
+    expect(moved()).toMatchObject({ ms: 300, song: { notice: 'otherAudio' } });
+  });
+
+  it('keeps a value set over the lossless sound there, and moves it by the difference back on YouTube’s', async () => {
+    left(null);
+    await coldStart(answersAfter(3000));
+    setManualOffset(SONG, 2000, { audioKey: TIDAL, lyricsId: LYRICS });
+    await pass(5000);
+    expect(moved().ms).toBe(2000);
+    seen.length = 0;
+    expect(revertToOriginal()).toBe(true);
+    await pass(1500);
+    expect(sounds()).toEqual([TIDAL, `yt:${SONG}`]);
+    expect([values(TIDAL), values(`yt:${SONG}`)]).toEqual([[2000], [500]]);
+  });
+
+  it('is known by its lossless sound from the first note when played again, without another measurement', async () => {
+    left(300);
+    const measure = answersAfter(500);
+    await coldStart(measure);
+    await pass(1000);
+    expect(usePlayer.getState().nowPlaying).toMatchObject({ videoId: SONG, stream: { mode: 'addon', client: 'tidal' } });
+    Object.assign(world, { known: true, answers: [copy('tidal', '1')] });
+    await Promise.all((world.engines as { stop(): Promise<void> }[]).map((e) => e.stop()));
+    seen.length = 0;
+    usePlayer.getState().playTracks([track], 0, { title: 'List', type: 'playlist', id: 'PL' });
+    await pass(1500);
+    expect(sounds()).toEqual([TIDAL]);
+    expect(values(TIDAL)).toEqual([1800]);
+    expect(usePlayer.getState().nowPlaying).toMatchObject({ videoId: SONG, stream: { mode: 'addon', client: 'tidal' } });
+    expect(measure).toHaveBeenCalledTimes(1);
   });
 });

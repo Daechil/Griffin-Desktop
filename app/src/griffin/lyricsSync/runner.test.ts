@@ -307,6 +307,18 @@ describe('a measurement under way', () => {
     expect(keep.mock.calls[0]![0].lyricsId).not.toBe(lyricsIdOf(LINES));
   });
 
+  // GRIFFIN: the first song starts on YouTube and changes over to a lossless copy while it plays.
+  it('goes on to its end when the song changes over to its lossless copy, and is not begun again', async () => {
+    start({ observing: true });
+    await wait(31_000);
+    expect(measure).toHaveBeenCalledTimes(1);
+    play(A, LENGTH, 'addon');
+    await wait(60_000);
+    expect(measure.mock.calls[0]![1].aborted).toBe(false);
+    expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ trackId: A, playing: `yt:${A}` }), 'result');
+    expect(measure).toHaveBeenCalledTimes(1);
+  });
+
   it('goes on to its end when a value is set by hand, or the view is closed', async () => {
     start();
     await wait(32_000);
