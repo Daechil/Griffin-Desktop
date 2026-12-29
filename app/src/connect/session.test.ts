@@ -79,7 +79,7 @@ vi.mock('@/playback/youtube/engine', () => ({
 }));
 vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo: () => {} }));
 
-const { connectPlayer, convertVersion, partyPlayer, prefetchRestoredTrack, rebindAudioOutputMode, restoreLastPlayback, usePlayer } = await import('@/state/player');
+const { connectPlayer, convertVersion, partyPlayer, prefetchRestoredTrack, rebindAudioOutputMode, restoreLastPlayback, setPartyHooks, usePlayer } = await import('@/state/player');
 const { useVersionSwitch } = await import('@/playback/versionSwitch');
 const { installAddon, startConnect, takeBack, transferTo, useConnect } = await import('./session');
 const { setLocale, t } = await import('@/i18n');
@@ -747,6 +747,192 @@ describe('music moved from one phone to another', () => {
     const before = usePlayer.getState().queue;
     network.say({ kind: 'message', from: 'phone', message: phone.state } as never);
     expect(usePlayer.getState().queue).toBe(before);
+  });
+});
+
+// BitChord-PC 561897b0
+describe('a phone that starts playing by itself', () => {
+  const arrives = (...devices: ConnectDevice[]) => network.say({ kind: 'snapshot', snapshot: { devices } } as never);
+  const says = (playing: boolean) => reports({ active: playing, playing });
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+  const hands = () =>
+    network.say({ kind: 'message', from: 'phone', message: { t: 'load', tracks: [{ id: 'handedSong1', title: 'handed' }], index: 0, positionMs: 5_000, playing: true } } as never);
+  /** A phone that is quiet, while a plays here. */
+  const playingHere = async () => {
+    arrives(phone, tablet);
+    says(false);
+    const audio = await playList('a');
+    await audio.play();
+    return audio;
+  };
+
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }));
+  afterEach(() => void vi.useRealTimers());
+
+  it('stops the song here, and leaves it to be played on', async () => {
+    const audio = await playingHere();
+    says(true);
+    expect(sounding()).toEqual([]);
+    expect(shown()).toEqual({ song: 'a', status: 'paused', error: null, row: 'a' });
+    usePlayer.getState().togglePlay();
+    await vi.waitFor(() => expect(sounding()).toEqual([audio]));
+    // Its next reports say nothing new.
+    says(true);
+    expect(sounding()).toEqual([audio]);
+  });
+
+  it('stops a song that still loads: Play loads it again, from the same place', async () => {
+    arrives(phone);
+    says(false);
+    void connectPlayer.load([track('a')], 0, 42, true, { title: 'List', type: 'other' });
+    const late = await loading('a');
+    says(true);
+    expect(shown().status).toBe('paused');
+    late.finish.resolve();
+    await settle();
+    expect(sounding()).toEqual([]);
+    usePlayer.getState().togglePlay();
+    expect((await loading('a')).startSec).toBe(42);
+  });
+
+  it('is left alone when it already played as it connected, here too', async () => {
+    const audio = await playList('a');
+    await audio.play();
+    arrives(phone);
+    says(true);
+    later(15_000);
+    says(true);
+    expect(sounding()).toEqual([audio]);
+  });
+
+  it('stops the song it handed over once it plays one of its own, not before it has stopped', async () => {
+    arrives(phone);
+    later(5_000);
+    says(true);
+    hands();
+    (await loading('handedSong1')).finish.resolve();
+    await vi.waitFor(() => expect(sounding()).toHaveLength(1));
+    says(true);
+    expect(sounding()).toHaveLength(1);
+    says(false);
+    expect(sounding()).toHaveLength(1);
+    says(true);
+    expect(sounding()).toEqual([]);
+  });
+
+  it('stops the song it handed over when it never stops itself', async () => {
+    arrives(phone);
+    hands();
+    (await loading('handedSong1')).finish.resolve();
+    await vi.waitFor(() => expect(sounding()).toHaveLength(1));
+    later(3_000);
+    says(true);
+    expect(sounding()).toEqual([]);
+  });
+
+  it('doesn’t stop music that was just taken back from it', async () => {
+    const audio = await playingHere();
+    await transferTo('phone');
+    takeBack();
+    const back = await loading('a');
+    back.finish.resolve();
+    await vi.waitFor(() => expect(sounding()).toHaveLength(1));
+    // It had the song a moment before it heard that it is not to play it.
+    says(true);
+    says(false);
+    expect(sounding()).toHaveLength(1);
+    expect(audio).toBeTruthy();
+  });
+
+  it('changes nothing while another phone plays for this computer', async () => {
+    await playingHere();
+    await transferTo('tablet');
+    says(true);
+    expect(useConnect.getState().remote).toBe('tablet');
+    expect(shown()).toEqual(phonesSong);
+  });
+
+  it('doesn’t stop a party, which would only start again', async () => {
+    const audio = await playingHere();
+    setPartyHooks({ inParty: () => true } as never);
+    says(true);
+    setPartyHooks(null);
+    expect(sounding()).toEqual([audio]);
+  });
+
+  it('stops the song it asked to pause while that still loaded', async () => {
+    usePlayer.getState().playTracks([track('a')], 0, source);
+    const late = await loading('a');
+    network.say({ kind: 'message', from: 'phone', message: { t: 'control', action: 'pause' } } as never);
+    late.finish.resolve();
+    await settle();
+    expect(sounding()).toEqual([]);
+    expect(shown().status).toBe('paused');
+  });
+});
+
+// BitChord-PC 561897b0
+describe('mute while a phone plays', () => {
+  const volumes = () => sent.flatMap(({ message: m }) => (m.t === 'control' && m.action === 'volume' ? [m.volume] : []));
+  const level = () => ({ volume: usePlayer.getState().volume, muted: usePlayer.getState().muted });
+  const at = (volume: number) => useConnect.setState({ snapshot: { devices: [{ ...phone, state: { ...phone.state!, volume } }] } as never });
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    at(0.8);
+    usePlayer.setState({ volume: 0.65, muted: false });
+    await transferTo('phone');
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it('silences the phone, and brings its own level back', () => {
+    usePlayer.getState().toggleMute();
+    expect(volumes()).toEqual([0]);
+    reports({ volume: 0 });
+    expect(level()).toEqual({ volume: 0.8, muted: true });
+    usePlayer.getState().toggleMute();
+    expect(volumes()).toEqual([0, 0.8]);
+    expect(level()).toEqual({ volume: 0.8, muted: false });
+  });
+
+  it('holds through a report from before the phone heard of it', () => {
+    usePlayer.getState().toggleMute();
+    reports({ volume: 0.8 });
+    expect(level()).toEqual({ volume: 0.8, muted: true });
+    reports({ volume: 0 });
+    usePlayer.getState().toggleMute();
+    expect(volumes()).toEqual([0, 0.8]);
+  });
+
+  it('ends when the phone is turned up by hand', () => {
+    usePlayer.getState().toggleMute();
+    reports({ volume: 0 });
+    vi.setSystemTime(Date.now() + 5_000);
+    reports({ volume: 0.4 });
+    expect(level()).toEqual({ volume: 0.4, muted: false });
+  });
+
+  it('ends when the level is moved here', () => {
+    usePlayer.getState().toggleMute();
+    usePlayer.getState().setVolume(0.35);
+    reports({ volume: 0.35 });
+    expect(volumes()).toEqual([0, 0.35]);
+    expect(level()).toEqual({ volume: 0.35, muted: false });
+  });
+
+  it('never turns a phone found silent up all the way', async () => {
+    leaves();
+    at(0);
+    await transferTo('phone');
+    sent.length = 0;
+    usePlayer.getState().toggleMute();
+    expect(volumes()).toEqual([0.3]);
+  });
+
+  it('leaves this computer’s own mute as it was', () => {
+    usePlayer.getState().toggleMute();
+    takeBack();
+    expect(level()).toEqual({ volume: 0.65, muted: false });
   });
 });
 

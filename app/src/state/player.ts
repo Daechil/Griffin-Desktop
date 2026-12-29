@@ -215,6 +215,8 @@ let active = 0;
  * loaded. Cleared once `startAt` or `prefetchRestoredTrack` finishes loading.
  */
 let restoredPositionSec: number | null = null;
+/** GRIFFIN: where the song being loaded is to start. */
+let loadingFromSec = 0;
 /** True while the active track was restored on startup (device cache or YouTube sync) rather than freshly started. */
 let restoredTrackActive = false;
 
@@ -977,6 +979,7 @@ export interface RemoteHooks {
   seek(seconds: number): void;
   jumpTo(index: number): void;
   setVolume(volume: number): void;
+  toggleMute(): void;
   cycleRepeat(): void;
   toggleShuffle(): void;
   playhead(): { sec: number; paused: boolean } | null;
@@ -995,7 +998,7 @@ export function setRemoteHooks(hooks: RemoteHooks | null): void {
 /** The player shows (and drives) a phone's playback; this computer's own audio is paused underneath. */
 export const isRemote = () => !!remoteHooks?.active();
 const remote = () => (remoteHooks?.active() ? remoteHooks : null);
-const inParty = () => !!partyHooks?.inParty();
+export const inParty = () => !!partyHooks?.inParty();
 /** GRIFFIN: a phone's queue and a party's are not this computer's to extend. */
 export const canExtendQueue = () => !isRemote() && !inParty();
 
@@ -1426,6 +1429,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   toggleMute() {
+    const r = remote();
+    if (r) return r.toggleMute(); // GRIFFIN: upstream BitChord-PC 561897b0
     set({ muted: !get().muted });
     applyVolumes();
     saveSettings(get());
@@ -1628,6 +1633,7 @@ async function startAt(
   prefetching = null;
   prefetchedVideoId = null;
   restoredPositionSec = null;
+  loadingFromSec = startSec;
   cancelNextPrefetch(false);
   cancelCrossfade();
   const token = ++loadToken;
@@ -2839,6 +2845,17 @@ export const partyPlayer = {
 
 // ---- BitChord Connect's door: a phone handing its music to this computer ----------------
 
+/** GRIFFIN: stops both decks and whatever loads. With nothing loaded, Play has to load the song shown, from [sec]. */
+function emptyDecks(sec: number): void {
+  loadToken++;
+  cancelCrossfade();
+  cancelNextPrefetch(false);
+  prefetching = null;
+  prefetchedVideoId = null;
+  restoredPositionSec = sec;
+  for (const { engine } of decks ?? []) void engine.stop().catch(() => {});
+}
+
 export const connectPlayer = {
   /** Plays [tracks] from [index] at [startSec]; starts it only when [play]. */
   load(tracks: Track[], index: number, startSec: number, play: boolean, source: QueueSource): Promise<void> {
@@ -2872,6 +2889,7 @@ export const connectPlayer = {
     nowPlaying: NowPlaying | null;
     status: PlayerStatus;
     volume: number;
+    muted?: boolean;
     repeat: RepeatMode;
     shuffle: boolean;
     source: QueueSource;
@@ -2892,7 +2910,7 @@ export const connectPlayer = {
       status: view.status,
       error: null,
       volume: view.volume,
-      muted: false,
+      muted: view.muted ?? false,
       repeat: view.repeat,
       shuffle: view.shuffle,
       radioActive: false,
@@ -2900,16 +2918,9 @@ export const connectPlayer = {
   },
   /** GRIFFIN: a phone plays now: empties both decks, so that nothing still loading is heard or shown here later. */
   handOver(): void {
-    loadToken++;
     // A station still looked up was for whoever played before.
     nextGeneration();
-    cancelCrossfade();
-    cancelNextPrefetch(false);
-    prefetching = null;
-    prefetchedVideoId = null;
-    // With nothing loaded, Play has to load the song shown.
-    restoredPositionSec = 0;
-    for (const { engine } of decks ?? []) void engine.stop().catch(() => {});
+    emptyDecks(0);
   },
   /** Puts this computer's own settings back after mirroring a phone. */
   restoreSettings(settings: Pick<Settings, 'volume' | 'muted' | 'repeat' | 'shuffle'>): void {
@@ -2917,7 +2928,12 @@ export const connectPlayer = {
     applyVolumes();
   },
   play: partyPlayer.play,
-  pause: partyPlayer.pause,
+  /** GRIFFIN: upstream BitChord-PC 561897b0: a song still loading is let go too, or it would start on its own once it is there. */
+  pause(): void {
+    if (isRemote() || usePlayer.getState().status !== 'loading') return partyPlayer.pause();
+    emptyDecks(prefetching ? (restoredPositionSec ?? 0) : loadingFromSec);
+    usePlayer.setState({ status: 'paused' });
+  },
   seekTo: partyPlayer.seekTo,
   startAt(index: number): Promise<void> {
     return startAt(index);

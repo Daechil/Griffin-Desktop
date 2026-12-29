@@ -27,7 +27,7 @@ import { desktop } from '@/desktop';
 import { t as i18nT } from '@/i18n';
 import { asEntry, type QueueEntry, type QueueSource } from '@/playback/queue/timeline';
 import { trackLog } from '@/playback/trackLog';
-import { connectPlayer, getAudio, getPlayhead, setRemoteHooks, usePlayer } from '@/state/player';
+import { connectPlayer, getAudio, getPlayhead, inParty, setRemoteHooks, usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
 
 /**
@@ -65,6 +65,54 @@ const PHONE_SOURCE = (name: string): QueueSource => ({ title: name, type: 'other
 let servingFor: string | null = null;
 /** Where the last Queue published starts in the local queue. */
 let windowStart = 0;
+
+/**
+ * GRIFFIN: upstream BitChord-PC 561897b0: a phone that starts playing by itself stops the music here.
+ * What each connected phone last said: whether it plays (null until it says so), and until when its word
+ * may still be about the music that just went to it or came from it.
+ */
+const phones = new Map<string, { since: number; playing: boolean | null; unsettledUntil: number }>();
+const SETTLE_MS = 2_000;
+
+function phoneOf(id: string) {
+  let phone = phones.get(id);
+  if (!phone) phones.set(id, (phone = { since: Date.now(), playing: null, unsettledUntil: 0 }));
+  return phone;
+}
+
+function notePhones({ devices }: ConnectSnapshot) {
+  const here = new Set(devices.filter((d) => d.connected).map((d) => d.id));
+  here.forEach(phoneOf);
+  for (const id of phones.keys()) if (!here.has(id)) phones.delete(id);
+}
+
+/** What [id] says next may still be about music it is giving up. */
+const unsettle = (id: string) => void (phoneOf(id).unsettledUntil = Date.now() + SETTLE_MS);
+
+/** Tells [id] to stop. */
+function release(id: string) {
+  unsettle(id);
+  void send(id, { t: 'release', stop: true });
+}
+
+function phoneSaid(id: string, state: State) {
+  const phone = phoneOf(id);
+  const { playing: before, since, unsettledUntil } = phone;
+  const now = Date.now();
+  const playing = state.active && state.playing;
+  // Not noted either: still playing once this is over, it has started.
+  if (playing && now < unsettledUntil) return;
+  phone.playing = playing;
+  // It handed its music over, and has stopped: what it plays next is its own.
+  if (!playing && servingFor === id) phone.unsettledUntil = 0;
+  // Just connected and playing already: both were left on.
+  if (!playing || before || (before === null && now - since < SETTLE_MS)) return;
+  // A party goes on by itself: stopped, it would start again.
+  if (useConnect.getState().remote || inParty()) return;
+  if (servingFor === id) servingFor = null;
+  const { status } = usePlayer.getState();
+  if (status === 'playing' || status === 'loading' || status === 'buffering') connectPlayer.pause();
+}
 
 // ---- Conversions -------------------------------------------------------------------------
 
@@ -193,7 +241,7 @@ export async function transferTo(id: string) {
   const load: Load = { t: 'load', tracks, index: at, positionMs: Math.round(now.sec * 1000), playing: now.playing, repeat };
   const reached = await send(id, load);
   if (choice < settled) {
-    if (reached && useConnect.getState().remote !== id) void send(id, { t: 'release', stop: true });
+    if (reached && useConnect.getState().remote !== id) release(id);
     return;
   }
   // Sent only says it was written out: the phone may have left meanwhile, and there is nothing to control then.
@@ -208,14 +256,35 @@ export async function transferTo(id: string) {
 /** This computer's own settings while it mirrors a phone, to put back after. */
 let localSettings: { volume: number; muted: boolean; repeat: Repeat; shuffle: boolean } | null = null;
 
+/**
+ * GRIFFIN: upstream BitChord-PC 561897b0: a phone has no mute of its own: muted from here, its volume is 0.
+ * The level it was last heard at is what comes back; [mutedAt] is when it was muted from here.
+ */
+let phoneLevel: number | null = null;
+let mutedAt: number | null = null;
+/** What a phone found silent is turned up to: its whole volume could be far too loud. */
+const UNKNOWN_LEVEL = 0.3;
+
+/** The volume and mute to show for a phone at [reported]. */
+function volumeOf(reported: number) {
+  if (reported > 0) {
+    // One said before it heard of the mute doesn't end it.
+    if (mutedAt !== null && Date.now() - mutedAt < SETTLE_MS) return { volume: phoneLevel ?? reported, muted: true };
+    mutedAt = null;
+    phoneLevel = reported;
+  }
+  return mutedAt === null ? { volume: reported, muted: false } : { volume: phoneLevel ?? UNKNOWN_LEVEL, muted: true };
+}
+
 function enterRemote(id: string) {
   const before = useConnect.getState().remote;
+  if (before !== id) phoneLevel = mutedAt = null; // GRIFFIN
   if (!before) {
     const { volume, muted, repeat, shuffle } = usePlayer.getState();
     localSettings = { volume, muted, repeat, shuffle };
   } else if (before !== id) {
     // GRIFFIN: the music moved from one phone to another.
-    void send(before, { t: 'release', stop: true });
+    release(before);
   }
   useConnect.setState({ remote: id });
   connectPlayer.handOver(); // GRIFFIN
@@ -289,7 +358,7 @@ function mirror(id: string) {
         }
       : null,
     status: !state ? 'paused' : state.buffering ? 'buffering' : state.playing ? 'playing' : 'paused',
-    volume: state?.volume ?? 1,
+    ...volumeOf(state?.volume ?? 1), // GRIFFIN
     repeat: state?.repeat ?? 'off',
     shuffle: !!state?.shuffle,
     source: PHONE_SOURCE(device.name),
@@ -307,7 +376,7 @@ export function takeBack() {
   // GRIFFIN: a song that can't play here goes on where it is.
   if (!given && device?.state?.track && !playableOf(device)) return toast(i18nT('devices.cantPlayHere'));
   settled = ++chosen; // GRIFFIN
-  void send(id, { t: 'release', stop: true });
+  release(id);
   leaveRemote(given?.playing ?? device?.state?.playing ?? true);
 }
 
@@ -340,6 +409,8 @@ function onLoad(from: string, load: Load) {
     given = null; // GRIFFIN
   }
   servingFor = from;
+  unsettle(from); // GRIFFIN: it still plays until it hears that this computer does.
+  phoneOf(from).playing = false;
   if (load.repeat) usePlayer.setState({ repeat: load.repeat });
   void connectPlayer
     .load(tracks.map(toTrack), index, load.positionMs / 1000, load.playing, PHONE_SOURCE(device?.name ?? i18nT('devices.yourPhone')))
@@ -506,6 +577,7 @@ export const hasAddon = (url: string) => !!duplicateOf(url);
 
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
+    notePhones(event.snapshot); // GRIFFIN
     const remote = useConnect.getState().remote;
     // The phone this computer was the remote of left the network: the music
     // stays where it was, and this computer stops pretending to drive it.
@@ -530,6 +602,7 @@ function onEvent(event: ConnectEvent) {
       if (message.t === 'state') heardFrom(message); // GRIFFIN
       mirror(from);
     }
+    if (message.t === 'state') phoneSaid(from, message); // GRIFFIN
   }
   switch (message.t) {
     case 'load':
@@ -624,7 +697,11 @@ function askPhoneForLyrics(track: LyricsTrack): Promise<LyricsResult | null | un
 export function startConnect(): () => void {
   const api = desktop?.connect;
   if (!api) return () => {};
-  void api.snapshot().then((snapshot) => snapshot && useConnect.setState({ snapshot }));
+  void api.snapshot().then((snapshot) => {
+    if (!snapshot) return;
+    notePhones(snapshot); // GRIFFIN
+    useConnect.setState({ snapshot });
+  });
   const off = api.onEvent(onEvent);
   // A star tapped here repaints the phone's at once.
   const offLike = onLocalLike((id, liked) => {
@@ -673,8 +750,24 @@ export function startConnect(): () => void {
       if (track) control('jump', { id: track.videoId, index });
     },
     setVolume(volume) {
+      mutedAt = null; // GRIFFIN
       usePlayer.setState({ volume, muted: false });
       control('volume', { volume });
+    },
+    // GRIFFIN: upstream BitChord-PC 561897b0
+    toggleMute() {
+      const { volume, muted } = usePlayer.getState();
+      if (muted || volume === 0) {
+        const level = phoneLevel ?? UNKNOWN_LEVEL;
+        mutedAt = null;
+        usePlayer.setState({ volume: level, muted: false });
+        control('volume', { volume: level });
+      } else {
+        phoneLevel = volume;
+        mutedAt = Date.now();
+        usePlayer.setState({ muted: true });
+        control('volume', { volume: 0 });
+      }
     },
     cycleRepeat() {
       const repeat = ({ off: 'all', all: 'one', one: 'off' } as const)[usePlayer.getState().repeat];
@@ -701,6 +794,7 @@ export function startConnect(): () => void {
   return () => {
     off();
     offLike();
+    phones.clear(); // GRIFFIN
     setPeerLyrics(null);
     clearInterval(timer);
     unsubscribe();

@@ -51,7 +51,10 @@ export async function browse(waitMs = 1500): Promise<Found[]> {
           }
           resolve();
         };
-        socket.on('error', done);
+        socket.on('error', (error) => {
+          console.warn(`BitChord: Connect mDNS on ${address} failed:`, error);
+          done();
+        });
         socket.on('message', (packet, rinfo) => {
           for (const entry of parseResponse(packet, rinfo.address)) {
             const key = entry.id ?? `${entry.host}:${entry.port}`;
@@ -187,6 +190,36 @@ interface DnsRecord {
   dataAt: number;
 }
 
+/**
+ * The best of a host's IPv4 addresses: the one sharing the longest prefix
+ * with [from], the address the announcement actually came from. A phone can
+ * advertise several (Wi-Fi, a VPN, a stale lease); the first is not
+ * necessarily the one this computer can reach.
+ */
+export function closestAddress(addresses: string[], from: string): string | null {
+  const usable = addresses
+    .map((address) => address.trim())
+    .filter((address) => /^\d{1,3}(\.\d{1,3}){3}$/.test(address))
+    .filter((address) => !address.startsWith('0.') && !address.startsWith('127.') && !address.startsWith('169.254.') && address !== '255.255.255.255');
+  if (!usable.length) return null;
+  const bits = (address: string): number =>
+    address.split('.').reduce((value, octet) => ((value << 8) | (Number(octet) & 0xff)) >>> 0, 0) >>> 0;
+  const source = bits(from);
+  let best = usable[0]!;
+  let bestScore = -1;
+  for (const address of usable) {
+    const diff = (bits(address) ^ source) >>> 0;
+    const score = diff === 0 ? 32 : Math.clz32(diff);
+    if (score > bestScore) {
+      best = address;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+const addressOf = (data: Buffer): string | null => (data.length === 4 ? [...data].join('.') : null);
+
 /** Every PTR/SRV/TXT/A record in a response, then the services they add up to. */
 export function parseResponse(packet: Buffer, from: string): Found[] {
   try {
@@ -201,22 +234,42 @@ export function parseResponse(packet: Buffer, from: string): Found[] {
       const type = packet.readUInt16BE(next);
       const len = packet.readUInt16BE(next + 8);
       const dataAt = next + 10;
-      records.push({ name: name.toLowerCase(), type, data: packet.subarray(dataAt, dataAt + len), dataAt });
+      records.push({ name, type, data: packet.subarray(dataAt, dataAt + len), dataAt });
       at = dataAt + len;
     }
 
-    const instances = records
-      .filter((r) => r.type === TYPE_PTR && r.name === SERVICE.toLowerCase())
-      .map((r) => readName(packet, r.dataAt)[0]);
+    const service = SERVICE.toLowerCase();
+    const instances: string[] = [];
+    const seen = new Set<string>();
+    const addInstance = (name: string) => {
+      const key = name.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      instances.push(name);
+    };
+    for (const record of records) {
+      if (record.type === TYPE_PTR && record.name.toLowerCase() === service) addInstance(readName(packet, record.dataAt)[0]);
+    }
+    // The PTR and the instance's own records are not guaranteed to share a
+    // datagram (a large answer is split, and records refresh on their own
+    // TTLs). An SRV owner under the service names the same instance, so it can
+    // stand in for a PTR that arrived in another packet or was suppressed.
+    for (const record of records) {
+      if (record.type === TYPE_SRV && record.name.toLowerCase().endsWith(`.${service}`)) addInstance(record.name);
+    }
+
     return instances.flatMap((instance) => {
       const key = instance.toLowerCase();
-      const srv = records.find((r) => r.type === TYPE_SRV && r.name === key);
+      const srv = records.find((r) => r.type === TYPE_SRV && r.name.toLowerCase() === key);
       if (!srv) return [];
       const port = srv.data.readUInt16BE(4);
-      const target = readName(packet, srv.dataAt + 6)[0].toLowerCase();
-      const a = records.find((r) => r.type === TYPE_A && r.name === target && r.data.length === 4);
-      const host = a ? [...a.data].join('.') : from;
-      const txt = records.find((r) => r.type === TYPE_TXT && r.name === key);
+      const target = readName(packet, srv.dataAt + 6)[0];
+      const addresses = records
+        .filter((r) => r.type === TYPE_A && r.name.toLowerCase() === target.toLowerCase())
+        .map((r) => addressOf(r.data))
+        .filter((a): a is string => !!a);
+      const host = closestAddress(addresses, from) ?? from;
+      const txt = records.find((r) => r.type === TYPE_TXT && r.name.toLowerCase() === key);
       const attrs = txt ? parseTxt(txt.data) : {};
       return [
         {
@@ -228,7 +281,11 @@ export function parseResponse(packet: Buffer, from: string): Found[] {
         },
       ];
     });
-  } catch {
+  } catch (error) {
+    // A malformed datagram must not take discovery down, but it must not be
+    // invisible either: a packet that never parses looks exactly like a phone
+    // that never answered.
+    console.warn('BitChord: Connect mDNS response could not be parsed:', error);
     return [];
   }
 }
