@@ -929,6 +929,27 @@ describe('mute while a phone plays', () => {
     expect(volumes()).toEqual([0.3]);
   });
 
+  it('never takes a phone that has said nothing yet to be at its loudest', async () => {
+    const silentSoFar = async () => {
+      leaves();
+      useConnect.setState({ snapshot: { devices: [{ ...phone, state: null }] } as never });
+      await transferTo('phone');
+      sent.length = 0;
+    };
+    await silentSoFar();
+    reports({ volume: 0 });
+    expect(level()).toEqual({ volume: 0, muted: false });
+    usePlayer.getState().toggleMute();
+    expect(volumes()).toEqual([0.3]);
+
+    // Muted before it said anything: the level shown was no word of its own either.
+    await silentSoFar();
+    usePlayer.getState().toggleMute();
+    reports({ volume: 0 });
+    usePlayer.getState().toggleMute();
+    expect(volumes()).toEqual([0, 0.3]);
+  });
+
   it('leaves this computer’s own mute as it was', () => {
     usePlayer.getState().toggleMute();
     takeBack();

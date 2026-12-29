@@ -4,7 +4,6 @@ import {
   acquireMixClock,
   applyMixingCharsStyle,
   prefersReducedMotion,
-  resetSharedMixBroadcast,
   stepSharedMix,
 } from './mixSync';
 
@@ -45,13 +44,7 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
   const seek = usePlayer((s) => s.seek);
   const [dragging, setDragging] = useState<number | null>(null);
 
-  useEffect(() => {
-    const release = acquireMixClock();
-    return () => {
-      release();
-      resetSharedMixBroadcast();
-    };
-  }, []);
+  useEffect(() => acquireMixClock(), []);
 
   useEffect(() => {
     const audio = getAudio();
@@ -82,6 +75,8 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
       if (mix.active || lastMixActive) {
         element.style.opacity = mix.active ? String(mix.alpha) : '';
         if (mixLabel.current) {
+          // GRIFFIN: the badge gives its room up in the very frame "Mixing" takes it, and back: the title beside them moves once.
+          const showsMixing = mix.active && mix.mixFade > 0;
           if (hideTimestampsDuringMix) {
             for (const span of [elapsed.current, remaining.current]) {
               if (span) span.style.opacity = mix.active ? String(1 - mix.cover) : '';
@@ -92,14 +87,14 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
             qualityLabel.current.style.transform = mix.active
               ? `translateY(${(1 - mix.qualityFade) * 3}px) scale(${0.96 + mix.qualityFade * 0.04})`
               : '';
-            if (mix.active && mix.qualityFade < 0.2) qualityLabel.current.dataset.hidden = '';
+            if (showsMixing) qualityLabel.current.dataset.hidden = '';
             else delete qualityLabel.current.dataset.hidden;
           }
           mixLabel.current.style.opacity = mix.active ? String(mix.mixFade) : '0';
           mixLabel.current.style.transform = mix.active
             ? `translateY(${(1 - mix.mixFade) * -3}px) scale(${0.96 + mix.mixFade * 0.04})`
             : '';
-          if (mix.active) mixLabel.current.dataset.visible = '';
+          if (showsMixing) mixLabel.current.dataset.visible = '';
           else delete mixLabel.current.dataset.visible;
           if (mix.active && mix.mixFade > 0.2) mixLabel.current.dataset.active = '';
           else delete mixLabel.current.dataset.active;

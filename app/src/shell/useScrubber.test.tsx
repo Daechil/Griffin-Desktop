@@ -264,4 +264,33 @@ describe('useScrubber Mixing label for a plain crossfade', () => {
 
     unsub();
   });
+
+  it('keeps the broadcast going when one of two scrubbers closes, and ends it with the last', async () => {
+    mockBeat = null;
+    mockCrossfading = true;
+    const frames: boolean[] = [];
+    const unsub = subscribeMixFrame((f) => frames.push(f.active));
+    const show = (mini: boolean, full: boolean) =>
+      act(async () =>
+        root.render(
+          <>
+            {mini && <MiniplayerWithMixHarness key="mini" />}
+            {full && <FullscreenHarness key="full" />}
+          </>,
+        ),
+      );
+
+    await show(true, true);
+    await waitUntil(() => host.querySelector('[data-testid="lcd-mix"]')!.hasAttribute('data-active'));
+
+    frames.length = 0;
+    await show(true, false);
+    await settle(40);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames).not.toContain(false);
+
+    await show(false, false);
+    expect(frames.at(-1)).toBe(false);
+    unsub();
+  });
 });

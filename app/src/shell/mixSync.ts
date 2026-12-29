@@ -156,6 +156,8 @@ export function acquireMixClock(): () => void {
       Object.assign(sharedPulse, createMixPulse());
       lastFrameNow = null;
       lastFrame = null;
+      // GRIFFIN: only with the last one gone: the others still draw the blend.
+      resetSharedMixBroadcast();
     }
   };
 }

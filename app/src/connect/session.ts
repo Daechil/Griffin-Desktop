@@ -265,11 +265,12 @@ let mutedAt: number | null = null;
 /** What a phone found silent is turned up to: its whole volume could be far too loud. */
 const UNKNOWN_LEVEL = 0.3;
 
-/** The volume and mute to show for a phone at [reported]. */
-function volumeOf(reported: number) {
+/** The volume and mute to show for a phone at [reported]: undefined until it has said, which is no level to come back to. */
+function volumeOf(reported: number | undefined) {
+  if (reported === undefined) return { volume: phoneLevel ?? 1, muted: mutedAt !== null };
   if (reported > 0) {
     // One said before it heard of the mute doesn't end it.
-    if (mutedAt !== null && Date.now() - mutedAt < SETTLE_MS) return { volume: phoneLevel ?? reported, muted: true };
+    if (mutedAt !== null && Date.now() - mutedAt < SETTLE_MS) return { volume: (phoneLevel ??= reported), muted: true };
     mutedAt = null;
     phoneLevel = reported;
   }
@@ -316,6 +317,7 @@ function leaveRemote(play: boolean, refusedBy?: string) {
   useConnect.setState({ remote: null });
   if (localSettings) connectPlayer.restoreSettings(localSettings);
   localSettings = null;
+  phoneLevel = mutedAt = null; // GRIFFIN
   if (given) {
     // GRIFFIN: the phone never got to play it.
     const { queue, index, sec } = given;
@@ -358,7 +360,7 @@ function mirror(id: string) {
         }
       : null,
     status: !state ? 'paused' : state.buffering ? 'buffering' : state.playing ? 'playing' : 'paused',
-    ...volumeOf(state?.volume ?? 1), // GRIFFIN
+    ...volumeOf(state?.volume), // GRIFFIN
     repeat: state?.repeat ?? 'off',
     shuffle: !!state?.shuffle,
     source: PHONE_SOURCE(device.name),
@@ -763,7 +765,8 @@ export function startConnect(): () => void {
         usePlayer.setState({ volume: level, muted: false });
         control('volume', { volume: level });
       } else {
-        phoneLevel = volume;
+        // Before the phone has said its level, the one shown is only a stand-in.
+        if (phone()?.state?.volume !== undefined) phoneLevel = volume;
         mutedAt = Date.now();
         usePlayer.setState({ muted: true });
         control('volume', { volume: 0 });
