@@ -13,7 +13,7 @@ import { deferred, type Deferred } from '@/testing/deferred';
 import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
 
 /** Lets the test have a playing song's better source found, as its engine does. */
-const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; promotePrefetched: () => void; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string>; onRevertSource?: (videoId: string, meta: unknown) => Promise<string>; swapBlocked?: (videoId: string) => string | null }[]);
+const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; promotePrefetched: () => void; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string>; onRevertSource?: (videoId: string, meta: unknown) => Promise<string>; swapBlocked?: (videoId: string) => string | null; endBlend?: () => void }[]);
 /** Every load waits here for the test to answer it. */
 const loads = vi.hoisted(() => [] as { videoId: string; options: { prefetch?: boolean; allowExclusive?: boolean; preferAddonWaitMs?: number }; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
@@ -1474,6 +1474,42 @@ describe('the playing song’s other source', () => {
       vi.useRealTimers();
     }
     expect(loads.map((l) => l.videoId)).toEqual(['b']);
+  });
+
+  it('leaves the spare deck to the next song when it arrives after the listener ended the change', async () => {
+    const { deck, other, arrive } = await playing();
+    const merge = deck.onMergeSource!('a', {}, stream);
+    usePlayer.getState().seek(10);
+    await untilPrefetch();
+    expect((await loading('b')).audio).toBe(other.audio);
+    stopped.length = 0;
+    arrive();
+    expect(await merge).toBe('cancelled');
+    expect(stopped).toEqual([]);
+  });
+
+  it('can take the deck from a crossfade that is loading, but not once the next song is in front', async () => {
+    const { audio, deck, other } = await playing();
+    nearEnd(audio);
+    const next = await loading('b');
+    expect(deck.swapBlocked!('a')).toBe('busy');
+    stopped.length = 0;
+    other.endBlend!();
+    expect(deck.swapBlocked!('a')).toBe('busy');
+    deck.endBlend!();
+    expect(deck.swapBlocked!('a')).toBeNull();
+    expect(stopped).toEqual([next.audio]);
+  });
+
+  it('can take the deck from AutoMix’s blend', async () => {
+    const { deck } = await playing();
+    usePlayer.setState({ automix: true });
+    await karaokeRoute();
+    automix.dj.mixing = true;
+    expect(deck.swapBlocked!('a')).toBe('deferred');
+    deck.endBlend!();
+    expect(automix.dj.mixing).toBe(false);
+    expect(deck.swapBlocked!('a')).toBeNull();
   });
 
   it('is YouTube’s own again by the same blend', async () => {

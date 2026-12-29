@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // GRIFFIN: a stream YouTube stops serving: the refused anonymous session, the SABR stream that runs dry, and AutoMix's waiting deck.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from '@/testing/deferred';
 
 const calls = vi.hoisted(() => ({
@@ -328,4 +328,65 @@ it.each([
   Object.assign(engine, { onYouTube: { videoId: 'song', meta, kbps: 141 } });
   engine.promotePrefetched();
   expect(secondLook).toHaveBeenCalledTimes(waiting ? 1 : looks);
+});
+
+const songMeta = { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null };
+const lossless = { url: 'https://cdn.example.com/a.flac', configId: 'tidal', sourceName: 'Tidal', format: { codec: 'flac', container: 'flac', lossless: true } };
+
+describe('the look for a better copy, once its song is loaded anew', () => {
+  /** A look that has found a copy, on an engine playing YouTube's own; the next look never ends. */
+  async function looking(outcome: 'busy' | 'cutover', onLoad?: (n: number) => Promise<void>) {
+    const it = setUp({ onLoad });
+    await it.engine.load('song');
+    useAddons.setState({ loaded: true, playFromAddons: true });
+    useUpgrades.setState({ upgrading: [] });
+    const findBetter = vi.fn(() => new Promise<unknown>(() => {})).mockResolvedValueOnce(lossless);
+    Object.assign(it.engine, { findBetter, onYouTube: { videoId: 'song', meta: songMeta, kbps: 141 } });
+    const merge = vi.fn(async () => outcome);
+    it.engine.onMergeSource = merge;
+    const inner = it.engine as unknown as { secondLook: (...args: unknown[]) => Promise<unknown> };
+    const look = inner.secondLook('song', songMeta, 141, null, false);
+    await vi.waitFor(() => expect(merge).toHaveBeenCalledTimes(1));
+    return { ...it, findBetter, look };
+  }
+  const upgrading = () => useUpgrades.getState().upgrading;
+
+  it('is not said to be over by the one before it, which was waiting to try again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { inner, look, findBetter } = await looking('busy');
+      await vi.advanceTimersByTimeAsync(500);
+      inner.onShakaError(refusal());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(findBetter).toHaveBeenCalledTimes(2);
+      expect(upgrading()).toEqual(['song']);
+      expect(await Promise.race([look, vi.advanceTimersByTimeAsync(0).then(() => 'still waiting')])).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(upgrading()).toEqual(['song']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is over at once when another song comes while the copy is being put on this deck', async () => {
+    const { engine, player, look } = await looking('cutover', (n) => (n === 2 ? new Promise(() => {}) : Promise.resolve()));
+    await vi.waitFor(() => expect(player.load).toHaveBeenCalledTimes(2));
+    expect(upgrading()).toEqual(['song']);
+    await engine.load('next');
+    expect(upgrading()).toEqual([]);
+    void look;
+  });
+});
+
+it.each([
+  ['alone', []],
+  ['with a better copy still looked for', ['song']],
+])('a refused stream loaded anew %s stays off exclusive output where it was', async (_, upgrading) => {
+  const { engine, inner } = setUp();
+  await engine.load('song', { allowExclusive: false });
+  Object.assign(engine, { secondLook: async () => true, onYouTube: { videoId: 'song', meta: songMeta, kbps: 141 } });
+  useUpgrades.setState({ upgrading });
+  const load = vi.spyOn(engine, 'load');
+  inner.onShakaError(refusal());
+  await vi.waitFor(() => expect(load).toHaveBeenCalledWith('song', expect.objectContaining({ allowExclusive: false })));
 });

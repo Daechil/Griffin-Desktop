@@ -421,6 +421,10 @@ function getDecks(): Promise<Deck[]> {
         syncAutomix();
       };
       engine.swapBlocked = (videoId) => swapBlocked(deck, videoId); // GRIFFIN
+      // GRIFFIN: only for the deck in front: ending it for the other would stop the song that has taken over.
+      engine.endBlend = () => {
+        if (decks?.[active] === deck) cancelCrossfade();
+      };
       engine.onMergeSource = (videoId, meta, stream) => swapSourceUpgrade(deck, videoId, meta, stream);
       engine.onRevertSource = (videoId, meta) => swapRevertToYouTube(deck, videoId, meta);
       engine.onAudioSource = (videoId, from, sec) => noteStartingSource(videoId, from, sec, decks?.[active] === deck && !isRemote()); // GRIFFIN
@@ -2468,12 +2472,8 @@ async function crossfadeToBackDeck(
     return giveUp('failed');
   }
 
-  if (!fade || fade.token !== token || !decks || decks[active] !== front) {
-    back.gain = 1;
-    void back.engine.stop().catch(() => {});
-    applyVolumes();
-    return 'cancelled';
-  }
+  // GRIFFIN: whoever ended the merge emptied the spare deck then; the next song may be on it by now.
+  if (!fade || fade.token !== token || !decks || decks[active] !== front) return 'cancelled';
 
   const wasPlaying = !front.audio.paused;
   // Re-align the newly buffered lossless deck to the normal deck's live playhead before fading.
@@ -2483,7 +2483,7 @@ async function crossfadeToBackDeck(
     if (!ready && back.audio.readyState < (HTMLMediaElement.HAVE_CURRENT_DATA ?? 2)) return giveUp('slow');
   }
 
-  // GRIFFIN: whoever ended the merge emptied this deck then; the next song may be on it by now.
+  // GRIFFIN: asked again after the wait.
   if (!fade || fade.token !== token || !decks || decks[active] !== front) return 'cancelled';
 
   const stillPlaying = !front.audio.paused;

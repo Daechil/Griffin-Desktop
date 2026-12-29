@@ -6,7 +6,7 @@ import { deferred, type Deferred } from '@/testing/deferred';
 const calls = vi.hoisted(() => ({
   addonStreamFor: vi.fn(),
   excludeClient: vi.fn(),
-  exclusive: { wanted: false, prepare: vi.fn(), start: vi.fn() },
+  exclusive: { wanted: false, prepare: vi.fn(), start: vi.fn(), open: vi.fn() },
   localFile: vi.fn(),
   noteSourceFailed: vi.fn(),
   premium: vi.fn(),
@@ -39,6 +39,7 @@ vi.mock('@/playback/exclusiveTransport', () => ({
   clearExclusiveFallbackReason: vi.fn(),
   isEligibleAddonStreamForExclusive: () => calls.exclusive.wanted,
   isExclusiveAudioRequested: async () => calls.exclusive.wanted,
+  openExclusivePreparedPayload: calls.exclusive.open,
   prepareExclusiveAddonPayload: calls.exclusive.prepare,
   releaseExclusiveSession: vi.fn(),
   setActiveExclusivePlayhead: vi.fn(),
@@ -359,6 +360,23 @@ describe('an upgrade that something is in the way of', () => {
     payload.resolve({} as never);
     expect(await done).toBe('stopped');
     expect(engine.audio.pause).not.toHaveBeenCalled();
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['leaves the deck to another song that is picked', 'cancelled', 0],
+    ['carries on with YouTube’s copy for a fade that begins', 'busy', 1],
+  ] as const)('%s just before the DAC opens', async (_, blocked, loads) => {
+    calls.exclusive.wanted = true;
+    calls.exclusive.prepare.mockResolvedValue({});
+    const { engine, merge, result } = upgrading();
+    calls.exclusive.open.mockReset().mockImplementation(async (_payload, _at, _playing, isStillCurrent: () => boolean) => {
+      engine.swapBlocked = () => blocked;
+      return isStillCurrent() ? { ok: true, state: {} } : null;
+    });
+    const load = vi.spyOn(engine, 'load').mockReturnValue(new Promise(() => {}));
+    expect(await result()).toBe('stopped');
+    expect(load).toHaveBeenCalledTimes(loads);
     expect(merge).not.toHaveBeenCalled();
   });
 

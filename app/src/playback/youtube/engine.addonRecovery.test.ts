@@ -465,5 +465,45 @@ describe('YouTubeEngine addon recovery', () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(load).not.toHaveBeenCalled();
     });
+
+    it('leaves the deck to a song that is picked but not loading yet', async () => {
+      const { engine, load, answer } = onAddon();
+      engine.swapBlocked = () => 'cancelled';
+      answer('cancelled');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it.each(['busy', 'deferred'] as const)('ends the blend under way before it cuts over (%s), and goes on from where that leaves it', async (result) => {
+      const { engine, load, answer } = onAddon();
+      let blocked: 'busy' | 'deferred' | null = result;
+      engine.swapBlocked = () => blocked;
+      engine.endBlend = vi.fn(() => {
+        blocked = null;
+        engine.audio.currentTime = 61;
+      });
+      answer(result as 'busy');
+      await vi.waitFor(() => expect(load).toHaveBeenCalledWith('vid-1', expect.objectContaining({ youtubeOnly: true, startSec: 61 })));
+      expect(engine.endBlend).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not cut over on a deck that is no longer in front', async () => {
+      const { engine, load, answer } = onAddon();
+      engine.swapBlocked = () => 'deferred';
+      answer('busy');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it('can be asked of the next song while the last one’s is still loading', async () => {
+      const { engine, hook, answer } = onAddon();
+      (engine as unknown as { abandonTrack: () => void }).abandonTrack(); // as every load and stop does
+      expect(engine.revertToOriginal()).toBe(true);
+      const late = answer;
+      expect(hook).toHaveBeenCalledTimes(2);
+      late('cancelled'); // the first one's, now that nobody waits for it
+      await new Promise((r) => setTimeout(r, 0));
+      expect(engine.revertToOriginal()).toBe(false);
+    });
   });
 });

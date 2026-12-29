@@ -349,6 +349,28 @@ describe('YouTubeEngine cold-start fast playback + background addon fusion', () 
     expect(startStreamMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [0, 0],
+    [2_000, 2_000],
+    [undefined, 15_000],
+  ])('waits for a copy no longer than AutoMix’s preload can, with Direct Source Stream on (%s)', async (preferAddonWaitMs, waited) => {
+    resetColdStartForTests(false);
+    addonStreamForMock.mockReturnValue(new Promise(() => {}));
+    const { engine, startStream } = setUp();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      void engine.load('vid-next', { autoplay: false, prefetch: true, preferAddonWaitMs, allowExclusive: false, meta });
+      if (waited) {
+        await vi.advanceTimersByTimeAsync(waited - 1);
+        expect(startStream).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(startStream).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps addon playback on shared <audio> when allowExclusive is false even if Bit-Perfect is enabled', async () => {
     directSourceStreamFlag = true;
     exclusiveAudioRequestedFlag = true;

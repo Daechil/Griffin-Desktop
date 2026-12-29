@@ -127,7 +127,7 @@ export interface LoadOptions {
   isVideo?: boolean;
   /** True when preloading onto the spare deck while another track plays: defers mid-song upgrades until promoted. */
   prefetch?: boolean;
-  /** AutoMix's preload: how long an addon's copy is waited for, also with Direct Source Stream off. */
+  /** AutoMix's preload: how long an addon's copy is waited for. GRIFFIN: at most, with Direct Source Stream on as well. */
   preferAddonWaitMs?: number;
   /** False on a deck that has to stay on its element (AutoMix, a blend): no Bit-Perfect exclusive output. */
   allowExclusive?: boolean;
@@ -232,7 +232,8 @@ export class YouTubeEngine {
   private yt: Innertube | null = null;
   private generation = 0;
   private loading = false;
-  private reverting = false;
+  /** GRIFFIN: the revert still loading, for telling it from one of an earlier song. */
+  private reverting: object | false = false;
   private current: { videoId: string; client: PlayerClientName; signed: boolean } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
@@ -294,6 +295,8 @@ export class YouTubeEngine {
   onRevertSource: ((videoId: string, meta: TrackMeta | null) => Promise<SourceMergeResult>) | null = null;
   /** GRIFFIN: what keeps this deck from changing its source right now, exclusive output included. */
   swapBlocked: (videoId: string) => 'cancelled' | 'busy' | 'deferred' | null = () => null;
+  /** GRIFFIN: ends the fade or AutoMix blend this deck is in front of, for a change of source that won't wait. */
+  endBlend: () => void = () => {};
   onAudioSource: (videoId: string, from: ResolvedAddonStream | null, sec: number) => void = () => {}; // GRIFFIN: about to be heard; null: YouTube's own
 
   isExclusiveActive(): boolean {
@@ -485,7 +488,7 @@ export class YouTubeEngine {
       youtubeOnly = false,
       isVideo = false,
       prefetch = false,
-      preferAddonWaitMs = 0,
+      preferAddonWaitMs,
       allowExclusive = true,
     }: LoadOptions = {},
   ): Promise<LoadedTrack> {
@@ -550,7 +553,7 @@ export class YouTubeEngine {
           return resolved && this.playAddon(player, videoId, resolved, meta, startSec, autoplay, generation, started);
         };
       }
-      const waitMs = exclusiveRequested ? 0 : direct ? LOOKUP_TIMEOUT_MS : preferAddonWaitMs;
+      const waitMs = exclusiveRequested ? 0 : (preferAddonWaitMs ?? (direct ? LOOKUP_TIMEOUT_MS : 0)); // GRIFFIN: the caller's limit first
       if (lookup && meta && !fastColdStart && (direct || waitMs > 0)) {
         if (exclusiveRequested) {
           // Bit-Perfect mode: play immediately as usual until lossless finishes resolving & buffering,
@@ -722,6 +725,7 @@ export class YouTubeEngine {
     this.exclusiveFetchAbort?.abort();
     this.exclusiveFetchAbort = null;
     this.deferredSecondLook = null;
+    this.reverting = false; // GRIFFIN
     if (this.onYouTube) endUpgrade(this.onYouTube.videoId);
     this.onYouTube = null;
   }
@@ -824,6 +828,9 @@ export class YouTubeEngine {
     if (abort.signal.aborted || generation !== this.generation) return false;
     if (!useAddons.getState().playFromAddons || (!activeAddons().length && !hasActiveLosslessProviders())) return false;
     beginUpgrade(videoId);
+    // GRIFFIN: over as soon as the track is abandoned; from then on the same song's next look may be under way.
+    const abandoned = () => endUpgrade(videoId);
+    abort.signal.addEventListener('abort', abandoned, { once: true });
     let floor: { kbps: number | null; servedBy: string | null } = { kbps: playingKbps, servedBy: null };
     let swapped = false;
     try {
@@ -843,7 +850,8 @@ export class YouTubeEngine {
       trackLog.w(`second look failed: ${describe(error)}`, videoId);
       return swapped;
     } finally {
-      endUpgrade(videoId);
+      abort.signal.removeEventListener('abort', abandoned);
+      if (this.trackAbort === abort) endUpgrade(videoId);
     }
   }
 
@@ -953,9 +961,10 @@ export class YouTubeEngine {
         payload,
         handoffAt,
         wasPlaying,
-        () => this.generation === baseGeneration,
+        () => this.generation === baseGeneration && !this.swapBlocked(key),
       );
-      if (this.generation !== baseGeneration) {
+      // GRIFFIN: nor is this song resumed once another one is picked, which loads here next.
+      if (this.generation !== baseGeneration || this.swapBlocked(key) === 'cancelled') {
         if (exclusive?.ok) void releaseExclusiveSession();
         return true;
       }
@@ -1048,7 +1057,7 @@ export class YouTubeEngine {
     if (outcome === 'busy' || outcome === 'slow' || outcome === 'cancelled') {
       const left = retriesLeft - (outcome === 'slow' ? SLOW_MERGE_COST : 1);
       if (left < 0) return 'stopped';
-      await sleep(MERGE_RETRY_MS);
+      await sleep(MERGE_RETRY_MS, this.trackAbort?.signal);
       if (before !== this.generation || this.onYouTube?.videoId !== videoId) return 'stopped';
       return this.swapIn(videoId, meta, stream, left);
     }
@@ -1185,17 +1194,23 @@ export class YouTubeEngine {
     if (!playing || isAddonKey(playing.key) || this.loading || this.reverting) return false;
     pin(playing.key);
     trackLog.i('reverted to the original by hand', playing.key);
-    const cut = () => this.resumeOnYouTube(playing.key, playing.meta, this.currentTimeSec(), !this.isPaused());
+    const cut = () => {
+      // GRIFFIN: a blend under way ends first; a deck that another song is picked for, or has taken over from, is left alone.
+      const blocked = this.swapBlocked(playing.key);
+      if (blocked === 'busy' || blocked === 'deferred') this.endBlend();
+      if (this.swapBlocked(playing.key)) return;
+      this.resumeOnYouTube(playing.key, playing.meta, this.currentTimeSec(), !this.isPaused());
+    };
     if (!this.onRevertSource || this.isExclusiveActive()) {
       cut();
       return true;
     }
-    this.reverting = true;
+    const turn = (this.reverting = {});
     const { generation } = this;
     void this.onRevertSource(playing.key, playing.meta)
       .catch(() => 'failed' as const)
       .then((result) => {
-        this.reverting = false;
+        if (this.reverting === turn) this.reverting = false;
         // Anything short of a blend still reverts. GRIFFIN: unless this deck was stopped or given another song meanwhile.
         if (result !== 'merged' && generation === this.generation) cut();
       });
@@ -1819,7 +1834,7 @@ export class YouTubeEngine {
       if (exclude) excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
       const resumeAt = this.audio.currentTime;
       const wasPlaying = !this.audio.paused;
-      const options = { startSec: resumeAt, autoplay: wasPlaying };
+      const options = { startSec: resumeAt, autoplay: wasPlaying, allowExclusive: this.allowExclusive };
       // GRIFFIN: a refusal in the first seconds comes while the lossless copy is still looked for: that goes on after it.
       const meta = this.onYouTube?.meta;
       const waiting = this.deferredSecondLook !== null;
@@ -2036,7 +2051,18 @@ function isDirectRefusal(error: unknown): boolean {
   return error instanceof shaka.util.Error && error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && error.data?.[1] === 403;
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** GRIFFIN: [signal] ends the wait early. */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
 
 const ALLOWED_ERROR_NAMES = new Set([
   'AbortError',
