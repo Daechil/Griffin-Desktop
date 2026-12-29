@@ -1438,6 +1438,24 @@ describe('the playing song’s other source', () => {
     expect(loadAddonStream).not.toHaveBeenCalled();
   });
 
+  it('gives way to a Listen Together party that starts while it loads', async () => {
+    const { deck, arrive } = await playing();
+    const merge = deck.onMergeSource!('a', {}, stream);
+    setPartyHooks({ onIntent: () => {}, shouldDeferPlay: () => false, onLockedTransport: () => false, inParty: () => true });
+    try {
+      void partyPlayer.load([track('c')], ['user'], 0, 12, true);
+      arrive();
+      expect(await merge).toBe('cancelled');
+      const load = await loading('c');
+      expect(load.options).toMatchObject({ startSec: 12 });
+      load.answer();
+      await vi.waitFor(() => expect(usePlayer.getState().nowPlaying).toMatchObject({ videoId: 'c', streamInfo: expect.any(String) }));
+      expect(deck.swapBlocked!('a')).not.toBeNull();
+    } finally {
+      setPartyHooks(null);
+    }
+  });
+
   it('is not loaded here once a phone plays', async () => {
     const { deck, loadAddonStream } = await playing();
     setRemoteHooks({ active: () => true } as never);
