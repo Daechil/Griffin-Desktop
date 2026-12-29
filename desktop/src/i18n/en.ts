@@ -48,11 +48,9 @@ export const desktopEn = {
   // Lossless verification notices & loopback relay page
   'lossless.verifyWindowTitle': 'Verify {label} · {appName}',
   'lossless.pageTitle': 'Verify {label}',
-  'lossless.pageIntro': 'A Cloudflare check opens in a small window. Complete it there and {appName} finishes by itself.',
-  'lossless.pageStart': 'Press the button to open a Cloudflare check in a small window. Complete it there and {appName} finishes by itself.',
-  'lossless.pageStartBtn': 'Start the check',
+  'lossless.pageOpened': 'The check window is open. Complete the check there.',
   'lossless.pageOpenBtn': 'Open the check',
-  'lossless.pageBlocked': 'Your browser blocked the window. Press the button to open it.',
+  'lossless.pageBlocked': 'Your browser blocked the popup. Allow popups from the address bar, or press the button below to open it again.',
   'lossless.pagePopupClosed': 'The check window was closed. Press the button below to open it again.',
   'lossless.pageDone': '{label} is verified. You can close this tab and return to {appName}.',
   'lossless.pageSaving': 'Check complete. Saving it to {appName}…',

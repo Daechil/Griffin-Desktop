@@ -50,11 +50,9 @@ export const desktopKo: Record<DesktopI18nKey, string> = {
   // Lossless verification notices & loopback relay page
   'lossless.verifyWindowTitle': '{label} 인증 · {appName}',
   'lossless.pageTitle': '{label} 인증',
-  'lossless.pageIntro': '작은 창에 Cloudflare 확인이 열려요. 거기서 확인을 마치면 {appName}이 알아서 끝내요.',
-  'lossless.pageStart': '아래 버튼을 누르면 작은 창에 Cloudflare 확인이 열려요. 거기서 확인을 마치면 {appName}이 알아서 끝내요.',
-  'lossless.pageStartBtn': '확인 시작',
+  'lossless.pageOpened': '인증 창이 열렸어요. 열린 창에서 확인을 마쳐 주세요.',
   'lossless.pageOpenBtn': '확인 창 열기',
-  'lossless.pageBlocked': '브라우저가 창을 막았어요. 아래 버튼을 눌러 열어 주세요.',
+  'lossless.pageBlocked': '브라우저에서 팝업이 차단됐어요. 주소창에서 팝업을 허용해 주시거나 아래 버튼으로 다시 열어 주세요.',
   'lossless.pagePopupClosed': '인증 창이 닫혔어요. 아래 버튼을 눌러 다시 열어 주세요.',
   'lossless.pageDone': '{label} 인증을 마쳤어요. 이 탭을 닫고 {appName}으로 돌아가도 돼요.',
   'lossless.pageSaving': '확인을 마쳤어요. {appName}에 저장하는 중이에요…',

@@ -140,14 +140,13 @@ function outcomeText(outcome: LoopbackOutcome, label: string, locale: Locale): s
 }
 
 /**
- * The guide tab. It opens the check only from a click (browsers block unclicked popups), then polls
- * `/ping` for the attempt's state, since in redirect mode only the popup talks to the app.
+ * The guide tab. It opens the check as soon as it loads, since the user already asked for it in the app.
+ * A browser that blocks the unclicked popup gets a notice and a button instead. The tab then polls `/ping`
+ * for the attempt's state, since in redirect mode only the popup talks to the app.
  */
 function verifyPageHtml(label: string, challengeUrl: string, token: string, pageId: string, locale: Locale): string {
   const appName = GRIFFIN_BRAND.appName;
   const title = desktopT(locale, 'lossless.pageTitle', { label });
-  const start = desktopT(locale, 'lossless.pageStart', { appName });
-  const startBtn = desktopT(locale, 'lossless.pageStartBtn');
   // Escaped, so that no value can end the script it stands in.
   const js = (value: string) => JSON.stringify(value).replace(/</g, '\\u003c');
   const openBtn = js(desktopT(locale, 'lossless.pageOpenBtn'));
@@ -160,8 +159,8 @@ main{text-align:center;max-width:440px;padding:32px;background:#18181b;border:1p
 h1{margin:0 0 12px;font-size:20px;font-weight:700}p{margin:0 0 22px;color:#a1a1aa}p.warn{color:#fca5a5}
 button{font:inherit;font-weight:600;padding:12px 24px;border:0;border-radius:999px;background:#fff;color:#09090b;cursor:pointer}
 button:hover{background:#e4e4e7}</style></head><body><main><h1>${escapeHtml(title)}</h1>
-<p id="s">${escapeHtml(start)}</p>
-<button id="b">${escapeHtml(startBtn)}</button></main><script>
+<p id="s"></p>
+<button id="b" hidden></button></main><script>
 var s=document.getElementById('s'),b=document.getElementById('b'),q='?t=${token}&p=${pageId}';
 var w=null,popupClosed=false,grant='',done=false,busy=false,misses=0;
 var ends={${end('succeeded', false, 400)},${end('cancelled', false, 1500)},${end('timed_out', true, 1500)},${end('failed', true, 1500)}};
@@ -170,9 +169,9 @@ function report(ev){ try{ fetch('/status'+q+'&event='+ev,{keepalive:true}).catch
 function closePopup(){ try{ if(w&&!w.closed) w.close(); }catch(_){} w=null; }
 function openCheck(){
   popupClosed=false;
-  w=window.open(${js(challengeUrl)},'zarz','width=520,height=760');
-  if(!w){ show(${js(desktopT(locale, 'lossless.pageBlocked'))},true,${openBtn}); report('popup_blocked'); }
-  else { show(${js(desktopT(locale, 'lossless.pageIntro', { appName }))},false,${openBtn}); report('popup_opened'); }
+  try{ w=window.open(${js(challengeUrl)},'zarz','width=520,height=760'); }catch(_){ w=null; }
+  if(!w||w.closed){ w=null; show(${js(desktopT(locale, 'lossless.pageBlocked'))},true,${openBtn}); report('popup_blocked'); }
+  else { show(${js(desktopT(locale, 'lossless.pageOpened'))},false,''); report('popup_opened'); }
 }
 function stop(txt,warn){ done=true; clearInterval(timer); closePopup(); show(txt,warn,''); }
 function sendGrant(){
@@ -213,6 +212,7 @@ window.addEventListener('message',function(e){
   closePopup();
   sendGrant();
 });
+openCheck();
 </script></body></html>`;
 }
 

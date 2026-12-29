@@ -467,11 +467,12 @@ async function startAttempt(overrides: Partial<LoopbackVerificationOptions> = {}
 }
 
 /** Loads the real guide tab page and runs its script against a hand-driven fake browser. */
-async function openGuideTab(relayUrl: string, opts: { blockPopups?: boolean } = {}) {
+async function openGuideTab(relayUrl: string, opts: { blockPopups?: boolean | 'closed' | 'throws' } = {}) {
   const html = await (await fetch(relayUrl)).text();
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
   const status = { textContent: '', className: '' };
-  const button = { textContent: /<button id="b">([^<]*)</.exec(html)![1]!, hidden: false, onclick: null as null | (() => void) };
+  const [, buttonAttrs, buttonText] = /<button id="b"([^>]*)>([^<]*)</.exec(html)!;
+  const button = { textContent: buttonText!, hidden: buttonAttrs!.includes('hidden'), onclick: null as null | (() => void) };
   const popups: Array<{ closed: boolean; close(): void }> = [];
   const listeners = new Map<string, (event: unknown) => void>();
   const texts: Array<{ text: string; warn: boolean }> = [];
@@ -481,9 +482,10 @@ async function openGuideTab(relayUrl: string, opts: { blockPopups?: boolean } = 
     open: (url: string) => {
       page.openCalls++;
       page.opened.push(url);
-      if (opts.blockPopups) return null;
+      if (opts.blockPopups === 'throws') throw new Error('blocked');
+      if (opts.blockPopups === true) return null;
       const popup = {
-        closed: false,
+        closed: opts.blockPopups === 'closed',
         close() {
           popup.closed = true;
         },
@@ -518,6 +520,10 @@ async function openGuideTab(relayUrl: string, opts: { blockPopups?: boolean } = 
   });
   return Object.assign(page, {
     click: () => button.onclick?.(),
+    /** The user allows popups for the page, as from the browser's address bar. */
+    allowPopups: () => {
+      opts.blockPopups = false;
+    },
     /** Lets the page's 500 ms timer fire until [until] holds, recording every message it shows. */
     async runUntil(until: () => boolean) {
       const deadline = Date.now() + 3_000;
@@ -686,14 +692,23 @@ describe('guide tab outcome reporting', () => {
 });
 
 describe('guide tab page', () => {
-  it('waits for a click, then finishes a redirect-mode success without any warning', async () => {
+  it.each(['Tidal', 'Qobuz'])('opens the %s check as soon as the page loads, with nothing to press', async (label) => {
+    const abort = new AbortController();
+    const stages: LosslessVerifyStage[] = [];
+    const attempt = await startAttempt({ label, signal: abort.signal, onStage: (s) => stages.push(s) });
+    const tab = await openGuideTab(attempt.relayUrl);
+    expect(tab.opened).toEqual(['https://api.zarz.moe/v2/challenge?id=guide']);
+    expect(tab.status).toEqual({ textContent: '인증 창이 열렸어요. 열린 창에서 확인을 마쳐 주세요.', className: '' });
+    expect(tab.button.hidden).toBe(true);
+    expect(stages.at(-1)).toBe('WAITING_BROWSER');
+    abort.abort();
+    await tab.runUntil(() => tab.closeCalls > 0);
+    expect(tab.openCalls).toBe(1);
+  });
+
+  it('finishes a redirect-mode success without a click or any warning', async () => {
     const attempt = await startAttempt();
     const tab = await openGuideTab(attempt.relayUrl);
-    expect(tab.openCalls).toBe(0);
-    expect(tab.button.textContent).toBe('확인 시작');
-
-    tab.click();
-    expect(tab.openCalls).toBe(1);
     // The popup lands on the callback address and closes itself.
     await getStatus(`${attempt.callbackUrl}?grant=gr_redirect`);
     tab.popups[0]!.close();
@@ -713,7 +728,6 @@ describe('guide tab page', () => {
     expect(html.match(/<\/script/g)).toHaveLength(1);
     expect(html).toContain('\\u003c/script>');
     const tab = await openGuideTab(attempt.relayUrl);
-    tab.click();
     expect(tab.opened).toEqual([address]);
     abort.abort();
     await tab.runUntil(() => tab.closeCalls > 0);
@@ -724,7 +738,6 @@ describe('guide tab page', () => {
     const abort = new AbortController();
     const attempt = await startAttempt({ signal: abort.signal, onStage: (s) => stages.push(s) });
     const tab = await openGuideTab(attempt.relayUrl);
-    tab.click();
     tab.popups[0]!.close();
     await tab.runUntil(() => stages.includes('POPUP_CLOSED'));
     expect(tab.status).toEqual({ textContent: expect.stringContaining('인증 창이 닫혔어요'), className: 'warn' });
@@ -742,25 +755,57 @@ describe('guide tab page', () => {
   it('shows the timeout and closes the open popup', async () => {
     const attempt = await startAttempt({ verifyTimeoutMs: 100 });
     const tab = await openGuideTab(attempt.relayUrl);
-    tab.click();
     await tab.runUntil(() => tab.closeCalls > 0);
     expect(tab.popups[0]!.closed).toBe(true);
     expect(tab.status.textContent).toContain('시간');
     expect(tab.button.hidden).toBe(true);
   });
 
-  it('keeps the blocked-popup notice and retry button', async () => {
-    const abort = new AbortController();
+  it.each([
+    ['returns no window', true],
+    ['returns a closed window', 'closed'],
+    ['throws', 'throws'],
+  ] as const)('asks to allow popups when the browser %s, and opens the check from the button', async (_how, blockPopups) => {
     const stages: LosslessVerifyStage[] = [];
-    const attempt = await startAttempt({ signal: abort.signal, onStage: (s) => stages.push(s) });
-    const tab = await openGuideTab(attempt.relayUrl, { blockPopups: true });
-    tab.click();
-    expect(tab.status).toEqual({ textContent: expect.stringContaining('브라우저가 창을 막았어요'), className: 'warn' });
+    const attempt = await startAttempt({ onStage: (s) => stages.push(s) });
+    const tab = await openGuideTab(attempt.relayUrl, { blockPopups });
+    const blocked = {
+      textContent: '브라우저에서 팝업이 차단됐어요. 주소창에서 팝업을 허용해 주시거나 아래 버튼으로 다시 열어 주세요.',
+      className: 'warn',
+    };
+    expect(tab.openCalls).toBe(1);
+    expect(tab.status).toEqual(blocked);
     expect(tab.button).toMatchObject({ hidden: false, textContent: '확인 창 열기' });
+    await waitUntil(() => stages.includes('POPUP_BLOCKED'));
+    expect(stages.at(-1)).toBe('POPUP_BLOCKED');
+
+    // Still blocked: the notice stays, and is not mistaken for a window the user closed.
     tab.click();
     expect(tab.openCalls).toBe(2);
-    await waitUntil(() => stages.includes('POPUP_BLOCKED'));
-    expect(stages).toContain('POPUP_BLOCKED');
+    await tab.runUntil(() => tab.texts.length >= 6);
+    expect(tab.status).toEqual(blocked);
+    expect(stages).not.toContain('POPUP_CLOSED');
+
+    tab.allowPopups();
+    tab.click();
+    expect(tab.openCalls).toBe(3);
+    expect(tab.status).toEqual({ textContent: expect.stringContaining('인증 창이 열렸어요'), className: '' });
+    expect(tab.button.hidden).toBe(true);
+    await waitUntil(() => stages.at(-1) === 'WAITING_BROWSER');
+    expect(stages.at(-1)).toBe('WAITING_BROWSER');
+
+    await getStatus(`${attempt.callbackUrl}?grant=gr_after_block`);
+    await tab.runUntil(() => tab.closeCalls > 0);
+    await attempt.run;
+    expect(attempt.grants).toEqual(['gr_after_block']);
+  });
+
+  it('explains a blocked popup in English too', async () => {
+    const abort = new AbortController();
+    const attempt = await startAttempt({ signal: abort.signal, locale: 'en' });
+    const tab = await openGuideTab(attempt.relayUrl, { blockPopups: true });
+    expect(tab.status.textContent).toContain('Allow popups');
+    expect(tab.button).toMatchObject({ hidden: false, textContent: 'Open the check' });
     abort.abort();
     await tab.runUntil(() => tab.closeCalls > 0);
   });
@@ -768,7 +813,6 @@ describe('guide tab page', () => {
   it('offers to resend when the message-mode save request fails', async () => {
     const attempt = await startAttempt();
     const tab = await openGuideTab(attempt.relayUrl);
-    tab.click();
     tab.failPosts = 1;
     tab.postGrant('gr_message');
     expect(tab.popups[0]!.closed).toBe(true);
@@ -783,13 +827,12 @@ describe('guide tab page', () => {
     expect(tab.status).toEqual({ textContent: expect.stringContaining('Tidal 인증을 마쳤어요'), className: '' });
   });
 
-  it('stops asking for a click once the app is gone', async () => {
+  it('says the connection is lost once the app is gone', async () => {
     const abort = new AbortController();
     const attempt = await startAttempt({ signal: abort.signal });
     const tab = await openGuideTab(attempt.relayUrl);
-    tab.click();
     abort.abort(new VerificationShutdownError());
-    await tab.runUntil(() => tab.button.hidden);
+    await tab.runUntil(() => tab.status.className === 'warn');
     expect(tab.status.textContent).toContain('연결이 끊겼어요');
     expect(tab.popups[0]!.closed).toBe(true);
   });
