@@ -431,8 +431,9 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
         ...(buttons.length && {
           buttons: buttons.map(([label]) => label),
           metadata: { button_urls: buttons.map(([, url]) => url) },
-          application_id: APPLICATION_ID,
         }),
+        // GRIFFIN: upstream BitChord-PC f29ae17b: the cover is one of the application's assets, so it needs its id without any button too.
+        ...((buttons.length > 0 || largeImage) && { application_id: APPLICATION_ID }),
         url: null,
       },
     ],
