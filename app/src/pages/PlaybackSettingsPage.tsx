@@ -41,7 +41,7 @@ export default function PlaybackSettingsPage() {
   const automixBars = usePlayer((s) => s.automixBars);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
   const syncSong = usePlayer((s) => s.syncSong);
-  const { setAutoplay, setCrossfade, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
+  const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
 
   const settings = useDesktopSettings();
@@ -119,6 +119,8 @@ export default function PlaybackSettingsPage() {
   // In a Listen Together party every track change is a straight cut (state/player.ts, syncPartyMixing).
   const inParty = useParty((state) => !!state.code);
   const mixingHeld = mixerBypassed || inParty;
+  // GRIFFIN: upstream BitChord-PC 8fd9fb60 + 1c2c3246: AutoMix has its own switch, and Crossfade greys out under it.
+  const crossfadeHeld = mixingHeld || automix;
 
   const reloadForModeSwitch = () => {
     void import('@/state/player').then((m) => m.rebindAudioOutputMode());
@@ -137,7 +139,7 @@ export default function PlaybackSettingsPage() {
             onChange={setAutoplay}
           />
           <label
-            className={`${settingsUi.controlRow} ${mixingHeld ? 'cursor-not-allowed opacity-50 hover:bg-transparent' : ''}`}
+            className={`${settingsUi.controlRow} ${crossfadeHeld ? 'cursor-not-allowed opacity-50 hover:bg-transparent' : ''}`}
           >
             <span className={settingsUi.rowIcon} aria-hidden="true">
               <AudioLines size={18} />
@@ -146,24 +148,31 @@ export default function PlaybackSettingsPage() {
               <span>{t('upNext.crossfade')}</span>
               {mixerBypassed ? (
                 <span className={settingsUi.rowDetail}>{t('settingsPlayback.crossfadeBitPerfect')}</span>
+              ) : inParty ? (
+                <span className={settingsUi.rowDetail}>{t('settingsPlayback.crossfadeParty')}</span>
               ) : (
-                inParty && <span className={settingsUi.rowDetail}>{t('settingsPlayback.crossfadeParty')}</span>
+                automix && <span className={settingsUi.rowDetail}>{t('settingsPlayback.crossfadeAutomix')}</span>
               )}
             </span>
-            <Select<number | 'automix'>
+            <Select<number>
               label={t('upNext.crossfade')}
-              value={automix ? 'automix' : crossfadeSec}
-              disabled={mixingHeld}
-              options={[
-                ...CROSSFADE_CHOICES.map((seconds) => ({
-                  value: seconds,
-                  label: seconds === 0 ? t('common.off') : t('upNext.seconds', { count: seconds }),
-                })),
-                { value: 'automix', label: t('upNext.automix') },
-              ]}
-              onChange={(value) => (value === 'automix' ? automixWarning.turnOn() : setCrossfade(value))}
+              value={crossfadeSec}
+              disabled={crossfadeHeld}
+              options={CROSSFADE_CHOICES.map((seconds) => ({
+                value: seconds,
+                label: seconds === 0 ? t('common.off') : t('upNext.seconds', { count: seconds }),
+              }))}
+              onChange={setCrossfade}
             />
           </label>
+          <Toggle
+            label={t('upNext.automix')}
+            detail={t('settingsPlayback.automixDetail')}
+            icon={<AudioWaveform size={18} />}
+            checked={automix}
+            disabled={mixingHeld}
+            onChange={(on) => (on ? automixWarning.turnOn() : setAutomix(false))}
+          />
           {automixWarning.dialog}
           {automix && (
             <label

@@ -2099,7 +2099,15 @@ function ensureAutoplay() {
  */
 const FADE_STEP_MS = 40;
 
-let fade: { token: number; frame: number; pending: boolean } | null = null;
+let fade: { token: number; frame: number; pending: boolean; kind: 'crossfade' | 'version' | 'merge' } | null = null;
+
+/**
+ * GRIFFIN: upstream BitChord-PC b613c9ce: true only while a plain crossfade between tracks is stepping, not
+ * while the next one loads, nor for a version or source swap (the same track). The seek line shows "Mixing" by it.
+ */
+export function isCrossfading(): boolean {
+  return fade !== null && fade.kind === 'crossfade' && !fade.pending;
+}
 
 /** GRIFFIN: ends AutoMix's blend, or drops its preloaded next track: the deck in front plays on. True if there was one. */
 function endMix(): boolean {
@@ -2154,7 +2162,7 @@ function maybeCrossfade() {
 
   const back = decks[1 - active]!;
   const token = ++loadToken;
-  fade = { token, frame: 0, pending: true };
+  fade = { token, frame: 0, pending: true, kind: 'crossfade' };
   back.gain = 0;
   applyVolumes();
 
@@ -2300,7 +2308,7 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
     entry.track.videoId,
   );
   const token = ++loadToken;
-  fade = { token, frame: 0, pending: true };
+  fade = { token, frame: 0, pending: true, kind: 'version' };
   back.gain = 0;
   applyVolumes();
   let track: LoadedTrack;
@@ -2399,7 +2407,7 @@ async function swapSourceUpgrade(
   const back = decks[1 - active]!;
   cancelNextPrefetch(false);
   const token = ++loadToken;
-  fade = { token, frame: 0, pending: true };
+  fade = { token, frame: 0, pending: true, kind: 'merge' };
   back.gain = 0;
   applyVolumes();
 

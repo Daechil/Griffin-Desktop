@@ -23,6 +23,7 @@ import { useT } from '@/i18n';
 import { preloadFullScreenPlayer } from './fullScreenLoader';
 import { Lcd } from './Lcd';
 import { warmMeshBackdrop } from './MeshBackdrop';
+import { applyPlayerBarMixStyle, prefersReducedMotion, subscribeMixFrame } from './mixSync';
 import { fadeForVolume, VOLUME_LEAVE_GRACE_MS, VolumeControl } from './VolumeControl';
 import { useVersionSwitching } from './VersionSheen';
 
@@ -74,6 +75,16 @@ export function PlayerBar() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const volumeHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealRafRef = useRef<number>(0);
+  // GRIFFIN: upstream BitChord-PC 0a172ee0: the pill glows with "Mixing" through a blend.
+  const pillMixRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const overlay = pillMixRef.current;
+    if (!overlay) return;
+    const reduced = prefersReducedMotion();
+    const visible = !hidden && !contentHidden && hasTrack;
+    return subscribeMixFrame((frame) => applyPlayerBarMixStyle(overlay, frame, visible, reduced));
+  }, [hidden, contentHidden, hasTrack]);
 
   useEffect(() => {
     if (!volumeRevealToken) return;
@@ -185,7 +196,38 @@ export function PlayerBar() {
           }}
         >
           <div
-            className="grid size-full grid-cols-[184px_minmax(180px,427px)_minmax(max-content,auto)] items-center max-[900px]:grid-cols-[184px_minmax(0,1fr)] max-[900px]:grid-rows-[54px_34px] max-[900px]:content-center"
+            ref={pillMixRef}
+            data-mix-pill
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit] opacity-0"
+          >
+            <div
+              data-mix-core
+              className="absolute inset-y-0 left-1/2 w-[58%] -translate-x-1/2 rounded-pill will-change-[transform,opacity]"
+              style={{
+                background:
+                  'radial-gradient(ellipse 68% 92% at 50% 50%, color-mix(in srgb, var(--systemPrimary) 16%, transparent) 0%, color-mix(in srgb, var(--systemPrimary) 5%, transparent) 54%, transparent 78%)',
+              }}
+            />
+            <div
+              data-mix-wave
+              className="absolute inset-y-0 left-1/2 w-[96%] -translate-x-1/2 rounded-pill will-change-[transform,opacity]"
+              style={{
+                background:
+                  'radial-gradient(ellipse 52% 110% at 50% 50%, transparent 24%, color-mix(in srgb, var(--systemPrimary) 16%, transparent) 50%, color-mix(in srgb, var(--systemPrimary) 6%, transparent) 68%, transparent 84%)',
+              }}
+            />
+            <div
+              data-mix-rim
+              className="absolute inset-0 rounded-[inherit] will-change-opacity"
+              style={{
+                boxShadow:
+                  'inset 0 0 0 1px color-mix(in srgb, var(--systemPrimary) 24%, transparent), inset 0 0 18px color-mix(in srgb, var(--systemPrimary) 9%, transparent)',
+              }}
+            />
+          </div>
+          <div
+            className="relative z-1 grid size-full grid-cols-[184px_minmax(180px,427px)_minmax(max-content,auto)] items-center max-[900px]:grid-cols-[184px_minmax(0,1fr)] max-[900px]:grid-rows-[54px_34px] max-[900px]:content-center"
             style={{
               opacity: contentHidden ? 0 : 1,
               transition: contentHidden ? 'opacity 0.08s ease-out' : 'opacity 0.2s ease-out',

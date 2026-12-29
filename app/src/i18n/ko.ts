@@ -157,7 +157,6 @@ export const ko: Record<I18nKey, string> = {
 
   // Quality Badge & Nerd Stats
   'quality.upgrading': '음질 업그레이드 중',
-  'quality.upgradingBitPerfect': 'Bit-Perfect로 전환 중',
   'quality.bitPerfect': 'Bit-Perfect',
   'quality.dolby': 'Dolby Atmos',
   'quality.hiRes': 'Hi-Res Lossless',
@@ -931,6 +930,8 @@ export const ko: Record<I18nKey, string> = {
   'settingsPlayback.autoPlayDetail': '대기열이 끝나면 비슷한 음악을 이어서 틀어요.',
   'settingsPlayback.crossfadeBitPerfect': 'Bit-Perfect DAC 출력 중에는 쓸 수 없어요',
   'settingsPlayback.crossfadeParty': '함께 듣기 중에는 모두가 같은 시점에 곡을 넘기도록 꺼져 있어요',
+  'settingsPlayback.crossfadeAutomix': 'AutoMix를 켜 둔 동안에는 쓰지 않아요',
+  'settingsPlayback.automixDetail': '곡과 곡을 DJ처럼 비트에 맞춰 이어 줘요. 크로스페이드 대신 쓰여요.',
   'settingsPlayback.blendLength': '믹스 길이',
   'settingsPlayback.blendResumeMixer': 'OS 믹서로 돌아가면 자동으로 다시 켜져요',
   'settingsPlayback.blendResumeParty': '함께 듣기에서 나가면 다시 켜져요',

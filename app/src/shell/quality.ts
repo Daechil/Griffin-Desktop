@@ -1,5 +1,7 @@
 import { isDolbyAtmos, isLossless } from '@/addons/format';
 import type { StreamStats } from '@/playback/youtube/engine';
+// GRIFFIN: i18n
+import type { I18nKey } from '@/i18n';
 
 /** Past CD quality, the line Tidal, Qobuz and Apple Music draw (NerdStats.Snapshot.isHiRes). */
 const HI_RES_BITS = 16;
@@ -19,5 +21,20 @@ export function qualityOf(stream: Pick<StreamStats, 'codec' | 'bitDepth' | 'samp
   if (lossless) return (stream!.bitDepth ?? 0) > HI_RES_BITS || (stream!.sampleRateHz ?? 0) > HI_RES_RATE_HZ ? 'hi-res' : 'lossless';
   if ((stream?.bitrateKbps ?? 0) >= HI_QUALITY_KBPS) return 'high';
   return null;
+}
+
+const QUALITY_LABELS = {
+  dolby: 'quality.dolby',
+  'hi-res': 'quality.hiRes',
+  lossless: 'quality.lossless',
+} as const satisfies Partial<Record<NonNullable<Quality>, I18nKey>>;
+
+/**
+ * GRIFFIN: upstream BitChord-PC 7a6128dc: the badge's name for a stream, filtered the way the phone's
+ * badge is: only a measured Lossless, Hi-Res Lossless or Dolby Atmos has one. It comes from the tier
+ * alone, never the codec's name, so lossy streams of any bitrate have none (the audio pipeline names them).
+ */
+export function qualityLabel(tier: Quality): I18nKey | null {
+  return tier !== null && tier in QUALITY_LABELS ? QUALITY_LABELS[tier as keyof typeof QUALITY_LABELS] : null;
 }
 

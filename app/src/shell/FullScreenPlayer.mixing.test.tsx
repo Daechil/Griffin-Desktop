@@ -31,8 +31,8 @@ async function openPlayer() {
       artist: 'Artist',
       artworkUrl: null,
       durationSec: 210,
-      streamInfo: '774 opus 279kbps',
-      stream: { codec: 'Opus', sampleRateHz: 48000, bitrateKbps: 279, channels: 2, itag: '774', client: 'YTMUSIC', mode: 'direct' },
+      streamInfo: 'FLAC',
+      stream: { codec: 'FLAC', bitDepth: 16, sampleRateHz: 44100, bitrateKbps: 900, channels: 2, itag: null, client: 'Unified', mode: 'addon' },
     } as never,
   });
   useUi.setState({ fullScreen: true, fullScreenPhase: 'open', fullScreenPanel: null });
@@ -73,23 +73,29 @@ it('shows the mixing label or the quality badge, never one over the other', asyn
   const label = () => [...host.querySelectorAll('span')].find((s) => s.textContent === '믹싱 중')!;
   const badge = () => label().previousElementSibling as HTMLElement;
   const frame = () => act(async () => void (await new Promise((r) => setTimeout(r, 40))));
-  expect(badge().textContent).toContain('고음질');
+  expect(badge().textContent).toContain('Lossless');
   expect(badge().style.opacity).toBe('');
 
   mix.beat = { phase: 0.25 };
   await act(async () => usePlayer.setState({ mixing: true }));
+  // One is gone before the other starts to show, on every frame looked at.
+  let together = false;
+  const look = () => (together ||= Number(label().style.opacity) > 0 && Number(badge().style.opacity || 1) > 0);
   await vi.waitFor(async () => {
     await frame();
-    expect(Number(badge().style.opacity || 1)).toBeLessThan(0.05);
+    look();
+    expect(Number(label().style.opacity)).toBeGreaterThan(0.3);
   }, 3000);
-  expect(Number(label().style.opacity)).toBeGreaterThan(0.3);
+  expect(Number(badge().style.opacity || 1)).toBeLessThan(0.05);
 
   mix.beat = null;
   await act(async () => usePlayer.setState({ mixing: false }));
   await vi.waitFor(async () => {
     await frame();
+    look();
     expect(badge().style.opacity).toBe('');
   }, 3000);
+  expect(together).toBe(false);
   expect(label().style.opacity).toBe('0');
   close();
 });

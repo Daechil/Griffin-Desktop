@@ -155,7 +155,6 @@ export const en = {
 
   // Quality Badge & Nerd Stats
   'quality.upgrading': 'Upgrading quality',
-  'quality.upgradingBitPerfect': 'Upgrading To Bit-Perfect',
   'quality.bitPerfect': 'Bit-Perfect',
   'quality.dolby': 'Dolby Atmos',
   'quality.hiRes': 'Hi-Res Lossless',
@@ -929,6 +928,8 @@ export const en = {
   'settingsPlayback.autoPlayDetail': 'When the queue ends, keep playing similar music.',
   'settingsPlayback.crossfadeBitPerfect': 'Unavailable while Bit-Perfect DAC output is active',
   'settingsPlayback.crossfadeParty': 'Off during a Listen Together party, so everyone changes track together',
+  'settingsPlayback.crossfadeAutomix': 'Not used while AutoMix is on',
+  'settingsPlayback.automixDetail': 'Beat-matched DJ blends between songs. Overrides Crossfade.',
   'settingsPlayback.blendLength': 'Blend Length',
   'settingsPlayback.blendResumeMixer': 'Resumes automatically when switching back to OS mixer',
   'settingsPlayback.blendResumeParty': 'Resumes when you leave the party',
