@@ -976,7 +976,7 @@ export const en = {
   'settingsAddons.playFromAddonsDetail': 'When an addon has a song, play it from there, in the best quality it offers. YouTube Music plays the rest.',
   'settingsAddons.directStreamLabel': 'Direct Source Stream',
   'settingsAddons.directStreamParty': 'Off while you’re in a Listen Together party.',
-  'settingsAddons.directStreamDetail': 'Wait for your addons before a song starts, so it plays from one from the first note. Off, a song starts on whichever answers first, and a better copy takes over mid-song.',
+  'settingsAddons.directStreamDetail': 'Wait for your addons before a song starts, so it plays from one from the first note. The first song after launch starts right away and changes over once an addon answers. Off, a song starts on whichever answers first, and a better copy takes over mid-song.',
   'settingsAddons.lengthToleranceLabel': 'Track Length Tolerance',
   'settingsAddons.lengthToleranceAria': 'Track length tolerance',
   'settingsAddons.secOption': '{sec} s',

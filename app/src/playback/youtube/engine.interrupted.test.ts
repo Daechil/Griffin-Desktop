@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAddons } from '@/addons/store';
 import { deferred, type Deferred } from '@/testing/deferred';
 
@@ -53,7 +53,7 @@ vi.mock('./resolver', async (original) => ({
   resolvePlayer: calls.resolvePlayer,
 }));
 
-const { YouTubeEngine } = await import('./engine');
+const { resetColdStartForTests, YouTubeEngine } = await import('./engine');
 
 const meta = { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null };
 const source = (configId: string) => ({
@@ -114,6 +114,7 @@ beforeEach(() => {
   calls.exclusive.start.mockReset();
   calls.exclusive.wanted = false;
   useAddons.setState({ directSourceStream: true });
+  resetColdStartForTests(false);
 });
 
 const nothingNoted = () => {
@@ -222,7 +223,7 @@ it('nor does an upgrade stopped while it is fetched for the DAC', async () => {
   const payload = deferred<never>();
   calls.exclusive.prepare.mockReturnValue(payload.promise);
   const { engine, inner, player } = setUp();
-  engine.onMergeSource = vi.fn(async () => 'unavailable' as const);
+  engine.onMergeSource = vi.fn(async () => 'cutover' as const);
   const result = inner.swapIn('song', meta, source('tidal'));
   await vi.waitFor(() => expect(calls.exclusive.prepare).toHaveBeenCalled());
   void engine.stop();
@@ -246,7 +247,7 @@ it('an upgrade stopped on its second source notes the first only', async () => {
   expect(calls.refuseUpgrades).not.toHaveBeenCalled();
 });
 
-it.each(['failed', 'unavailable'] as const)('an upgrade on the other deck that ends (%s) after a stop notes and starts nothing', async (outcome) => {
+it.each(['failed', 'cutover'] as const)('an upgrade on the other deck that ends (%s) after a stop notes and starts nothing', async (outcome) => {
   const { engine, inner, player } = setUp();
   const merge = deferred<typeof outcome>();
   engine.onMergeSource = vi.fn(() => merge.promise);
@@ -271,4 +272,102 @@ it('an upgrade stopped while another source is looked for does not start that on
   expect(await result).toBe('stopped');
   expect(engine.onMergeSource).toHaveBeenCalledTimes(1);
   expect(calls.refuseUpgrades).not.toHaveBeenCalled();
+});
+
+describe('an upgrade that something is in the way of', () => {
+  /** [outcomes]: what the two decks answer, in turn. */
+  function upgrading(...outcomes: string[]) {
+    const it = setUp();
+    Object.assign(it.engine, { onYouTube: { videoId: 'song', meta, kbps: 128 } });
+    const merge = vi.fn(async () => (outcomes.shift() ?? 'merged') as never);
+    it.engine.onMergeSource = merge;
+    return { ...it, merge, result: (stream: object = source('tidal')) => it.inner.swapIn('song', meta, stream) };
+  }
+
+  it.each(['busy', 'cancelled', 'slow'])('is tried again shortly, on the same source (%s)', async (outcome) => {
+    vi.useFakeTimers();
+    const { merge, player, result } = upgrading(outcome);
+    const done = result();
+    await vi.advanceTimersByTimeAsync(1_400);
+    expect(merge).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await done).toBe('merged');
+    expect(merge).toHaveBeenCalledTimes(2);
+    expect(player.load).not.toHaveBeenCalled();
+    nothingNoted();
+  });
+
+  it.each([
+    ['busy', 21],
+    ['slow', 3],
+  ])('is given up in the end, with nothing held against the source (%s)', async (outcome, tries) => {
+    vi.useFakeTimers();
+    const { merge, result } = upgrading(...Array.from({ length: 40 }, () => outcome));
+    const done = result();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await done).toBe('stopped');
+    expect(merge).toHaveBeenCalledTimes(tries);
+    nothingNoted();
+  });
+
+  it.each<[string, (engine: InstanceType<typeof YouTubeEngine>) => unknown]>([
+    ['a stop, as when a phone takes over', (engine) => engine.stop()],
+    ['another song', (engine) => void engine.load('next').catch(() => {})],
+  ])('is not tried again after %s', async (_, interrupt) => {
+    vi.useFakeTimers();
+    const { engine, merge, result } = upgrading('busy');
+    const done = result();
+    await vi.advanceTimersByTimeAsync(500);
+    void interrupt(engine);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await done).toBe('stopped');
+    expect(merge).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes to the source’s other address before the source is given up, and then to the next source', async () => {
+    calls.addonStreamFor.mockResolvedValueOnce(source('qobuz'));
+    const { merge, result } = upgrading('failed', 'failed');
+    expect(await result({ ...source('tidal'), mirrors: ['https://mirror.example.com/tidal.flac'] })).toBe('merged');
+    expect((merge.mock.calls as unknown as [string, unknown, { url: string }][]).map(([, , { url }]) => url)).toEqual([
+      'https://cdn.example.com/tidal.flac',
+      'https://mirror.example.com/tidal.flac',
+      'https://cdn.example.com/qobuz.flac',
+    ]);
+    expect(calls.noteSourceFailed.mock.calls.map(([, id]) => id)).toEqual(['tidal']);
+  });
+
+  it('does not open the DAC while the other deck is in a fade', async () => {
+    vi.useFakeTimers();
+    calls.exclusive.wanted = true;
+    const { engine, result } = upgrading();
+    engine.swapBlocked = () => 'busy';
+    void result();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls.exclusive.prepare).not.toHaveBeenCalled();
+    void engine.stop();
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+
+  it('nor when the fade began while the copy was fetched', async () => {
+    calls.exclusive.wanted = true;
+    const payload = deferred<never>();
+    calls.exclusive.prepare.mockReturnValue(payload.promise);
+    const { engine, merge, result } = upgrading();
+    const done = result();
+    await vi.waitFor(() => expect(calls.exclusive.prepare).toHaveBeenCalled());
+    engine.swapBlocked = () => 'busy';
+    payload.resolve({} as never);
+    expect(await done).toBe('stopped');
+    expect(engine.audio.pause).not.toHaveBeenCalled();
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  it('stays off the DAC on a deck that must not go there', async () => {
+    calls.exclusive.wanted = true;
+    const { engine, merge, result } = upgrading();
+    Object.assign(engine, { allowExclusive: false });
+    expect(await result()).toBe('merged');
+    expect(calls.exclusive.prepare).not.toHaveBeenCalled();
+    expect(merge).toHaveBeenCalledTimes(1);
+  });
 });

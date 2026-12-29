@@ -307,3 +307,25 @@ it.each([
   expect(await engine.upgradeNow()).toBe(answer);
   expect(useUpgrades.getState().noBetter?.videoId ?? null).toBe(noted);
 });
+
+it.each([
+  ['goes on looking for a better copy after a refusal in the first seconds', ['song'], null, 1],
+  ['keeps the look a restored song has waiting for Play', [], 'song', 0],
+  ['does not start one that was not under way', [], null, 0],
+] as const)('%s', async (_, upgrading, waiting, looks) => {
+  const { engine, inner } = setUp();
+  await engine.load('song');
+  const meta = { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null };
+  const secondLook = vi.fn(async () => true);
+  Object.assign(engine, { secondLook, onYouTube: { videoId: 'song', meta, kbps: 141 }, deferredSecondLook: waiting && { videoId: 'song', meta, kbps: 141, inFlight: null } });
+  useUpgrades.setState({ upgrading: [...upgrading] });
+  const recovered = vi.fn();
+  engine.onRecovered = recovered;
+  inner.onShakaError(refusal());
+  await vi.waitFor(() => expect(recovered).toHaveBeenCalled());
+  await settle();
+  expect(secondLook).toHaveBeenCalledTimes(looks);
+  Object.assign(engine, { onYouTube: { videoId: 'song', meta, kbps: 141 } });
+  engine.promotePrefetched();
+  expect(secondLook).toHaveBeenCalledTimes(waiting ? 1 : looks);
+});

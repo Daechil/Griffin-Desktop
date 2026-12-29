@@ -127,6 +127,10 @@ export interface LoadOptions {
   isVideo?: boolean;
   /** True when preloading onto the spare deck while another track plays: defers mid-song upgrades until promoted. */
   prefetch?: boolean;
+  /** AutoMix's preload: how long an addon's copy is waited for, also with Direct Source Stream off. */
+  preferAddonWaitMs?: number;
+  /** False on a deck that has to stay on its element (AutoMix, a blend): no Bit-Perfect exclusive output. */
+  allowExclusive?: boolean;
 }
 
 /** One track's addon lookup, shared between the start of playback and its second look. */
@@ -162,8 +166,21 @@ export interface VideoStream {
  */
 const MIN_VIDEO_ASPECT = 1.2;
 
-/** GRIFFIN: 'deferred': AutoMix has the deck; the upgrade is kept for promotePrefetched. */
-export type SourceMergeResult = 'merged' | 'cancelled' | 'unavailable' | 'deferred' | 'failed';
+/**
+ * How changing a playing song's source over two decks went.
+ * - `cutover`: the spare deck holds the next song, so swap on this deck instead.
+ * - `busy`: a fade is using the decks. Ask again shortly.
+ * - GRIFFIN `cancelled`: a seek or a pause ended it, or another song is on its way. Ask again, if this one still plays.
+ * - GRIFFIN `slow`: the copy loaded but had nothing to play in time. No fault of its source; a few more tries.
+ * - GRIFFIN `deferred`: AutoMix has the deck; the upgrade is kept for promotePrefetched.
+ */
+export type SourceMergeResult = 'merged' | 'cancelled' | 'busy' | 'slow' | 'cutover' | 'deferred' | 'failed';
+
+/** How often, and how many times, a swap that something was in the way of is tried again. */
+const MERGE_RETRY_MS = 1_500;
+const MERGE_RETRIES = 20;
+/** GRIFFIN: a slow try has downloaded for nothing beside the playing song, so it counts for this many. */
+const SLOW_MERGE_COST = 7;
 
 export class SupersededError extends Error {
   override readonly name = 'SupersededError';
@@ -176,6 +193,27 @@ const RETRY_STREAMING_SECONDS = 2;
 const FIRST_AUDIO_TIMEOUT_MS = 15_000;
 /** GRIFFIN: failed requests in a row (about 3 s apart), with nothing left to play, before a SABR stream is given up on. */
 const STARVED_ERRORS = 4;
+
+/** Nothing has been streamed since the app started. The first song starts on YouTube, whatever else is looked for. */
+let coldStartPending = true;
+let warming: Promise<void> | null = null;
+
+export function resetColdStartForTests(pending = true): void {
+  coldStartPending = pending;
+}
+
+/** Readies the sessions, BotGuard and the lossless sources before a song asks for them. Safe to call often. */
+export function warmYouTubePlayback(): Promise<void> {
+  warming ??= Promise.allSettled([
+    getInnertube(),
+    botguard.init().catch((error: unknown) => trackLog.w(`BotGuard warm-up failed (${describe(error)})`)),
+    ...(premiumRouteActive() ? [getSignedInnertube()] : []),
+    ...(config.desktop ? [ensureAddonsLoaded(), ensureLosslessLoaded()] : []), // GRIFFIN: the built-in sources too
+  ])
+    .then(() => {})
+    .finally(() => (warming = null));
+  return warming;
+}
 
 /**
  * YouTube playback in the browser (prompt §5.2): a player request through
@@ -194,6 +232,7 @@ export class YouTubeEngine {
   private yt: Innertube | null = null;
   private generation = 0;
   private loading = false;
+  private reverting = false;
   private current: { videoId: string; client: PlayerClientName; signed: boolean } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
@@ -239,6 +278,8 @@ export class YouTubeEngine {
     kbps: number | null;
     inFlight: Promise<ResolvedAddonStream | null> | null;
   } | null = null;
+  /** Whether the loaded track may go to exclusive output, now or by a later upgrade. */
+  private allowExclusive = true;
   /** Stops the loaded track's addon lookup and second look; a new load, a stop, or a revert ends them. */
   private trackAbort: AbortController | null = null;
   private preferredCodecs: string[];
@@ -249,6 +290,10 @@ export class YouTubeEngine {
   onRecovered: (track: LoadedTrack) => void = () => {};
   /** Optional dual-deck equal-power crossfade hook for upgrading seamlessly from normal to lossless. */
   onMergeSource: ((videoId: string, meta: TrackMeta, stream: ResolvedAddonStream) => Promise<SourceMergeResult>) | null = null;
+  /** The same way back: from an addon's stream to YouTube's own. */
+  onRevertSource: ((videoId: string, meta: TrackMeta | null) => Promise<SourceMergeResult>) | null = null;
+  /** GRIFFIN: what keeps this deck from changing its source right now, exclusive output included. */
+  swapBlocked: (videoId: string) => 'cancelled' | 'busy' | 'deferred' | null = () => null;
   onAudioSource: (videoId: string, from: ResolvedAddonStream | null, sec: number) => void = () => {}; // GRIFFIN: about to be heard; null: YouTube's own
 
   isExclusiveActive(): boolean {
@@ -422,8 +467,7 @@ export class YouTubeEngine {
 
   /** Pays the cold costs before the first tap (InnerTubeXResolver.warm): the session, the player script, BotGuard. */
   async warm(): Promise<void> {
-    this.yt ??= await getInnertube();
-    await botguard.init().catch((error: unknown) => trackLog.w(`BotGuard warm-up failed (${describe(error)})`));
+    await warmYouTubePlayback();
   }
 
   /**
@@ -433,10 +477,23 @@ export class YouTubeEngine {
    */
   async load(
     videoId: string,
-    { startSec = 0, autoplay = true, meta = null, inParty = false, youtubeOnly = false, isVideo = false, prefetch = false }: LoadOptions = {},
+    {
+      startSec = 0,
+      autoplay = true,
+      meta = null,
+      inParty = false,
+      youtubeOnly = false,
+      isVideo = false,
+      prefetch = false,
+      preferAddonWaitMs = 0,
+      allowExclusive = true,
+    }: LoadOptions = {},
   ): Promise<LoadedTrack> {
     const generation = ++this.generation;
     this.loading = true;
+    this.allowExclusive = allowExclusive;
+    /** GRIFFIN: the lossless copy that a cold start didn't wait for, for when YouTube has nothing to play. */
+    let insteadOfYouTube: (() => Promise<LoadedTrack | null>) | null = null;
     this.abandonTrack();
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
@@ -477,11 +534,24 @@ export class YouTubeEngine {
       // A YouTube Music track: its addon copy is looked for from the start
       // (SourceResolver). A track put back on YouTube's own copy isn't.
       const lookup = meta && config.desktop && !youtubeOnly && !isVideo && !isPinned(videoId) ? this.lookUp(videoId, meta) : null;
-      const exclusiveRequested = await isExclusiveAudioRequested();
+      const exclusiveRequested = allowExclusive && (await isExclusiveAudioRequested());
       this.checkCurrent(generation);
       const direct = useAddons.getState().directSourceStream && !inParty;
       let addonFailed = false;
-      if (lookup && meta && direct) {
+      const late = () => Promise.race([lookup?.promise ?? null, sleep(LOOKUP_TIMEOUT_MS).then(() => null)]);
+      // The app's first song starts on YouTube at once; its lossless copy blends in when it is found (secondLook).
+      // GRIFFIN: not when the copy is there already, nor for AutoMix's preload, which nobody is waiting to hear.
+      const fastColdStart = coldStartPending && !!lookup && !!meta && !lookup.settled && !preferAddonWaitMs;
+      if (fastColdStart) {
+        trackLog.d('cold start: on YouTube first, still looking for a better copy', videoId);
+        insteadOfYouTube = async () => {
+          const resolved = direct ? await late() : lookup.value;
+          this.checkCurrent(generation);
+          return resolved && this.playAddon(player, videoId, resolved, meta, startSec, autoplay, generation, started);
+        };
+      }
+      const waitMs = exclusiveRequested ? 0 : direct ? LOOKUP_TIMEOUT_MS : preferAddonWaitMs;
+      if (lookup && meta && !fastColdStart && (direct || waitMs > 0)) {
         if (exclusiveRequested) {
           // Bit-Perfect mode: play immediately as usual until lossless finishes resolving & buffering,
           // unless the addon copy already answered instantaneously.
@@ -491,27 +561,27 @@ export class YouTubeEngine {
             addonFailed = true;
           }
         } else {
-          // Direct Source Stream: the addons are waited for, and YouTube is the fallback.
-          const resolved = await Promise.race([lookup.promise, sleep(LOOKUP_TIMEOUT_MS).then(() => null)]);
+          // Direct Source Stream, or AutoMix's preload: the addons are waited for, and YouTube is the fallback.
+          const resolved = await Promise.race([lookup.promise, sleep(waitMs).then(() => null)]);
           this.checkCurrent(generation);
           if (resolved) {
             const fromAddon = await this.playAddon(player, videoId, resolved, meta, startSec, autoplay, generation, started);
             if (fromAddon) return fromAddon;
             addonFailed = true;
           } else if (!lookup.settled) {
-            trackLog.w(`no addon answered within ${LOOKUP_TIMEOUT_MS / 1000}s; starting on YouTube, still looking`, videoId);
+            trackLog.w(`no addon answered within ${waitMs / 1000}s; starting on YouTube, still looking`, videoId);
           }
         }
       }
       this.proxyMedia = false;
       this.addonPlaying = null;
       // GRIFFIN: asked for on every load: a refused session may have been replaced since (renewAnonymousSession).
-      this.yt = this.yt ? await getInnertube() : await timed('InnerTube session', videoId, getInnertube);
+      const anonymous = async () => (this.yt = this.yt ? await getInnertube() : await timed('InnerTube session', videoId, getInnertube));
       void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed (${describe(error)})`, videoId));
 
       const skip = new Set<PlayerClientName>();
       let lastError: unknown = null;
-      let yt = this.yt;
+      let yt: Innertube;
       let signed = false;
       // YouTube Premium audio: only a signed-in session is offered itag 774
       // (~256 kbps Opus), so ask as the signed-in user first. If that route
@@ -519,13 +589,15 @@ export class YouTubeEngine {
       let premiumRoute = premiumRouteActive();
       if (premiumRoute) {
         trackLog.i('YouTube Premium audio: asking signed in', videoId);
+        void anonymous().catch(() => {}); // not waited for: only in case that route fails
         yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
         signed = true;
-      }
-      const leavePremiumRoute = (why: string) => {
+      } else yt = await anonymous();
+      const leavePremiumRoute = async (why: string) => {
         trackLog.w(`YouTube Premium route failed (${why}); asking anonymously`, videoId);
         premiumRoute = false;
-        yt = this.yt!;
+        yt = await anonymous();
+        this.checkCurrent(generation); // GRIFFIN
         signed = false;
         skip.clear();
       };
@@ -536,7 +608,7 @@ export class YouTubeEngine {
         } catch (error) {
           this.checkCurrent(generation); // GRIFFIN
           if (premiumRoute) {
-            leavePremiumRoute(describe(error));
+            await leavePremiumRoute(describe(error));
             attempt = -1;
             continue;
           }
@@ -552,14 +624,15 @@ export class YouTubeEngine {
         }
         this.checkCurrent(generation);
         // Direct Source Stream off: whichever answered first plays. An addon
-        // that already has the track beats YouTube to the first note.
-        if (lookup && meta && !direct && !addonFailed && lookup.value) {
+        // that already has the track beats YouTube to the first note, but not to the app's very first.
+        if (lookup && meta && !direct && !fastColdStart && !addonFailed && lookup.value) {
           const fromAddon = await this.playAddon(player, videoId, lookup.value, meta, startSec, autoplay, generation, started);
           if (fromAddon) return fromAddon;
           addonFailed = true;
         }
         try {
           const track = await this.startStream(player, resolved, startSec, autoplay, generation);
+          coldStartPending = false;
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -598,7 +671,7 @@ export class YouTubeEngine {
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
           if (premiumRoute && attempt === CLIENT_ATTEMPTS - 1) {
-            leavePremiumRoute(describe(error));
+            await leavePremiumRoute(describe(error));
             attempt = -1;
           }
         }
@@ -606,6 +679,8 @@ export class YouTubeEngine {
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
     } catch (error) {
       if (!(error instanceof SupersededError)) {
+        const track = generation === this.generation ? await insteadOfYouTube?.() : null;
+        if (track) return track;
         trackLog.e(`load failed: ${describe(error)}`, videoId);
       }
       throw error;
@@ -692,6 +767,7 @@ export class YouTubeEngine {
             generation,
           );
           clearLosslessMiss(videoId);
+          coldStartPending = false;
           trackLog.i(`playing from ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`, videoId);
           return track;
         } catch (error) {
@@ -740,11 +816,13 @@ export class YouTubeEngine {
       noteLosslessMiss(videoId, { kind: 'duration_too_long', durationSec: meta.durationSec });
       return false;
     }
-    // GRIFFIN: include built-in Tidal/Qobuz providers in secondLook active guard
-    await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
-    if (!useAddons.getState().playFromAddons || (!activeAddons().length && !hasActiveLosslessProviders())) return false;
+    // GRIFFIN: whose look this is, settled before anything is waited for: another song may load meanwhile.
     const abort = (this.trackAbort ??= new AbortController());
     let generation = this.generation;
+    // GRIFFIN: include built-in Tidal/Qobuz providers in secondLook active guard
+    await Promise.all([ensureAddonsLoaded(), ensureLosslessLoaded()]);
+    if (abort.signal.aborted || generation !== this.generation) return false;
+    if (!useAddons.getState().playFromAddons || (!activeAddons().length && !hasActiveLosslessProviders())) return false;
     beginUpgrade(videoId);
     let floor: { kbps: number | null; servedBy: string | null } = { kbps: playingKbps, servedBy: null };
     let swapped = false;
@@ -836,9 +914,11 @@ export class YouTubeEngine {
     meta: TrackMeta | null,
     startSec: number,
     autoplay: boolean,
+    allowExclusive = true,
   ): Promise<LoadedTrack> {
     const generation = ++this.generation;
     this.loading = true;
+    this.allowExclusive = allowExclusive;
     this.abandonTrack();
     try {
       return await this.startAddonStream(await this.ensurePlayer(), videoId, stream, meta, startSec, autoplay, generation);
@@ -860,6 +940,8 @@ export class YouTubeEngine {
       const payload = await prepareExclusiveAddonPayload(stream, fetchAbort.signal);
       if (this.exclusiveFetchAbort === fetchAbort) this.exclusiveFetchAbort = null;
       if (this.generation !== baseGeneration) return true;
+      // GRIFFIN: the song's end came while this was fetched, and the next one is blending in: it is too late for this one.
+      if (this.swapBlocked(key)) return true;
 
       const wasPlaying = !this.isPaused();
       this.audio.pause();
@@ -938,42 +1020,57 @@ export class YouTubeEngine {
   }
 
   /** Merges or cuts over to [stream] where the track is. Back to YouTube, for good this launch, if it won't play. */
-  private async swapIn(videoId: string, meta: TrackMeta, stream: ResolvedAddonStream): Promise<'swapped' | 'merged' | 'deferred' | 'stopped'> {
+  private async swapIn(
+    videoId: string,
+    meta: TrackMeta,
+    stream: ResolvedAddonStream,
+    retriesLeft = MERGE_RETRIES,
+  ): Promise<'swapped' | 'merged' | 'deferred' | 'stopped'> {
     // GRIFFIN: a stop or another load meanwhile ends the upgrade, with nothing noted or started.
     const before = this.generation;
-    const preferExclusiveCutover = isEligibleAddonStreamForExclusive(stream) && (await isExclusiveAudioRequested());
-    if (preferExclusiveCutover) {
-      const transitioned = await this.smoothSwapToExclusive(videoId, meta, stream, this.generation);
-      if (transitioned) return this.exclusiveSession ? 'merged' : 'stopped';
+    let outcome: SourceMergeResult = this.swapBlocked(videoId) ?? 'cutover';
+    if (outcome === 'cutover') {
+      const preferExclusiveCutover =
+        this.allowExclusive && isEligibleAddonStreamForExclusive(stream) && (await isExclusiveAudioRequested());
+      if (preferExclusiveCutover) {
+        const transitioned = await this.smoothSwapToExclusive(videoId, meta, stream, before);
+        if (transitioned) return this.exclusiveSession ? 'merged' : 'stopped';
+      }
+      if (before !== this.generation) return 'stopped';
+      if (this.onMergeSource) outcome = await this.onMergeSource(videoId, meta, stream);
+    }
+    if (outcome === 'merged') {
+      this.onYouTube = null;
+      clearLosslessMiss(videoId); // GRIFFIN: a source tried before this one may have left a note
+      return 'merged';
     }
     if (before !== this.generation) return 'stopped';
-    if (this.onMergeSource) {
-      const merged = await this.onMergeSource(videoId, meta, stream);
-      if (merged === 'merged') {
-        this.onYouTube = null;
-        return 'merged';
-      }
-      if (merged === 'cancelled' || before !== this.generation) return 'stopped';
-      // GRIFFIN: a waiting or blending deck is never loaded anew under AutoMix; promotePrefetched picks this up after.
-      if (merged === 'deferred') {
-        if (this.onYouTube?.videoId === videoId) {
-          this.deferredSecondLook = { videoId, meta, kbps: this.onYouTube.kbps, inFlight: Promise.resolve(stream) };
-          return 'deferred';
-        }
-        return 'stopped';
-      }
-      if (merged === 'failed') {
-        noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
-        noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
-        const fallback = await addonStreamFor(targetOf(meta, videoId), this.trackAbort?.signal).catch(() => null);
-        if (before !== this.generation) return 'stopped';
-        if (fallback) {
-          return this.swapIn(videoId, meta, fallback);
-        }
-        refuseUpgrades(videoId);
-        return 'stopped';
-      }
+    if (outcome === 'busy' || outcome === 'slow' || outcome === 'cancelled') {
+      const left = retriesLeft - (outcome === 'slow' ? SLOW_MERGE_COST : 1);
+      if (left < 0) return 'stopped';
+      await sleep(MERGE_RETRY_MS);
+      if (before !== this.generation || this.onYouTube?.videoId !== videoId) return 'stopped';
+      return this.swapIn(videoId, meta, stream, left);
     }
+    // GRIFFIN: a waiting or blending deck is never loaded anew under AutoMix; promotePrefetched picks this up after.
+    if (outcome === 'deferred') {
+      if (this.onYouTube?.videoId !== videoId) return 'stopped';
+      this.deferredSecondLook = { videoId, meta, kbps: this.onYouTube.kbps, inFlight: Promise.resolve(stream) };
+      return 'deferred';
+    }
+    if (outcome === 'failed') {
+      // GRIFFIN: the source's other addresses first, as playAddon does.
+      const [mirror, ...mirrors] = stream.mirrors ?? [];
+      if (mirror) return this.swapIn(videoId, meta, { ...stream, url: mirror, mirrors }, retriesLeft);
+      noteSessionSourceFailed(targetOf(meta, videoId), stream.configId);
+      noteLosslessMiss(videoId, { kind: 'source_error', sourceName: stream.sourceName });
+      const fallback = await addonStreamFor(targetOf(meta, videoId), this.trackAbort?.signal).catch(() => null);
+      if (before !== this.generation) return 'stopped';
+      if (fallback) return this.swapIn(videoId, meta, fallback, retriesLeft);
+      refuseUpgrades(videoId);
+      return 'stopped';
+    }
+    // 'cutover': on this deck.
 
     const at = this.currentTimeSec();
     const wasPlaying = !this.isPaused();
@@ -1033,19 +1130,21 @@ export class YouTubeEngine {
 
   /** The same track from YouTube's own copy, where it was. */
   private resumeOnYouTube(videoId: string, meta: TrackMeta | null, at: number, wasPlaying: boolean) {
-    this.reload(videoId, { startSec: at, autoplay: wasPlaying, meta, youtubeOnly: true });
+    this.reload(videoId, { startSec: at, autoplay: wasPlaying, meta, youtubeOnly: true, allowExclusive: this.allowExclusive });
   }
 
   /**
    * GRIFFIN: loads the playing track again. A failure needn't be a SupersededError when another
    * load, or a stop, came meanwhile: the generation tells whose engine this is by then.
    */
-  private reload(videoId: string, options: LoadOptions) {
+  private reload(videoId: string, options: LoadOptions, then: (track: LoadedTrack) => void = () => {}) {
     const loaded = this.load(videoId, options);
     const generation = this.generation;
     loaded
       .then((track) => {
-        if (generation === this.generation) this.onRecovered(track);
+        if (generation !== this.generation) return;
+        this.onRecovered(track);
+        then(track);
       })
       .catch((failure: unknown) => {
         if (generation !== this.generation || failure instanceof SupersededError) return;
@@ -1083,10 +1182,23 @@ export class YouTubeEngine {
    */
   revertToOriginal(): boolean {
     const playing = this.addonPlaying;
-    if (!playing || isAddonKey(playing.key) || this.loading) return false;
+    if (!playing || isAddonKey(playing.key) || this.loading || this.reverting) return false;
     pin(playing.key);
     trackLog.i('reverted to the original by hand', playing.key);
-    this.resumeOnYouTube(playing.key, playing.meta, this.currentTimeSec(), !this.isPaused());
+    const cut = () => this.resumeOnYouTube(playing.key, playing.meta, this.currentTimeSec(), !this.isPaused());
+    if (!this.onRevertSource || this.isExclusiveActive()) {
+      cut();
+      return true;
+    }
+    this.reverting = true;
+    const { generation } = this;
+    void this.onRevertSource(playing.key, playing.meta)
+      .catch(() => 'failed' as const)
+      .then((result) => {
+        this.reverting = false;
+        // Anything short of a blend still reverts. GRIFFIN: unless this deck was stopped or given another song meanwhile.
+        if (result !== 'merged' && generation === this.generation) cut();
+      });
     return true;
   }
 
@@ -1135,7 +1247,7 @@ export class YouTubeEngine {
 
     // Go directly into Bit-Perfect exclusive hardware output (URL or assembled DASH/HLS) when enabled,
     // bypassing intermediate shared Shaka Hi-Res loading/crossfades.
-    const wantExclusive = isEligibleAddonStreamForExclusive(resolved) && (await isExclusiveAudioRequested());
+    const wantExclusive = this.allowExclusive && isEligibleAddonStreamForExclusive(resolved) && (await isExclusiveAudioRequested());
     if (wantExclusive) {
       this.checkCurrent(generation);
       const fetchAbort = new AbortController();
@@ -1291,6 +1403,7 @@ export class YouTubeEngine {
         autoplay: wasPlaying,
         meta: playing.meta,
         youtubeOnly: true,
+        allowExclusive: this.allowExclusive,
       });
       const fallbackGeneration = this.generation;
       loadPromise
@@ -1706,7 +1819,15 @@ export class YouTubeEngine {
       if (exclude) excludeClient(current.videoId, current.client, `stream error ${error.code}`, current.signed);
       const resumeAt = this.audio.currentTime;
       const wasPlaying = !this.audio.paused;
-      this.reload(current.videoId, { startSec: resumeAt, autoplay: wasPlaying });
+      const options = { startSec: resumeAt, autoplay: wasPlaying };
+      // GRIFFIN: a refusal in the first seconds comes while the lossless copy is still looked for: that goes on after it.
+      const meta = this.onYouTube?.meta;
+      const waiting = this.deferredSecondLook !== null;
+      if (!meta || !(waiting || useUpgrades.getState().upgrading.includes(current.videoId))) return this.reload(current.videoId, options);
+      this.reload(current.videoId, { ...options, meta, youtubeOnly: true }, ({ stream: { bitrateKbps: kbps } }) => {
+        if (waiting) this.deferredSecondLook = { videoId: current.videoId, meta, kbps, inFlight: null };
+        else void this.secondLook(current.videoId, meta, kbps, null, false);
+      });
     };
     // GRIFFIN: a refused anonymous session is replaced, and the same client asked again; what is buffered plays on.
     if (this.direct && !current.signed && isDirectRefusal(error)) {

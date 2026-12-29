@@ -978,7 +978,7 @@ export const ko: Record<I18nKey, string> = {
   'settingsAddons.playFromAddonsDetail': '애드온에 곡이 있으면 제공하는 최고 음질로 재생하고, 나머지는 YouTube Music에서 틀어요.',
   'settingsAddons.directStreamLabel': '소스 직접 스트리밍',
   'settingsAddons.directStreamParty': '함께 듣기 방에 있는 동안은 꺼져 있어요.',
-  'settingsAddons.directStreamDetail': '곡을 시작하기 전에 애드온 응답을 기다려 첫 음부터 고음질로 재생해요. 끄면 먼저 응답한 소스로 시작해 재생 중간에 더 좋은 음원으로 바꿔요.',
+  'settingsAddons.directStreamDetail': '곡을 시작하기 전에 애드온 응답을 기다려 첫 음부터 고음질로 재생해요. 앱을 켜고 처음 듣는 곡은 바로 시작한 뒤 애드온이 응답하면 바꿔요. 끄면 먼저 응답한 소스로 시작해 재생 중간에 더 좋은 음원으로 바꿔요.',
   'settingsAddons.lengthToleranceLabel': '곡 길이 허용 오차',
   'settingsAddons.lengthToleranceAria': '곡 길이 허용 오차',
   'settingsAddons.secOption': '{sec}초',

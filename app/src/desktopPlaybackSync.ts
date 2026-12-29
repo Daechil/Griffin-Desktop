@@ -669,6 +669,12 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     };
   }, [signedIn]);
 
+  // The first song's cold costs, paid as soon as it is known who is signed in.
+  useEffect(() => {
+    if (!authReady || !queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey)) return;
+    void import('@/playback/youtube/engine').then((m) => m.warmYouTubePlayback()).catch(() => {});
+  }, [authReady]);
+
   const lastAuthIdentityRef = useRef<string | null>(null);
 
   // Fast YouTube track sync + background audio prefetch when auth/extension is ready and Sync Song is on.

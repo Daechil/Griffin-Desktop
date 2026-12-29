@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const addonStreamForMock = vi.fn();
 const clearAddonLookupsMock = vi.fn();
 const refuseUpgradesMock = vi.fn();
+const pinMock = vi.fn();
 const streamForKeyMock = vi.fn();
 const noteSessionSourceFailedMock = vi.fn();
 
@@ -55,7 +56,7 @@ vi.mock('@/addons/upgrade', () => ({
   endUpgrade: vi.fn(),
   isPinned: () => false,
   noteNothingBetter: vi.fn(),
-  pin: vi.fn(),
+  pin: (...args: unknown[]) => pinMock(...args),
   refuseUpgrades: (...args: unknown[]) => refuseUpgradesMock(...args),
   sameRecording: () => true,
   targetDuration: () => 200,
@@ -425,5 +426,44 @@ describe('YouTubeEngine addon recovery', () => {
     expect(clearAddonLookupsMock).toHaveBeenCalledTimes(1);
     expect(refuseUpgradesMock).toHaveBeenCalledWith('vid-1');
     expect(loadMock).toHaveBeenCalledWith('vid-1', expect.objectContaining({ startSec: 42.5, autoplay: true, youtubeOnly: true }));
+  });
+
+  describe('"Revert to original"', () => {
+    const meta = { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null };
+    function onAddon() {
+      const engine = new YouTubeEngine(makeAudio());
+      const load = vi.fn(async (..._args: unknown[]) => sampleLoaded('VISIONOS'));
+      Object.assign(engine as unknown as Record<string, unknown>, { load, allowExclusive: false, addonPlaying: { key: 'vid-1', configId: 'cfg-1', meta, retried: false } });
+      let answer!: (result: 'merged' | 'failed' | 'cancelled' | 'busy') => void;
+      const hook = vi.fn(() => new Promise<'merged' | 'failed' | 'cancelled' | 'busy'>((resolve) => (answer = resolve)));
+      engine.onRevertSource = hook;
+      pinMock.mockReset();
+      expect(engine.revertToOriginal()).toBe(true);
+      return { engine, load, hook, answer };
+    }
+
+    it('blends over, and a second press meanwhile does nothing', async () => {
+      const { engine, load, hook, answer } = onAddon();
+      expect(engine.revertToOriginal()).toBe(false);
+      expect(hook).toHaveBeenCalledExactlyOnceWith('vid-1', meta);
+      expect(pinMock).toHaveBeenCalledWith('vid-1');
+      answer('merged');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it.each(['failed', 'cancelled', 'busy'] as const)('cuts over when it cannot blend (%s), and stays off exclusive output where it was', async (result) => {
+      const { load, answer } = onAddon();
+      answer(result);
+      await vi.waitFor(() => expect(load).toHaveBeenCalledWith('vid-1', expect.objectContaining({ youtubeOnly: true, startSec: 42.5, allowExclusive: false })));
+    });
+
+    it('leaves another song alone that was started meanwhile', async () => {
+      const { engine, load, answer } = onAddon();
+      (engine as unknown as { generation: number }).generation++; // as every load and stop does
+      answer('cancelled');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(load).not.toHaveBeenCalled();
+    });
   });
 });

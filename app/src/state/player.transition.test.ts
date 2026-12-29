@@ -13,9 +13,9 @@ import { deferred, type Deferred } from '@/testing/deferred';
 import { setDownloadedEntry, useDownloads } from '@/playback/downloadedStore';
 
 /** Lets the test have a playing song's better source found, as its engine does. */
-const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; promotePrefetched: () => void; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string> }[]);
+const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; promotePrefetched: () => void; onMergeSource?: (videoId: string, meta: unknown, stream: unknown) => Promise<string>; onRevertSource?: (videoId: string, meta: unknown) => Promise<string>; swapBlocked?: (videoId: string) => string | null }[]);
 /** Every load waits here for the test to answer it. */
-const loads = vi.hoisted(() => [] as { videoId: string; options: { prefetch?: boolean }; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
+const loads = vi.hoisted(() => [] as { videoId: string; options: { prefetch?: boolean; allowExclusive?: boolean; preferAddonWaitMs?: number }; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
@@ -66,7 +66,7 @@ vi.mock('@/playback/automix', () => ({
   },
 }));
 
-const { clearUnplayablePrefetch, connectPlayer, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
+const { clearUnplayablePrefetch, connectPlayer, isCrossfading, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -1386,4 +1386,131 @@ it('updates the playing entry source to the radio without reloading, and restore
   } finally {
     setLocale(prevLocale);
   }
+});
+
+describe('the playing song’s other source', () => {
+  const loadedCopy = (videoId: string) => ({ videoId, title: videoId, author: '', durationSec: 100, thumbnails: [], client: 'Tidal', format: '', stream: {}, loudnessDb: null });
+  const stream = { sourceName: 'Tidal', format: { codec: 'flac' } };
+  /** Plays a, with b next, and leaves the loading of a's other source to the test. */
+  async function playing() {
+    const audio = await playList('a', 'b');
+    const deck = engines.find((e) => e.audio === audio)!;
+    const other = engines.find((e) => e.audio !== audio)!;
+    const copy = deferred<object>();
+    const loadAddonStream = vi.fn((..._args: unknown[]) => copy.promise);
+    Object.assign(other, { loadAddonStream });
+    Object.defineProperty(other.audio, 'currentTime', { value: 98, writable: true, configurable: true });
+    return { audio, deck, other, loadAddonStream, arrive: () => copy.resolve(loadedCopy('a')) };
+  }
+
+  it('blends in without the “Mixing” of a change of song, and never on exclusive output', async () => {
+    const { deck, other, loadAddonStream, arrive } = await playing();
+    Object.defineProperty(deck.audio, 'paused', { value: false, configurable: true });
+    const merge = deck.onMergeSource!('a', {}, stream);
+    expect(loadAddonStream).toHaveBeenCalledWith('a', stream, {}, 98, false, false);
+    expect(isCrossfading()).toBe(false);
+    arrive();
+    expect(await merge).toBe('merged');
+    expect(isCrossfading()).toBe(false);
+    expect(usePlayer.getState().mixing).toBeFalsy();
+    expect(other.swapBlocked!('a')).toBe('busy');
+    await vi.waitFor(() => expect(stopped).toContain(deck.audio), 4000);
+    expect(other.swapBlocked!('a')).toBeNull();
+  });
+
+  it('gives way to a song picked while it loads, which plays', async () => {
+    const { deck, arrive } = await playing();
+    const merge = deck.onMergeSource!('a', {}, stream);
+    usePlayer.getState().next();
+    arrive();
+    expect(await merge).toBe('cancelled');
+    (await loading('b')).answer();
+    await vi.waitFor(() => expect(usePlayer.getState().nowPlaying).toMatchObject({ videoId: 'b', streamInfo: expect.any(String) }));
+  });
+
+  it('does not take the place of a song that is picked but not loading yet', async () => {
+    const { deck, loadAddonStream } = await playing();
+    fetchAudioVersion.mockReset().mockReturnValue(new Promise(() => {}));
+    usePlayer.setState({ preferMusicOnly: true });
+    usePlayer.getState().next();
+    expect(deck.swapBlocked!('a')).toBe('cancelled');
+    expect(await deck.onMergeSource!('a', {}, stream)).toBe('cancelled');
+    expect(loadAddonStream).not.toHaveBeenCalled();
+  });
+
+  it('is not loaded here once a phone plays', async () => {
+    const { deck, loadAddonStream } = await playing();
+    setRemoteHooks({ active: () => true } as never);
+    expect(await deck.onMergeSource!('a', {}, stream)).toBe('cancelled');
+    expect(loadAddonStream).not.toHaveBeenCalled();
+  });
+
+  it('lets the next song be prefetched again when it fails', async () => {
+    const { deck, other } = await playing();
+    Object.assign(other, { loadAddonStream: async () => Promise.reject(new Error('gone')) });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await deck.onMergeSource!('a', {}, stream)).toBe('failed');
+      await vi.advanceTimersByTimeAsync(PREFETCH_GRACE_MS + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(loads.map((l) => l.videoId)).toEqual(['b']);
+  });
+
+  it('is YouTube’s own again by the same blend', async () => {
+    const { deck, other } = await playing();
+    const revert = deck.onRevertSource!('a', null);
+    const back = await loading('a');
+    expect(back.audio).toBe(other.audio);
+    expect(back.options).toMatchObject({ startSec: 98, autoplay: false, youtubeOnly: true });
+    back.answer();
+    expect(await revert).toBe('merged');
+  });
+
+  it('makes AutoMix wait with the next song, which it then preloads for Web Audio', async () => {
+    const { deck, arrive } = await playing();
+    usePlayer.setState({ automix: true });
+    await karaokeRoute();
+    const merge = deck.onMergeSource!('a', {}, stream);
+    expect(automix.host!.next()).toBeNull();
+    arrive();
+    await merge;
+    expect(automix.host!.next()).toBeNull(); // still blending
+    await vi.waitFor(() => expect(automix.host!.next()).toMatchObject({ videoId: 'b' }), 4000);
+    void automix.host!.loadBack('b');
+    expect((await loading('b')).options).toMatchObject({ prefetch: true, allowExclusive: false, preferAddonWaitMs: 10_000 });
+  });
+});
+
+describe('a restored song', () => {
+  /** The song from last time, loading on the front deck; [promote] is its look for a better source. */
+  async function restored() {
+    await playList('x');
+    usePlayer.setState({ queue: [], index: -1, nowPlaying: null, status: 'idle' });
+    clearUnplayablePrefetch();
+    expect(restoreLastPlayback({ track: track('r'), positionSec: 30 })).toBe(true);
+    void prefetchRestoredTrack();
+    const load = await loading('r');
+    const promote = vi.spyOn(engines.find((e) => e.audio === load.audio)!, 'promotePrefetched');
+    return { load, promote };
+  }
+
+  it('looks for its better source when Play was pressed while it still loaded', async () => {
+    const { load, promote } = await restored();
+    usePlayer.getState().togglePlay();
+    expect(promote).not.toHaveBeenCalled();
+    load.answer();
+    await vi.waitFor(() => expect(promote).toHaveBeenCalledTimes(1));
+  });
+
+  it('and when a phone or a party starts it, but not while it waits', async () => {
+    const { load, promote } = await restored();
+    load.answer();
+    await settle();
+    expect(promote).not.toHaveBeenCalled();
+    Object.defineProperty(load.audio, 'paused', { value: true, configurable: true });
+    partyPlayer.play();
+    expect(promote).toHaveBeenCalledTimes(1);
+  });
 });

@@ -420,7 +420,9 @@ function getDecks(): Promise<Deck[]> {
         for (const listener of userSeekListeners) listener();
         syncAutomix();
       };
+      engine.swapBlocked = (videoId) => swapBlocked(deck, videoId); // GRIFFIN
       engine.onMergeSource = (videoId, meta, stream) => swapSourceUpgrade(deck, videoId, meta, stream);
+      engine.onRevertSource = (videoId, meta) => swapRevertToYouTube(deck, videoId, meta);
       engine.onAudioSource = (videoId, from, sec) => noteStartingSource(videoId, from, sec, decks?.[active] === deck && !isRemote()); // GRIFFIN
       bindElement(deck, n);
       return deck;
@@ -528,7 +530,8 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
         },
         next: () => {
           // The sleep timer stops at this song's end: nothing to blend into.
-          if (stopAfterTrack) return null;
+          // Nor while the playing song's other source is loading or blending in on the spare deck.
+          if (stopAfterTrack || fade) return null;
           const plan = planNext(true);
           if (plan?.kind !== 'index') return null;
           const entry = plan.queue[plan.index]!;
@@ -542,10 +545,12 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
         loadBack: async (videoId) => {
           // GRIFFIN: a prefetch made before AutoMix came on is gone from this deck now, ready or not.
           cancelNextPrefetch(false);
+          const front = all[active]!;
           const back = all[1 - active]!;
           back.gain = 1;
           applyVolumes();
           const entry = usePlayer.getState().queue.find((e) => e.track.videoId === videoId);
+          const remainingSec = front.engine.durationSec() - front.engine.currentTimeSec();
           try {
             const track = await back.engine.load(videoId, {
               autoplay: false,
@@ -553,6 +558,10 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
               inParty: inParty(),
               // GRIFFIN: no better source is swapped in on the waiting deck; promoteAfterMix looks once it plays alone.
               prefetch: true,
+              // A blend that starts lossless needs no change of source after it. There is only so much time to wait for that.
+              preferAddonWaitMs: Math.max(0, Math.min(10_000, Math.round((remainingSec - 18) * 1000))),
+              // Mixed through Web Audio, which exclusive output goes past.
+              allowExclusive: false,
             });
             // GRIFFIN: AutoMix ended while this loaded.
             if (mixingHeld()) {
@@ -1620,6 +1629,11 @@ function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean
 
 // ---- Loading and moving through the queue -------------------------------------------
 
+/** Readies YouTube's sessions beside whatever else a song waits for before its own load. */
+function warmDecks() {
+  if (extensionReady()) void getDecks().then((all) => all[0]!.engine.warm()).catch(() => {});
+}
+
 /** Loads queue[at] into the deck in front and plays it. `auto` marks a move the player made on its own. */
 async function startAt(
   at: number,
@@ -1658,6 +1672,7 @@ async function startAt(
     error: null,
   }));
   updateMediaSession(usePlayer.getState().nowPlaying);
+  warmDecks();
   try {
     // Prefer Music Only: downloaded tracks play directly from disk without remote swaps.
     if (musicOnlyActive() && !hasLocalDownload(entry.track.videoId) && !entry.track.videoId.startsWith('disk:')) {
@@ -2372,37 +2387,57 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
 const SOURCE_MERGE_DURATION_SEC = 0.75;
 const MERGE_STEP_MS = 16;
 
-function waitForAudioSeek(audio: HTMLAudioElement, targetSec: number, timeoutMs = 2500): Promise<void> {
+/** Waits until [audio] has got to [targetSec] and has sound to go on with: false when it hasn't in time. */
+export function waitForAudioSeek(audio: HTMLAudioElement, targetSec: number, timeoutMs = 2500): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = () => {
+    const ready = () => !audio.seeking && audio.readyState >= (HTMLMediaElement.HAVE_FUTURE_DATA ?? 3);
+    const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      audio.removeEventListener('seeked', finish);
-      audio.removeEventListener('canplay', finish);
-      resolve();
+      audio.removeEventListener('seeked', onEvent);
+      audio.removeEventListener('canplay', onEvent);
+      resolve(ok);
     };
-    const timer = window.setTimeout(finish, timeoutMs);
-    audio.addEventListener('seeked', finish, { once: true });
+    const onEvent = () => {
+      if (ready()) finish(true);
+    };
+    const timer = window.setTimeout(() => finish(ready()), timeoutMs);
+    audio.addEventListener('seeked', onEvent);
+    audio.addEventListener('canplay', onEvent);
     audio.currentTime = Math.max(0, targetSec);
-    if (!audio.seeking && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) finish();
+    onEvent();
   });
 }
 
-async function swapSourceUpgrade(
+/**
+ * GRIFFIN: what keeps [deck] from changing the source of [videoId] at this moment; null when nothing does.
+ * Asked before exclusive output is opened too, which would silence whatever the other deck plays.
+ */
+function swapBlocked(deck: Deck, videoId: string): 'cancelled' | 'busy' | 'deferred' | null {
+  if (!decks || isRemote()) return 'cancelled';
+  // A fade or another swap, stepping or still loading: it is over shortly.
+  if (fade) return 'busy';
+  // A deck that AutoMix has cued or is blending isn't loaded anew: were that to fail, or run out, nobody
+  // would hear of it (only the deck in front is listened to). The upgrade waits (promoteAfterMix).
+  if (graph?.dj.mixing || decks[active] !== deck) return 'deferred';
+  // Another song was picked and its own load hasn't got to this deck yet (startAt): a swap now would end that.
+  const { queue, index } = usePlayer.getState();
+  return queue[index]?.track.videoId === videoId ? null : 'cancelled';
+}
+
+/** Loads the playing song's other source on the spare deck, at the same place, and blends over to it. */
+async function crossfadeToBackDeck(
   fromDeck: Deck,
   videoId: string,
-  meta: TrackMeta,
-  stream: ResolvedAddonStream,
+  logMessage: (atSec: number) => string,
+  loadBack: (back: Deck, atSec: number) => Promise<LoadedTrack>,
 ): Promise<SourceMergeResult> {
-  // GRIFFIN: a deck that AutoMix has cued or is blending isn't loaded anew: were that to fail, or run out, nobody
-  // would hear of it (only the deck in front is listened to). The upgrade waits (promoteAfterMix).
-  if (decks && !fade && (graph?.dj.mixing || decks[active] !== fromDeck)) return 'deferred';
-  if (!decks || decks[active] !== fromDeck || fade || graph?.dj.mixing || mixLoaded) {
-    return 'unavailable';
-  }
-  if (isRemote()) return 'cancelled';
+  const blocked = swapBlocked(fromDeck, videoId);
+  if (blocked) return blocked;
+  // The spare deck holds AutoMix's next song: swap on this deck rather than evict it.
+  if (!decks || mixLoaded) return 'cutover';
   const front = fromDeck;
   const back = decks[1 - active]!;
   cancelNextPrefetch(false);
@@ -2411,22 +2446,26 @@ async function swapSourceUpgrade(
   back.gain = 0;
   applyVolumes();
 
+  /** GRIFFIN: gives the spare deck back, and the next song its turn on it; 'cancelled' once somebody else ended this. */
+  const giveUp = (result: 'failed' | 'slow'): SourceMergeResult => {
+    if (fade?.token !== token) return 'cancelled';
+    fade = null;
+    back.gain = 1;
+    void back.engine.stop().catch(() => {});
+    applyVolumes();
+    syncNextPrefetch();
+    return result;
+  };
+
   const initialAt = front.audio.currentTime;
-  trackLog.i(`merging ${summary(stream.format)} from ${stream.sourceName} via equal-power crossfade at ${initialAt.toFixed(1)}s`, videoId);
+  trackLog.i(logMessage(initialAt), videoId);
 
   let track: LoadedTrack;
   try {
-    track = await back.engine.loadAddonStream(videoId, stream, meta, initialAt, false);
+    track = await loadBack(back, initialAt);
   } catch (error) {
-    if (fade?.token === token) {
-      fade = null;
-      back.gain = 1;
-      void back.engine.stop().catch(() => {});
-      applyVolumes();
-      return 'failed';
-    }
-    trackLog.d(`source merge aborted during load (${String(error)})`, videoId);
-    return 'cancelled';
+    trackLog.d(`source merge ended while loading (${String(error)})`, videoId);
+    return giveUp('failed');
   }
 
   if (!fade || fade.token !== token || !decks || decks[active] !== front) {
@@ -2440,7 +2479,8 @@ async function swapSourceUpgrade(
   // Re-align the newly buffered lossless deck to the normal deck's live playhead before fading.
   const driftSec = Math.abs(back.audio.currentTime - front.audio.currentTime);
   if (driftSec > 0.04) {
-    await waitForAudioSeek(back.audio, front.audio.currentTime);
+    const ready = await waitForAudioSeek(back.audio, front.audio.currentTime);
+    if (!ready && back.audio.readyState < (HTMLMediaElement.HAVE_CURRENT_DATA ?? 2)) return giveUp('slow');
   }
 
   // GRIFFIN: whoever ended the merge emptied this deck then; the next song may be on it by now.
@@ -2454,21 +2494,13 @@ async function swapSourceUpgrade(
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === 'NotAllowedError') {
         trackLog.w('autoplay was blocked by the browser during source merge', videoId);
-      } else {
-        if (fade?.token === token) {
-          fade = null;
-          back.gain = 1;
-          void back.engine.stop().catch(() => {});
-          applyVolumes();
-          return 'failed';
-        }
-        return 'cancelled';
-      }
+      } else return giveUp('failed');
     }
+    // Only a large drift is worth another seek, which empties what a Hi-Res copy has just decoded; and that one is waited for.
     const postPlayDrift = Math.abs(back.audio.currentTime - front.audio.currentTime);
-    if (postPlayDrift > 0.045) {
-      back.audio.currentTime = Math.max(0, front.audio.currentTime);
-    }
+    if (fade?.token === token && postPlayDrift > 0.2) await waitForAudioSeek(back.audio, front.audio.currentTime);
+    // GRIFFIN: a pause, a seek or another song may have come while it started.
+    if (!fade || fade.token !== token || !decks || decks[active] !== front) return 'cancelled';
   } else {
     back.audio.muted = false;
   }
@@ -2516,6 +2548,24 @@ async function swapSourceUpgrade(
   step();
   return 'merged';
 }
+
+const swapSourceUpgrade = (fromDeck: Deck, videoId: string, meta: TrackMeta, stream: ResolvedAddonStream) =>
+  crossfadeToBackDeck(
+    fromDeck,
+    videoId,
+    (at) => `merging ${summary(stream.format)} from ${stream.sourceName} via equal-power crossfade at ${at.toFixed(1)}s`,
+    // GRIFFIN: never exclusive output, whatever AutoMix is set to: two decks can only blend in shared mode, and
+    // opening the device for the silent one would cut the other off. The engine has tried that first (swapIn).
+    (back, at) => back.engine.loadAddonStream(videoId, stream, meta, at, false, false),
+  );
+
+const swapRevertToYouTube = (fromDeck: Deck, videoId: string, meta: TrackMeta | null) =>
+  crossfadeToBackDeck(
+    fromDeck,
+    videoId,
+    (at) => `reverting to YouTube via equal-power crossfade at ${at.toFixed(1)}s`,
+    (back, at) => back.engine.load(videoId, { startSec: at, autoplay: false, meta, youtubeOnly: true }),
+  );
 
 function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) {
   noteAudioSource(track, decks?.[active]?.engine.durationSec()); // GRIFFIN: before anyone hears of the new track
@@ -2816,6 +2866,7 @@ export const partyPlayer = {
     }
     const audio = front.audio;
     if (audio.paused) {
+      front.engine.promotePrefetched(); // GRIFFIN: a restored song that a party or a phone starts
       audio.muted = false;
       void audio.play().catch((e: unknown) => trackLog.w(`party play() refused: ${String(e)}`));
     }
@@ -3018,6 +3069,7 @@ export async function prefetchRestoredTrack(): Promise<void> {
   const job = { token, videoId: entry.track.videoId, startPlay: false, seekToSec: null as number | null };
   prefetching = job;
   const startSec = restoredPositionSec ?? 0;
+  warmDecks();
 
   try {
     if (musicOnlyActive() && !hasLocalDownload(entry.track.videoId) && !entry.track.videoId.startsWith('disk:')) {
@@ -3068,6 +3120,8 @@ export async function prefetchRestoredTrack(): Promise<void> {
     applyingPrefetch = true;
     try {
       applyTrack(track, entry.track);
+      // GRIFFIN: Play was pressed while this loaded: no other press comes to look for its better source.
+      if (shouldPlay) deck.engine.promotePrefetched();
       if (shouldPlay && !partyHooks?.shouldDeferPlay()) {
         deck.audio.muted = false;
         void deck.audio.play().catch((e: unknown) => trackLog.w(`play() refused: ${String(e)}`));
