@@ -904,6 +904,7 @@ function convertMusicOnly(at: number): Promise<void> {
         durationSec: compatibleCut.durationSec,
         explicit: now.track.explicit ?? compatibleCut.explicit,
         thumbnail: now.track.thumbnail ?? compatibleCut.thumbnail,
+        video: false,
         matchAs: { title: compatibleCut.title, artists: compatibleCut.artists, album: compatibleCut.album },
       };
       const aliases = [...new Set([...(now.aliasVideoIds ?? []), videoId])];

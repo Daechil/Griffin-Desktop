@@ -73,6 +73,7 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
     thumbnail: item.thumbnail ?? fallbackArtwork ?? null,
     index: null,
     plays: null,
+    video: item.wide, // GRIFFIN: upstream BitChord-PC 4efe31d6
   };
 }
 

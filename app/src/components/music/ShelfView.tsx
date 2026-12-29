@@ -155,7 +155,7 @@ export const trackItem = (track: Track): MusicItem => ({
   artists: track.artists,
   album: track.album,
   thumbnail: track.thumbnail,
-  wide: false,
+  wide: track.video ?? false,
   durationSec: track.durationSec,
   explicit: track.explicit,
 });

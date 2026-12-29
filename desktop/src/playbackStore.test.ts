@@ -69,6 +69,13 @@ describe('playbackStore', () => {
     expect(save({})?.track).toEqual(track);
   });
 
+  it('keeps that the song is a music video, and nothing else said there', () => {
+    const track = { videoId: 'mv', title: 'Song (MV)', artists: [], album: null, durationSec: 200, explicit: false, thumbnail: null, index: null, plays: null };
+    const save = (video: unknown) => playbackSet({ accountId: null, track: { ...track, video }, positionSec: 1, durationSec: 200, source: null, savedAt: 1 });
+    expect(save(true)?.track).toEqual({ ...track, video: true });
+    for (const other of [false, 'yes', undefined]) expect(save(other)?.track).toEqual(track);
+  });
+
   it('reads a file from before, and drops blank names and ids from a damaged one', async () => {
     const dir = join(musicDir, 'Griffin', 'config');
     mkdirSync(dir, { recursive: true });

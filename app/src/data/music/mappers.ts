@@ -18,6 +18,18 @@ import type {
   Suggestions,
   Track,
 } from './types';
+// GRIFFIN: upstream BitChord-PC 4efe31d6 + fc4365ae (songs, videos and episodes told apart by musicVideoType)
+import {
+  classifyRow,
+  hasArtistLink,
+  hasWatchTarget,
+  isEpisodeRow,
+  isWideThumbnail,
+  statedMusicVideoTypes,
+  statedVideo,
+  type ClassifiedRow,
+  type PlayableNode,
+} from './videoType';
 
 // YouTube.js node → view model. Every function tolerates missing fields: a
 // node YouTube stops sending becomes an empty value, never a thrown error,
@@ -76,10 +88,58 @@ function thumbnailOf(node: { thumbnail?: unknown }): string | null {
   return largest(Array.isArray(t) ? t : t.contents);
 }
 
-function isWide(node: { thumbnail?: unknown }): boolean {
-  const t = node.thumbnail as { contents?: Thumb[] } | Thumb[] | null | undefined;
-  const first = (Array.isArray(t) ? t : t?.contents)?.[0];
-  return !!first && first.width > first.height * 1.2;
+/** The parser's own row type, when it stated one. */
+function rowTypeOf(itemType: string | undefined): 'song' | 'video' | null {
+  return itemType === 'song' || itemType === 'video' ? itemType : null;
+}
+
+/**
+ * A row YouTube.js could not bill to an artist, though its byline links one:
+ * non-music-track rows are parsed for their id and title only. Reads the
+ * channel links out of the row's own runs, in byline order.
+ */
+function creditedArtistsFromColumns(node: YTNodes.MusicResponsiveListItem): ArtistRef[] {
+  const out: ArtistRef[] = [];
+  const seen = new Set<string>();
+  for (const column of node.flex_columns ?? []) {
+    for (const run of column.title?.runs ?? []) {
+      if (!('endpoint' in run) || !run.endpoint) continue;
+      const browseId = (run.endpoint.payload as { browseId?: string } | undefined)?.browseId;
+      if (!browseId?.startsWith('UC') || seen.has(browseId)) continue;
+      const name = typeof run.text === 'string' ? run.text.trim() : '';
+      if (!name) continue;
+      seen.add(browseId);
+      out.push({ name, id: browseId });
+    }
+  }
+  return out;
+}
+
+/** Whether a mapped kind is a playable row whose song/video shape can still be read from metadata. */
+function isPlayableKind(kind: ItemKind): boolean {
+  return kind === 'song' || kind === 'video' || kind === 'episode' || kind === 'unknown';
+}
+
+/**
+ * A playable row's song/video/episode shape, from what it states; null for anything else.
+ * An 'unknown' row is read only when it has something to play ([requireWatch]), so a
+ * mood, genre or show card isn't turned into a song.
+ */
+function classifyPlayable(
+  node: PlayableNode,
+  base: ItemKind,
+  rowType: 'song' | 'video' | null,
+  requireWatch: boolean,
+): ClassifiedRow | null {
+  if (!isPlayableKind(base)) return null;
+  if (base === 'unknown' && requireWatch && !hasWatchTarget(node)) return null;
+  return classifyRow({
+    types: statedMusicVideoTypes(node),
+    episode: isEpisodeRow(node),
+    rowType,
+    podcastRow: base === 'episode' && !hasArtistLink(node),
+    wideArtwork: isWideThumbnail(node.thumbnail),
+  });
 }
 
 // GRIFFIN: preserve null when explicit badge metadata is absent instead of coercing to false (A4).
@@ -163,8 +223,16 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
   const linked = linkOf(node.endpoint)?.browseId;
   const id = node.id ?? (linked?.startsWith('MPLAUC') ? linked.slice(4) : linked);
   if (!id) return null;
-  const kind = kindOf(node.item_type, id);
-  const artists = artistsOf(node.artists ?? node.authors ?? (node.author ? [node.author] : undefined));
+  const base = kindOf(node.item_type, id);
+  // A playable row's type can be wrong or absent while YouTube's own metadata
+  // still says what it is (a square music-video still, a podcast-typed music
+  // upload). Only rows that are actually playable are reclassified.
+  const classified = classifyPlayable(node, base, rowTypeOf(node.item_type), true);
+  const kind = classified ?? base;
+  const statedArtists = artistsOf(node.artists ?? node.authors ?? (node.author ? [node.author] : undefined));
+  // Non-music-track rows are parsed for their id and title only; a
+  // podcast-typed music upload still links its artist in the byline runs.
+  const artists = statedArtists.length ? statedArtists : creditedArtistsFromColumns(node);
   const album: AlbumRef | null = node.album ? { name: node.album.name, id: node.album.id ?? null } : null;
   const title = (kind === 'artist' ? node.name : undefined) ?? node.title ?? node.name ?? '';
   return {
@@ -175,7 +243,9 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
     artists,
     album,
     thumbnail: thumbnailOf(node),
-    wide: kind === 'video' || isWide(node),
+    // Metadata wins over art: a square music-video still is still a video,
+    // and a widescreen catalogue still is still a song.
+    wide: classified ? classified === 'video' : kind === 'video' || isWideThumbnail(node.thumbnail),
     durationSec: node.duration?.seconds ?? null,
     explicit: explicitOf(node.badges),
   };
@@ -184,7 +254,12 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
 export function mapTwoRowItem(node: YTNodes.MusicTwoRowItem): MusicItem | null {
   const id = node.id ?? linkOf(node.endpoint)?.browseId ?? (node.endpoint?.payload as { videoId?: string })?.videoId;
   if (!id) return null;
-  const kind = kindOf(node.item_type, id);
+  const base = kindOf(node.item_type, id);
+  // GRIFFIN: for a card, YouTube.js's "video" only means its first word isn't the English "Song"
+  // (노래 in Korean), so what the card states goes first. An episode's card stays playable, as its row's kind.
+  const stated = statedVideo(statedMusicVideoTypes(node));
+  const classified = classifyPlayable(node, base, stated === null ? rowTypeOf(node.item_type) : null, true);
+  const kind = classified && classified !== 'episode' ? classified : base;
   const artists = artistsOf(node.artists ?? (node.author ? [node.author] : undefined));
   return {
     kind,
@@ -194,7 +269,7 @@ export function mapTwoRowItem(node: YTNodes.MusicTwoRowItem): MusicItem | null {
     artists,
     album: null,
     thumbnail: thumbnailOf(node),
-    wide: isWide(node),
+    wide: stated ?? (classified !== 'episode' && isWideThumbnail(node.thumbnail)),
     durationSec: null,
     explicit: explicitOf(node.badges),
   };
@@ -210,21 +285,26 @@ export function mapItem(node: unknown): MusicItem | null {
 export function mapTrack(node: unknown): Track | null {
   const n = node as YTNodes.MusicResponsiveListItem;
   if ((n as unknown as AnyNode)?.type !== 'MusicResponsiveListItem' || !n.id) return null;
-  if (n.item_type && n.item_type !== 'song' && n.item_type !== 'video') return null;
+  const classified = classifyPlayable(n, kindOf(n.item_type, n.id), rowTypeOf(n.item_type), false);
+  // A real podcast episode is listened to, not queued as a song. An
+  // artist-linked upload stamped PODCAST_EPISODE is a music video and stays.
+  if (!classified || classified === 'episode') return null;
   const index = Number.parseInt(text(n.index), 10);
   const plays = n.flex_columns
     ?.map((c) => text(c.title))
     .find((t) => /\b(plays|views)$/i.test(t));
+  const statedArtists = artistsOf(n.artists ?? n.authors);
   return {
     videoId: n.id,
     title: n.title ?? '',
-    artists: artistsOf(n.artists ?? n.authors),
+    artists: statedArtists.length ? statedArtists : creditedArtistsFromColumns(n),
     album: n.album ? { name: n.album.name, id: n.album.id ?? null } : null,
     durationSec: n.duration?.seconds ?? null,
     explicit: explicitOf(n.badges),
     thumbnail: thumbnailOf(n),
     index: Number.isFinite(index) ? index : null,
     plays: plays ?? n.views ?? null,
+    video: classified === 'video',
     ...menuActions(n.menu),
   };
 }
@@ -620,7 +700,18 @@ export function mapSearch(search: { contents?: readonly unknown[] | null }): Sea
       const id = link?.browseId ?? videoId;
       if (id) {
         const subtitle = text(card.subtitle);
-        const kind = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^(Video|동영상)/i.test(subtitle) ? 'video' : 'song') : undefined, id);
+        const base = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^(Video|동영상)/i.test(subtitle) ? 'video' : 'song') : undefined, id);
+        // Only a song or video card is read again: one the subtitle bills as an
+        // artist, album or playlist keeps that kind, even with a watch endpoint.
+        const classified = videoId && (base === 'song' || base === 'video')
+          ? classifyRow({
+              types: statedMusicVideoTypes(card),
+              episode: isEpisodeRow(card),
+              rowType: base === 'video' ? 'video' : null,
+              wideArtwork: isWideThumbnail(card.thumbnail),
+            })
+          : null;
+        const kind = classified && classified !== 'episode' ? classified : base; // GRIFFIN: an episode's card stays playable
         const item: MusicItem = {
           kind,
           id,
@@ -629,7 +720,7 @@ export function mapSearch(search: { contents?: readonly unknown[] | null }): Sea
           artists: kind === 'song' || kind === 'video' ? cardArtists(card.subtitle) : [], // GRIFFIN
           album: null,
           thumbnail: thumbnailOf(card),
-          wide: false,
+          wide: classified === 'video',
           durationSec: null,
           explicit: explicitOf(card.subtitle_badges),
         };

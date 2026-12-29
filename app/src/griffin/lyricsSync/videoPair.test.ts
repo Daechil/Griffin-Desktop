@@ -123,6 +123,13 @@ describe('a music video’s words, through the song YouTube pairs it with', () =
     expect(sungAt(await lookupLyrics({ ...plain, ...videoPair(video, VIDEO, 232) }))).toEqual([13_000, 112_000]);
   });
 
+  // Upstream BitChord-PC 4efe31d6 marks rows as videos for how they are drawn; which words are moved is still asked of YouTube.
+  it.each([true, false, undefined])('whatever the row was marked as for drawing (video: %s)', async (marked) => {
+    net.answers.betterLyrics = songOnly(songWords());
+    expect(sungAt(await show({ ...video, video: marked }))).toEqual([13_000, 112_000]);
+    expect(net.asked).toEqual([VIDEO]);
+  });
+
   it('also come from the one provider picked by hand', async () => {
     net.answers.betterLyrics = songOnly(songWords());
     expect(sungAt(await show(video, {}, { only: 'better-lyrics' }))).toEqual([13_000, 112_000]);
@@ -140,6 +147,13 @@ describe('a video’s words are looked up as before', () => {
   it('when signed out, without asking anything', async () => {
     net.signedIn = false;
     await expectOwn();
+    expect(net.asked).toEqual([]);
+  });
+
+  it('when the row is a catalogue song marked as a video, without asking anything', async () => {
+    net.answers.betterLyrics = () => own;
+    expect(sungAt(await show({ ...video, video: true, album: { name: 'Album', id: null } }))).toEqual([7000]);
+    expect(sungAt(await show({ ...video, video: true, matchAs: { title: 'Song', artists: video.artists, album: null } }))).toEqual([7000]);
     expect(net.asked).toEqual([]);
   });
 

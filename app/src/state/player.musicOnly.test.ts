@@ -28,6 +28,7 @@ describe('Prefer Music Only', () => {
       album: { name: 'Picked Album', id: 'al1' },
       durationSec: 250,
       thumbnail: 'https://example.test/video.jpg',
+      video: true,
     });
     const cut = track({
       videoId: 'audio-cut',
@@ -50,6 +51,7 @@ describe('Prefer Music Only', () => {
       album: video.album,
       thumbnail: video.thumbnail,
       durationSec: 201,
+      video: false, // The audio plays now: its row is a song's again.
     });
     expect(entry.aliasVideoIds).toEqual(['video-row']);
     // Sources are still looked up by the catalogue song's own credits.

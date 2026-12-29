@@ -18,6 +18,8 @@ export interface SavedPlaybackTrack extends SavedCredits {
   thumbnail: string | null;
   index: number | null;
   plays: string | null;
+  /** GRIFFIN: a music video, drawn 16:9 (Track.video in the app). */
+  video?: boolean;
 }
 
 export interface SavedPlaybackSource {
@@ -88,6 +90,7 @@ function normalize(raw: unknown): SavedPlayback | null {
       thumbnail: typeof t.thumbnail === 'string' ? t.thumbnail : null,
       index: typeof t.index === 'number' && Number.isFinite(t.index) ? t.index : null,
       plays: typeof t.plays === 'string' ? t.plays : null,
+      ...(t.video === true && { video: true }),
     },
     ...(aliasVideoIds.length > 0 && { aliasVideoIds }),
     ...(recentVideoIds.length > 0 && { recentVideoIds }),

@@ -106,6 +106,10 @@ export function useArtist(id: string) {
   const { ready } = useYouTubeReady();
   return useQuery({ ...artistQuery(id), enabled: ready });
 }
+/** GRIFFIN: upstream BitChord-PC 9d655a74: an artist page only if it is already cached: never fetches (a picker's avatars). */
+export function useCachedArtist(id: string) {
+  return useQuery({ ...artistQuery(id), enabled: false });
+}
 export function useExplore() {
   const { ready } = useYouTubeReady();
   return useQuery({ ...exploreQuery(), enabled: ready });

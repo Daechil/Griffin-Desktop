@@ -86,6 +86,11 @@ export interface Track {
   removal?: { playlistId: string; setVideoId: string } | null;
   /** The row's "Remove from history" token, on the History page only. */
   historyToken?: string | null;
+  /**
+   * GRIFFIN: upstream BitChord-PC 4efe31d6: a music video, drawn 16:9, rather than the catalogue song.
+   * Absent when nothing said. Only for how it is drawn: which cut plays is asked of YouTube (versionsOf).
+   */
+  video?: boolean;
 }
 
 export interface HeaderInfo {
