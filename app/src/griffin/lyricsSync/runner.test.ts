@@ -28,6 +28,7 @@ import { useUi } from '@/state/ui';
 import { useAudioIdentity } from './audioIdentity';
 import { lyricsIdOf } from './lyricsId';
 import { modelGate } from './modelGate';
+import golden from './align/alignGolden.fixture.json?raw';
 import { ALGO, askBattery, countBegun, isDue, startRunner, withinLimit, type Job, type RunnerOptions } from './runner';
 import { setManualOffset, useSyncRecords } from './store';
 import { youtubeVocals } from './vocalSource';
@@ -250,6 +251,8 @@ describe('nothing is begun', () => {
       ['automatic values switched off for it', { autoOff: true }, false],
       ['a value set by hand', { manual }, false],
       ['one by an older method', { auto: auto({ algo: ALGO - 1 }) }, true],
+      ['one by method 3, which gave up less', { auto: auto({ algo: 3 }) }, true],
+      ['one of method 3 thrown away', { rejects: [{ algo: 3, audioKey, lyricsId }] }, true],
       ['one for other lyrics', { auto: auto({ lyricsId: 'other' }) }, true],
       ['one of a sound whose difference is unknown', { auto: auto({ audioKey: 'addon:x:1' }) }, true],
     ])('%s (%#)', async (_name, record, due) => {
@@ -268,6 +271,10 @@ describe('nothing is begun', () => {
       expect(measure).toHaveBeenCalledTimes(1);
     });
   });
+});
+
+it('counts the method that the answers of both apps are kept for', () => {
+  expect((JSON.parse(golden) as { algorithm: number }).algorithm).toBe(ALGO);
 });
 
 describe('a measurement under way', () => {

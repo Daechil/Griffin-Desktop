@@ -51,7 +51,15 @@ export type Flaw =
   | 'edge'
   | 'phrases'
   /** Hardly better than leaving the lyrics where they are. */
-  | 'gain';
+  | 'gain'
+  /** The one reason why a song heard as a whole is given up although all of the above is well (whole.ts). */
+  | 'lowScore'
+  | 'bigMove'
+  | 'nearRival'
+  | 'notBetter'
+  | 'parts'
+  | 'signals'
+  | 'loudness';
 
 export interface WindowReading {
   centerSec: number;

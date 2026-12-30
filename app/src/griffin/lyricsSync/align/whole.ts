@@ -29,6 +29,27 @@ const HALVES_WITHIN_SEC = 0.15;
 const MIN_HEARD = 0.75;
 
 /**
+ * Better no answer than a wrong one: what passes the tests above has to pass these too, each made for a way in which
+ * songs were moved wrongly. Moving asks for more than leaving the lyrics where they are.
+ */
+const MOVES_FROM_MS = 150;
+const MIN_MOVE_SCORE: Record<LyricsKind, number> = { word: 0.25, lineEnd: 0.2, lineStart: 0.2 };
+const BIG_MOVE_FROM_MS = 1000;
+const MIN_BIG_MOVE_SCORE = 0.25;
+/** Another peak from here to RIVAL_FROM_SEC off is a rival too, if it is less than this behind. */
+const NEAR_RIVAL_FROM_SEC = 0.2;
+const MIN_NEAR_LEAD = 0.05;
+const MIN_GAIN = 0.05;
+/** Of the song's thirds that hold this much singing, one may choose another answer. */
+const THIRDS = 3;
+const MIN_SUNG_SEC = 10;
+const MAY_DIFFER = 1;
+/** The starts alone and the singing alone may be this far apart, both looked for within TOP_WITHIN_SEC of the answer. */
+const SIGNALS_WITHIN_SEC = 0.4;
+/** With what is louder or softer than usual brought this much nearer to that, the answer has to stay within HALVES_WITHIN_SEC. */
+const KEPT_LOUDNESS = 0.5;
+
+/**
  * How late this method hears a voice set in on this platform: the median over the
  * tuning songs that were right already, to 10 ms.
  */
@@ -299,26 +320,36 @@ const energy = (values: Float64Array) => values.reduce((sum, v) => sum + v * v, 
 /** How much the singing itself counts; where it starts makes up the rest. */
 const VOICE_SHARE = 0.3;
 
-/** How well the lyrics fit at every move, by the frames of [part] alone: from -1 to 1, 0 where nothing can be said. */
-function scorer(written: Written, sound: Sound, heard: Uint8Array, reach: number) {
+/** How well the lyrics fit at every move: from -1 to 1, 0 where nothing can be said. */
+interface Fit {
+  /** Whether there is a voice while something is sung. */
+  singing: Float64Array;
+  /** Whether it sets in where something starts. */
+  starts: Float64Array;
+}
+
+const mixed = ({ singing, starts }: Fit) => singing.map((s, i) => VOICE_SHARE * s + (1 - VOICE_SHARE) * starts[i]!);
+
+/** The fit by the frames of a part of the song alone. */
+function scorer(written: Written, heard: Uint8Array, reach: number) {
   let size = 1;
   while (size < Math.max(written.sung.length, heard.length) + reach) size *= 2;
   const spectrum = (values: Float64Array) => spectrumOf(values, size);
   const lyricStarts = centred(written.starts);
   const [weight, sung, starts] = [spectrum(written.weight), spectrum(written.weight.map((w, f) => w * written.sung[f]!)), spectrum(lyricStarts)];
   const startsEnergy = energy(lyricStarts);
-  return ([from, to]: readonly [number, number]): Float64Array => {
+  return (sound: Sound, [from, to]: readonly [number, number]): Fit => {
     const inPart = (value: (f: number) => number) => Float64Array.from(heard, (h, f) => (h && f >= from && f < to ? value(f) : 0));
     const onsets = centred(sound.onset.map((v, f) => (f >= from && f < to ? v : 0)));
     const [there, voice, squares, onset] = [spectrum(inPart(() => 1)), spectrum(inPart((f) => sound.voice[f]!)), spectrum(inPart((f) => sound.voice[f]! ** 2)), spectrum(onsets)];
     const [w, l, v, vv, lv, s] = [products(weight, there, reach), products(sung, there, reach), products(weight, voice, reach), products(weight, squares, reach), products(sung, voice, reach), products(starts, onset, reach)];
     const onsetScale = Math.sqrt(startsEnergy * energy(onsets));
-    return w.map((sum, i) => {
+    const singing = w.map((sum, i) => {
       const lyricsVary = sum > 1 ? l[i]! - l[i]! ** 2 / sum : 0;
       const voiceVaries = sum > 1 ? vv[i]! - v[i]! ** 2 / sum : 0;
-      const singing = lyricsVary > 1 && voiceVaries > 1e-3 ? (lv[i]! - (l[i]! * v[i]!) / sum) / Math.sqrt(lyricsVary * voiceVaries) : 0;
-      return VOICE_SHARE * singing + (1 - VOICE_SHARE) * (onsetScale > 1e-6 ? s[i]! / onsetScale : 0);
+      return lyricsVary > 1 && voiceVaries > 1e-3 ? (lv[i]! - (l[i]! * v[i]!) / sum) / Math.sqrt(lyricsVary * voiceVaries) : 0;
     });
+    return { singing, starts: s.map((sum) => (onsetScale > 1e-6 ? sum / onsetScale : 0)) };
   };
 }
 
@@ -354,6 +385,44 @@ function prominenceAt(scores: Float64Array, top: number, value: number): number 
   return (value - middle) / Math.max(1.4826 * median(rest.map((s) => Math.abs(s - middle))), MIN_SPREAD);
 }
 
+// ---- What it is given up for all the same ------------------------------------------------------
+
+const isApart = (a: number, b: number, sec: number) => Math.abs(a - b) * HOP_SEC > sec + 1e-9;
+
+/** What the song's own scores say against its answer: [gain] is how much better [top] is than not moving. */
+export function doubtOf({ kind, ms, top, gain }: { kind: LyricsKind; ms: number; top: number; gain: number }, scores: Float64Array): Flaw | null {
+  const moves = Math.abs(ms) >= MOVES_FROM_MS;
+  const score = scores[top]!;
+  if (moves && score < MIN_MOVE_SCORE[kind]) return 'lowScore';
+  if (Math.abs(ms) >= BIG_MOVE_FROM_MS && score < MIN_BIG_MOVE_SCORE) return 'bigMove';
+  for (let i = 1; i < scores.length - 1; i++) {
+    const away = Math.abs(i - top) * HOP_SEC;
+    if (away < NEAR_RIVAL_FROM_SEC || away > RIVAL_FROM_SEC) continue;
+    if (scores[i]! >= scores[i - 1]! && scores[i]! >= scores[i + 1]! && score - scores[i]! < MIN_NEAR_LEAD) return 'nearRival';
+  }
+  return moves && gain < MIN_GAIN ? 'notBetter' : null;
+}
+
+/** Whether too many parts of a song choose another answer than [top]. Null for a part that cannot be asked. */
+export function partsDisagree(tops: readonly (number | null)[], top: number): boolean {
+  const asked = tops.filter((t) => t !== null);
+  return asked.length >= 2 && asked.filter((t) => isApart(t, top, HALVES_WITHIN_SEC)).length > MAY_DIFFER;
+}
+
+/** The best move within TOP_WITHIN_SEC of [top]. */
+function bestNear(scores: Float64Array, top: number): number {
+  const reach = frameOf(TOP_WITHIN_SEC);
+  let best = Math.max(0, top - reach);
+  for (let i = best; i <= Math.min(scores.length - 1, top + reach); i++) if (scores[i]! > scores[best]!) best = i;
+  return best;
+}
+
+/** The same sound with its loudness evened out, so that a loud band taken for a little voice counts for less. */
+function evened(curve: Joined): Joined {
+  const usual = median(curve.levelDb.filter((db, f) => curve.heard[f] && db >= QUIET_DB));
+  return { ...curve, levelDb: curve.levelDb.map((db) => (db >= QUIET_DB ? usual + KEPT_LOUDNESS * (db - usual) : db)) };
+}
+
 /** Lets the page draw in between: working out a long song takes 0.1 s or more in all. */
 const otherTasks = () => new Promise<void>((resolve) => setTimeout(resolve));
 
@@ -371,12 +440,13 @@ export async function alignWhole({ lines, durationSec, vocalsAt, biasSec }: Whol
   const parts = [[0, frames], [0, middle], [middle, frames]] as const;
   const sound = soundOf(curve);
   await otherTasks();
-  const scoresOf = scorer(written, sound, curve.heard, frameOf(RIVAL_WITHIN_SEC));
-  const scores: Float64Array[] = [];
+  const fitOf = scorer(written, curve.heard, frameOf(RIVAL_WITHIN_SEC));
+  const fits: Fit[] = [];
   for (const part of parts) {
     await otherTasks();
-    scores.push(scoresOf(part));
+    fits.push(fitOf(sound, part));
   }
+  const scores = fits.map(mixed);
   const song = peakOf(scores[0]!);
   const bias = biasSec ?? WHOLE_BIAS_SEC[written.kind];
 
@@ -410,6 +480,36 @@ export async function alignWhole({ lines, durationSec, vocalsAt, biasSec }: Whol
   const asked = { ...unsure, windowsAsked: readings.length, readings };
   if (readings.some((r) => r.flaws.length)) return asked;
   const ms = Math.round((song.sec - bias) * 100) * 10 + 0; // + 0: never -0
+
+  /** The first that speaks against the answer. Those that have to score the song again come last. */
+  const doubt = async (): Promise<Flaw | null> => {
+    const early = doubtOf({ kind: written.kind, ms, top: song.top, gain: readings[0]!.gain }, scores[0]!);
+    if (early) return early;
+    const tops: (number | null)[] = [];
+    for (let i = 0; i < THIRDS; i++) {
+      const [from, to] = [Math.floor((frames * i) / THIRDS), Math.floor((frames * (i + 1)) / THIRDS)];
+      const sum = (values: ArrayLike<number>) => {
+        let total = 0;
+        for (let f = from; f < to; f++) total += values[f]!;
+        return total;
+      };
+      const canSay = sum(written.sung) * HOP_SEC >= MIN_SUNG_SEC && sum(curve.heard) >= MIN_HEARD * (to - from);
+      await otherTasks();
+      tops.push(canSay ? peakOf(mixed(fitOf(sound, [from, to]))).top : null);
+    }
+    if (partsDisagree(tops, song.top)) return 'parts';
+    const { singing, starts } = fits[0]!;
+    if (isApart(bestNear(starts, song.top), bestNear(singing, song.top), SIGNALS_WITHIN_SEC)) return 'signals';
+    await otherTasks();
+    const even = soundOf(evened(curve));
+    await otherTasks();
+    return isApart(peakOf(mixed(fitOf(even, [0, frames]))).top, song.top, HALVES_WITHIN_SEC) ? 'loudness' : null;
+  };
+  const why = await doubt();
+  if (why) {
+    readings[0]!.flaws.push(why);
+    return asked;
+  }
   if (isAlreadyRight(ms / 1000)) return { ...asked, kind: 'verified', ms, confidence: song.score };
   return { ...asked, kind: 'constant', ms, action: 'apply', confidence: song.score };
 }

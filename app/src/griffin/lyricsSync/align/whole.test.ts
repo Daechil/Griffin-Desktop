@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MISHEARD, MISHEARD_SEC } from './misheard';
 import { curveOf, lyricsOf, random, sing, windowOf, type Curve, type Sung } from './synth';
 import { frameOf, HOP_SEC, type LyricsKind } from './target';
-import { alignWhole, joined, stretches, WHOLE_BIAS_SEC } from './whole';
+import { alignWhole, doubtOf, joined, partsDisagree, stretches, WHOLE_BIAS_SEC } from './whole';
 
 const KINDS: LyricsKind[] = ['word', 'lineEnd', 'lineStart'];
 const DURATION = 200;
@@ -111,6 +112,88 @@ describe('what is not answered', () => {
     expect(await alignWhole({ lines: lyricsOf(songOf(1), 'word'), durationSec: 421, vocalsAt })).toMatchObject({ kind: 'unsure', windowsAsked: 0 });
     expect(await alignWhole({ lines: [], durationSec: DURATION, vocalsAt })).toMatchObject({ kind: 'unsure', windowsAsked: 0 });
     expect(vocalsAt).not.toHaveBeenCalled();
+  });
+});
+
+describe('an answer that passes every test and is still given up', () => {
+  // Method 3 moved the words of each: by 0.86, 3.09, 3.05, 0.44, 0.97, -0.57 and 1.58 s, where 0 is right.
+  it.each([
+    ['a drowned voice whose echo is heard', MISHEARD.drownedVoice(3), 'lowScore'],
+    ['the same 3 s off, by the word', MISHEARD.farEcho(2), 'lowScore'],
+    ['the same 3 s off, by the line', MISHEARD.farEcho(1, 'lineEnd'), 'bigMove'],
+    ['an echo 0.4 s behind the voice', MISHEARD.nearEcho(2), 'nearRival'],
+    ['a middle from another cut, which both halves follow', MISHEARD.otherMiddle(1), 'parts'],
+    ['an instrument ahead of a voice that swells', MISHEARD.earlyStabs(1), 'signals'],
+    ['a riff far louder than the voice', MISHEARD.loudRiff(1), 'loudness'],
+  ])('%s', async (_, song, why) => {
+    const result = await alignWhole({ ...song, durationSec: MISHEARD_SEC });
+    expect(result).toMatchObject({ kind: 'unsure', ms: null, action: null, confidence: 0, windowsAsked: 3 });
+    expect(result.readings.map((r) => r.flaws)).toEqual([[why], [], []]);
+  });
+
+  /** Scores of 0 but for the best at [top] and whatever is put beside it. */
+  const TOP = 1400;
+  const scoresWith = (score: number, beside: Record<number, number> = {}) => {
+    const scores = new Float64Array(2 * frameOf(30) + 1);
+    scores[TOP] = score;
+    for (const [away, value] of Object.entries(beside)) scores[TOP + Number(away)] = value;
+    return scores;
+  };
+  const doubt = (kind: LyricsKind, ms: number, score: number, { gain = 1, beside = {} }: { gain?: number; beside?: Record<number, number> } = {}) =>
+    doubtOf({ kind, ms, top: TOP, gain }, scoresWith(score, beside));
+
+  it.each<[LyricsKind, number]>([
+    ['word', 0.25],
+    ['lineEnd', 0.2],
+    ['lineStart', 0.2],
+  ])('a move that fits too poorly, but not lyrics left where they are (%s)', (kind, least) => {
+    for (const ms of [-990, -150, 150, 990]) {
+      expect(doubt(kind, ms, least)).toBeNull();
+      expect(doubt(kind, ms, least - 1e-6)).toBe('lowScore');
+    }
+    for (const ms of [-140, 0, 140]) expect(doubt(kind, ms, 0.05)).toBeNull();
+  });
+
+  it('a move of a second or more by lines, which needs as good a fit as one by words', () => {
+    for (const kind of ['lineEnd', 'lineStart'] as const) {
+      for (const ms of [-1000, 1000, 5900]) {
+        expect(doubt(kind, ms, 0.25)).toBeNull();
+        expect(doubt(kind, ms, 0.25 - 1e-6)).toBe('bigMove');
+        expect(doubt(kind, ms, 0.2 - 1e-6)).toBe('lowScore');
+      }
+      expect(doubt(kind, 990, 0.25 - 1e-6)).toBeNull();
+    }
+  });
+
+  it('another peak nearly as high 0.2 to 0.6 s away, also when nothing would move', () => {
+    for (const ms of [0, 400]) {
+      for (const away of [-25, -9, 9, 25]) {
+        expect(doubt('word', ms, 0.5, { beside: { [away]: 0.4501 } })).toBe('nearRival');
+        expect(doubt('word', ms, 0.5, { beside: { [away]: 0.4499 } })).toBeNull();
+      }
+      // Nearer it is the same answer, further off a rival of the song's.
+      for (const away of [-26, -8, 8, 26]) expect(doubt('word', ms, 0.5, { beside: { [away]: 0.4501 } })).toBeNull();
+      // High, but on the way up to something else: no peak.
+      expect(doubt('word', ms, 0.5, { beside: { 25: 0.46, 26: 0.47 } })).toBeNull();
+    }
+  });
+
+  it('a move that is hardly better than none', () => {
+    for (const ms of [-150, 150]) {
+      expect(doubt('word', ms, 0.5, { gain: 0.05 })).toBeNull();
+      expect(doubt('word', ms, 0.5, { gain: 0.05 - 1e-6 })).toBe('notBetter');
+    }
+    expect(doubt('word', 140, 0.5, { gain: 0 })).toBeNull();
+  });
+
+  it('a song of whose thirds two choose another answer', () => {
+    const [same, other] = [TOP + 6, TOP - 7]; // 0.139 s and 0.163 s
+    expect(partsDisagree([same, TOP, other], TOP)).toBe(false);
+    expect(partsDisagree([other, TOP, other], TOP)).toBe(true);
+    // A third with hardly any singing is not asked, and one alone says nothing.
+    expect(partsDisagree([null, other, TOP], TOP)).toBe(false);
+    expect(partsDisagree([null, other, other], TOP)).toBe(true);
+    expect(partsDisagree([null, null, other], TOP)).toBe(false);
   });
 });
 

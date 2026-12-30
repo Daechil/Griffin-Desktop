@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { line, type LyricLine } from '@/lyrics/model';
 import { actionFor, align, type SongResult } from './decide';
+import { MISHEARD, MISHEARD_SEC, type Misheard } from './misheard';
 import { mixOf } from './score';
 import { placeWindows, testWindows } from './spans';
 import { curveOf, lyricsOf, random, sing, windowOf, type Curve, type Sung } from './synth';
@@ -19,6 +20,7 @@ import { alignWhole, stretches, WHOLE_BIAS_SEC } from './whole';
  * - `vocals`: two hex digits a frame, over 255; `quiet`: [from, to) frames at -60 dBFS, the rest at -20.
  * - A window around c starts at frame max(0, round((c - length / 2) / hop)) and holds floor(length / hop)
  *   frames, fewer at the end of the song; its seam is at half its frames, rounded down.
+ * - `givenUp`: songs heard as a whole that only one of the last tests turns down; `levels` is their loudness in runs of [frames, dBFS].
  * - `expectWhole`: what the same song comes to when it is heard as a whole, in windows around `stretches` (whole.ts).
  */
 const FILE = fileURLToPath(new URL('./alignGolden.fixture.json', import.meta.url));
@@ -35,6 +37,7 @@ interface TargetCase { name: string; durationSec: number; lines: PackedLine[] }
 interface PlaceCase { name: string; durationSec: number; lines: PackedLine[]; tests: { offsetSec: number; middleSec: number; heard: number[] }[] }
 interface TableCase { windows: number; ms: number; sure: { score: number; ratio: number }[] }
 interface SongCase { name: string; durationSec: number; wide: boolean; biasSec: number; lines: PackedLine[]; vocals: string; quiet: [number, number][] }
+interface GivenUpCase { name: string; durationSec: number; lines: PackedLine[]; vocals: string; levels: [number, number][] }
 
 /** Runs of frames that are the same: [frames, sung, weight]. */
 function runs(target: NonNullable<ReturnType<typeof buildTarget>>) {
@@ -47,8 +50,9 @@ function runs(target: NonNullable<ReturnType<typeof buildTarget>>) {
   return out;
 }
 
+const unhex = (vocals: string) => Array.from({ length: vocals.length / 2 }, (_, f) => parseInt(vocals.slice(2 * f, 2 * f + 2), 16) / 255);
 const heardIn = ({ vocals, quiet }: SongCase): Curve => ({
-  vocals: Array.from({ length: vocals.length / 2 }, (_, f) => parseInt(vocals.slice(2 * f, 2 * f + 2), 16) / 255),
+  vocals: unhex(vocals),
   levelDb: Array.from({ length: vocals.length / 2 }, (_, f) => (quiet.some(([a, b]) => f >= a && f < b) ? -60 : -20)),
 });
 const withoutSums = (result: SongResult) => ({ ...result, readings: result.readings.map(({ sums: _, ...r }) => r) });
@@ -76,6 +80,10 @@ const solve = {
     const curve = heardIn(c);
     const { durationSec, biasSec } = c;
     return { stretches: stretches(durationSec), ...withoutSums(await alignWhole({ lines: unpack(c.lines), durationSec, biasSec, vocalsAt: async (at) => windowOf(curve, durationSec, at) })) };
+  },
+  givenUp: async ({ durationSec, lines, vocals, levels }: GivenUpCase) => {
+    const curve = { vocals: unhex(vocals), levelDb: levels.flatMap(([frames, db]) => new Array<number>(frames).fill(db)) };
+    return withoutSums(await alignWhole({ lines: unpack(lines), durationSec, vocalsAt: async (at) => windowOf(curve, durationSec, at) }));
   },
 };
 
@@ -134,13 +142,30 @@ function inputs() {
     song('noise', usual, 'word', 200, 0, {}, { ...drifting, vocals: drifting.vocals.map(() => noise()) }),
     song('one even sound', usual, 'word', 200, 0, {}, { ...drifting, vocals: drifting.vocals.map(() => 0.6) }),
   ];
-  return { targets, places, table, songs };
+  const misheard = (name: string, { lines, curve }: Misheard): GivenUpCase => {
+    const levels: [number, number][] = [];
+    for (const db of curve.levelDb) {
+      const last = levels.at(-1);
+      if (last?.[1] === db) last[0]++;
+      else levels.push([1, db]);
+    }
+    return { name, durationSec: MISHEARD_SEC, lines: pack(lines), vocals: hex(curve), levels };
+  };
+  const givenUp = [
+    misheard('a drowned voice whose echo is heard', MISHEARD.drownedVoice(3)),
+    misheard('an echo 3 s off, by the line', MISHEARD.farEcho(1, 'lineEnd')),
+    misheard('an echo 0.4 s behind the voice', MISHEARD.nearEcho(2)),
+    misheard('a middle from another cut', MISHEARD.otherMiddle(1)),
+    misheard('an instrument ahead of a voice that swells', MISHEARD.earlyStabs(1)),
+    misheard('a riff far louder than the voice', MISHEARD.loudRiff(1)),
+  ];
+  return { targets, places, table, songs, givenUp };
 }
 
 async function written() {
-  const { targets, places, table, songs } = inputs();
+  const { targets, places, table, songs, givenUp } = inputs();
   return {
-    algorithm: 3,
+    algorithm: 4,
     hopSec: HOP_SEC,
     mix: { word: mixOf('word'), lineEnd: mixOf('lineEnd'), lineStart: mixOf('lineStart') },
     wholeBiasSec: WHOLE_BIAS_SEC,
@@ -150,6 +175,7 @@ async function written() {
     places: places.map((c) => ({ ...c, expect: solve.places(c) })),
     table: table.map((c) => ({ ...c, expect: solve.table(c) })),
     songs: await Promise.all(songs.map(async (c) => ({ ...c, expect: await solve.songs(c), expectWhole: await solve.whole(c) }))),
+    givenUp: await Promise.all(givenUp.map(async (c) => ({ ...c, expect: await solve.givenUp(c) }))),
   };
 }
 type Golden = Awaited<ReturnType<typeof written>>;
@@ -177,6 +203,15 @@ describe('the answers both apps have to give', () => {
   });
   it.each(golden.songs)('songs: $name', async (c) => expectSame(await solve.songs(c), c.expect));
   it.each(golden.songs)('heard as a whole: $name', async (c) => expectSame(await solve.whole(c), c.expectWhole));
+
+  it.each(golden.givenUp)('given up: $name', async (c) => expectSame(await solve.givenUp(c), c.expect));
+
+  it('give up a song for each of the last tests', () => {
+    // Which test turns a song down is part of the answer.
+    expect(golden.givenUp.map((c) => c.expect.readings.map((r) => r.flaws))).toEqual(
+      ['lowScore', 'bigMove', 'nearRival', 'parts', 'signals', 'loudness'].map((why) => [[why], [], []]),
+    );
+  });
 
   it('cover each kind of lyrics and each way a song can come out', () => {
     const seen = golden.songs.map((c) => c.expect);
