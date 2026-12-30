@@ -6,7 +6,8 @@ import { WHOLE_BIAS_SEC } from './whole';
 
 /**
  * Made-up songs that mislead: in each the lyrics are right as they are, and what
- * else is heard speaks for moving them. Method 3 did, by 0.44 to 3.09 s.
+ * else is heard speaks for moving them. Method 3 did, by 0.44 to 3.09 s; only
+ * breathBefore, 0.21 s off, it took for right already.
  */
 
 export const MISHEARD_SEC = 400;
@@ -46,9 +47,10 @@ const { word: WORD_LATE, lineEnd: LINE_LATE } = WHOLE_BIAS_SEC;
 function drowned(seed: number, kind: LyricsKind, echoSec: number, otherShare: number): Misheard {
   const song = sing({ seed, from: 10, to: MISHEARD_SEC - 15 });
   const curve = quietSong(seed + 1);
-  lay(curve, song.flat(), WORD_LATE, { share: 0.11 });
-  lay(curve, sing({ seed: seed + 5000, from: 6, to: MISHEARD_SEC - 10 }).flat(), WORD_LATE, { share: otherShare });
-  lay(curve, song.filter((_, i) => i % 3 === 0).flat(), WORD_LATE + echoSec, { share: 0.9 });
+  const late = WHOLE_BIAS_SEC[kind];
+  lay(curve, song.flat(), late, { share: 0.11 });
+  lay(curve, sing({ seed: seed + 5000, from: 6, to: MISHEARD_SEC - 10 }).flat(), late, { share: otherShare });
+  lay(curve, song.filter((_, i) => i % 3 === 0).flat(), late + echoSec, { share: 0.9 });
   return made(kind, song, curve);
 }
 
@@ -64,6 +66,15 @@ export const MISHEARD = {
     lay(curve, song.flat(), WORD_LATE, { share: 0.38 });
     lay(curve, song.flat(), WORD_LATE + 0.42, { share: 0.9 });
     return made('word', song, curve);
+  },
+
+  /** A faint breath 0.16 s ahead of every line, whose voice then swells: 0.21 s later fits best, but hardly better than not moving. */
+  breathBefore(seed: number) {
+    const song = sing({ seed, from: 10, to: MISHEARD_SEC - 15, pause: [1.6, 3.4] });
+    const curve = quietSong(seed + 1);
+    lay(curve, song.map(wholeLine), LINE_LATE, { share: 0.75, riseSec: 0.6 });
+    lay(curve, song.map(([first]) => [first![0], first![0] + 0.22] as const), LINE_LATE - 0.16, { share: 0.18 });
+    return made('lineEnd', song, curve);
   },
 
   /** The middle half is another cut's, 0.9 s late, and holds most of the lines. */

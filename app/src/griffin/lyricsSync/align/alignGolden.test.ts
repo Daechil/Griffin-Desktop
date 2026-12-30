@@ -155,6 +155,7 @@ function inputs() {
     misheard('a drowned voice whose echo is heard', MISHEARD.drownedVoice(3)),
     misheard('an echo 3 s off, by the line', MISHEARD.farEcho(1, 'lineEnd')),
     misheard('an echo 0.4 s behind the voice', MISHEARD.nearEcho(2)),
+    misheard('a faint breath ahead of a voice that swells', MISHEARD.breathBefore(1)),
     misheard('a middle from another cut', MISHEARD.otherMiddle(1)),
     misheard('an instrument ahead of a voice that swells', MISHEARD.earlyStabs(1)),
     misheard('a riff far louder than the voice', MISHEARD.loudRiff(1)),
@@ -209,7 +210,7 @@ describe('the answers both apps have to give', () => {
   it('give up a song for each of the last tests', () => {
     // Which test turns a song down is part of the answer.
     expect(golden.givenUp.map((c) => c.expect.readings.map((r) => r.flaws))).toEqual(
-      ['lowScore', 'bigMove', 'nearRival', 'parts', 'signals', 'loudness'].map((why) => [[why], [], []]),
+      ['lowScore', 'bigMove', 'nearRival', 'notBetter', 'parts', 'signals', 'loudness'].map((why) => [[why], [], []]),
     );
   });
 

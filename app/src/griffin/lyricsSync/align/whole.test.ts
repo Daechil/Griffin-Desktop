@@ -116,12 +116,13 @@ describe('what is not answered', () => {
 });
 
 describe('an answer that passes every test and is still given up', () => {
-  // Method 3 moved the words of each: by 0.86, 3.09, 3.05, 0.44, 0.97, -0.57 and 1.58 s, where 0 is right.
+  // Method 3 heard the words of each off by 0.86, 3.09, 3.07, 0.44, 0.21, 0.97, -0.57 and 1.58 s, where 0 is right, and moved all but the 0.21.
   it.each([
     ['a drowned voice whose echo is heard', MISHEARD.drownedVoice(3), 'lowScore'],
     ['the same 3 s off, by the word', MISHEARD.farEcho(2), 'lowScore'],
     ['the same 3 s off, by the line', MISHEARD.farEcho(1, 'lineEnd'), 'bigMove'],
     ['an echo 0.4 s behind the voice', MISHEARD.nearEcho(2), 'nearRival'],
+    ['a faint breath ahead of a voice that swells', MISHEARD.breathBefore(1), 'notBetter'],
     ['a middle from another cut, which both halves follow', MISHEARD.otherMiddle(1), 'parts'],
     ['an instrument ahead of a voice that swells', MISHEARD.earlyStabs(1), 'signals'],
     ['a riff far louder than the voice', MISHEARD.loudRiff(1), 'loudness'],
