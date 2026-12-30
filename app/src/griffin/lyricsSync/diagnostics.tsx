@@ -27,7 +27,7 @@ export function bodyDurationMs(result: Pick<LyricsResult, 'ttml' | 'rawFormat'>)
   return ms !== null && ms > 0 ? ms : null;
 }
 
-/** Developer Stats' line on why the lyrics may be off. Numbers and the provider's name only, never the words. */
+/** The lyrics sync info's line on why the lyrics may be off. Numbers and the provider's name only, never the words. */
 export function LyricsSyncStats() {
   const t = useT();
   const result = useLyrics().data;

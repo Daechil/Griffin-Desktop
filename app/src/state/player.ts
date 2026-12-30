@@ -92,6 +92,8 @@ interface Settings {
   automixBars: number;
   /** Stats for nerds: the stream's codec, bitrate and sample rate, and what Automix is doing, under the artist. */
   showNerdStats: boolean;
+  /** GRIFFIN: where the lyrics come from and how far they were set off, on lines of their own. Songs are measured, for the record only, while it is on. */
+  showLyricsSyncStats: boolean;
   /** Play a music video as its catalogue song (the phone's "Prefer music-only version"). */
   preferMusicOnly: boolean;
   /** Sync the last played song across Desktop and Mobile signed in with the same YouTube account. */
@@ -160,6 +162,7 @@ interface PlayerState extends Settings {
   setAutomix: (on: boolean) => void;
   setAutomixBars: (bars: number) => void;
   setShowNerdStats: (on: boolean) => void;
+  setShowLyricsSyncStats: (on: boolean) => void;
   setPreferMusicOnly: (on: boolean) => void;
   setSyncSong: (on: boolean) => void;
 }
@@ -177,6 +180,7 @@ const DEFAULT_SETTINGS: Settings = {
   automix: false,
   automixBars: 16,
   showNerdStats: false,
+  showLyricsSyncStats: false,
   preferMusicOnly: false,
   syncSong: true,
 };
@@ -190,11 +194,11 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(state: Settings) {
-  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong } =
+  const { shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, showLyricsSyncStats, preferMusicOnly, syncSong } =
     state;
   localStorage.setItem(
     SETTINGS_KEY,
-    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, preferMusicOnly, syncSong }),
+    JSON.stringify({ shuffle, repeat, autoplay, volume, muted, crossfadeSec, automix, automixBars, showNerdStats, showLyricsSyncStats, preferMusicOnly, syncSong }),
   );
 }
 
@@ -1471,6 +1475,11 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   setShowNerdStats(showNerdStats) {
     set({ showNerdStats });
+    saveSettings(get());
+  },
+
+  setShowLyricsSyncStats(showLyricsSyncStats) {
+    set({ showLyricsSyncStats });
     saveSettings(get());
   },
 

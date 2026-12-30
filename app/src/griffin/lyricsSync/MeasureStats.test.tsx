@@ -126,6 +126,7 @@ beforeEach(() => {
   const stream = { codec: null, itag: null, bitrateKbps: null, sampleRateHz: null, channels: null, mode: 'direct', client: 'c' } as never;
   usePlayer.setState({
     showNerdStats: false,
+    showLyricsSyncStats: false,
     automix: false,
     status: 'playing',
     nowPlaying: { videoId: ID, title: 'T', artist: 'A', artworkUrl: null, durationSec: LENGTH, streamInfo: null, stream },
@@ -146,7 +147,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   stopObserving();
-  act(() => usePlayer.setState({ showNerdStats: false, nowPlaying: null, status: 'idle' }));
+  act(() => usePlayer.setState({ showNerdStats: false, showLyricsSyncStats: false, nowPlaying: null, status: 'idle' }));
   act(() => root.unmount());
   host.remove();
   await vi.advanceTimersByTimeAsync(5000);
@@ -157,7 +158,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-const statsOn = (showNerdStats = true) => act(() => usePlayer.setState({ showNerdStats }));
+const statsOn = (showLyricsSyncStats = true) => act(() => usePlayer.setState({ showLyricsSyncStats }));
 const shown = () => [...host.querySelectorAll<HTMLElement>('[data-testid="nerd-stats-measured"]')].map((e) => e.textContent!);
 
 describe('observing', () => {
@@ -173,7 +174,8 @@ describe('observing', () => {
     expect(fetchTrackAudio).toHaveBeenCalledTimes(1);
   });
 
-  it('never happens with Developer Stats off: nothing is fetched, run, or written down', async () => {
+  it.each([false, true])('never happens with the lyrics sync info off: nothing is fetched, run, or written down (Stats for Nerds: %s)', async (showNerdStats) => {
+    act(() => usePlayer.setState({ showNerdStats }));
     observe();
     await wait(180_000);
     expect(fetchTrackAudio).not.toHaveBeenCalled();
@@ -240,7 +242,7 @@ describe('observing', () => {
     }
     act(() => root.render(null));
     const idle = vi.getTimerCount();
-    usePlayer.setState({ showNerdStats: true });
+    usePlayer.setState({ showLyricsSyncStats: true });
     for (let i = 0; i < 2; i++) {
       held = 0;
       observe();
@@ -474,7 +476,7 @@ it('a line without words costs nothing: not a download', async () => {
 });
 
 // The last one here: it loads every module anew, which any test after it would have to wait for.
-describe('for a listener with Developer Stats off', () => {
+describe('for a listener with the lyrics sync info off', () => {
   it('opening the lyrics is enough to have a lossless sound compared with YouTube’s, and nothing else is measured', async () => {
     stopObserving();
     vi.resetModules(); // the panel's file does its part when it is loaded: as in an app just started
@@ -494,7 +496,7 @@ describe('for a listener with Developer Stats off', () => {
     fresh.queryClient.setQueryData(['lyrics', ID], lyrics.data);
     const close = observer.subscribe(() => {});
     fresh.useUi.setState({ fullScreen: false, sidePanel: 'lyrics' });
-    fresh.usePlayer.setState({ showNerdStats: false, status: 'playing', nowPlaying: usePlayer.getState().nowPlaying });
+    fresh.usePlayer.setState({ showNerdStats: true, showLyricsSyncStats: false, status: 'playing', nowPlaying: usePlayer.getState().nowPlaying });
     const from = { configId: 'lossless:tidal', sourceName: 'Tidal', trackId: '1', url: 'https://cdn.test/a.flac', transport: null, format: { kbps: 1000 } };
     fresh.noteAudioSource({ videoId: ID, addon: null, stream: { mode: 'direct' } } as LoadedTrack, LENGTH);
     fresh.noteStartingSource(ID, from as never, LENGTH + 0.5, true);
@@ -509,7 +511,7 @@ describe('for a listener with Developer Stats off', () => {
     expect(heads.losslessHead).toHaveBeenCalledExactlyOnceWith(from, expect.any(AbortSignal));
     expect(heads.youtubeHead).toHaveBeenCalledExactlyOnceWith(ID, expect.any(AbortSignal));
     await vi.waitFor(async () => (await wait(10), expect(fresh.songRecord(ID)?.deltas).toMatchObject([{ toAudio: 'addon:lossless:tidal:1', ms: 1500 }])));
-    expect(fresh.usePlayer.getState().showNerdStats).toBe(false);
+    expect(fresh.usePlayer.getState().showLyricsSyncStats).toBe(false);
     expect(fresh.songRecord(ID)?.auto).toBeUndefined();
     expect(fetchTrackAudio).not.toHaveBeenCalled();
     expect(world.workers).toEqual([]);

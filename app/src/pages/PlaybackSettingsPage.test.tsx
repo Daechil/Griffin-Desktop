@@ -57,3 +57,26 @@ it('keeps the crossfade length while AutoMix is on, greyed out, and uses it agai
   expect(usePlayer.getState()).toMatchObject({ automix: false, crossfadeSec: 6 });
   expect(control('크로스페이드').disabled).toBe(false);
 });
+
+it('has the lyrics sync info as a switch of its own, off until it is turned on, and kept', async () => {
+  const saved = () => JSON.parse(localStorage.getItem('bitchord:player')!) as Record<string, unknown>;
+  expect((control('가사 싱크 정보 표시') as HTMLInputElement).checked).toBe(false);
+
+  await act(async () => control('전문가용 통계 표시').click());
+  expect(usePlayer.getState()).toMatchObject({ showNerdStats: true, showLyricsSyncStats: false });
+
+  await act(async () => control('가사 싱크 정보 표시').click());
+  expect(usePlayer.getState()).toMatchObject({ showNerdStats: true, showLyricsSyncStats: true });
+  expect(saved()).toMatchObject({ showNerdStats: true, showLyricsSyncStats: true });
+
+  await act(async () => control('전문가용 통계 표시').click());
+  await act(async () => control('가사 싱크 정보 표시').click());
+  expect(saved()).toMatchObject({ showNerdStats: false, showLyricsSyncStats: false });
+});
+
+it('leaves the lyrics sync info off for whoever had Stats for Nerds on before there was a switch for it', async () => {
+  localStorage.setItem('bitchord:player', JSON.stringify({ showNerdStats: true }));
+  vi.resetModules();
+  const { usePlayer: fresh } = await import('@/state/player');
+  expect(fresh.getState()).toMatchObject({ showNerdStats: true, showLyricsSyncStats: false });
+});

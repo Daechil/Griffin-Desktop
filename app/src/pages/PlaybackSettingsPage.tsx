@@ -1,4 +1,4 @@
-import { AudioLines, AudioWaveform, Gauge, ListMusic, MonitorSmartphone, RefreshCw, Speaker } from 'lucide-react';
+import { AudioLines, AudioWaveform, Captions, Gauge, ListMusic, MonitorSmartphone, RefreshCw, Speaker } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { Select } from '@/components/Select';
@@ -40,8 +40,9 @@ export default function PlaybackSettingsPage() {
   const automix = usePlayer((s) => s.automix);
   const automixBars = usePlayer((s) => s.automixBars);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
+  const showLyricsSyncStats = usePlayer((s) => s.showLyricsSyncStats); // GRIFFIN
   const syncSong = usePlayer((s) => s.syncSong);
-  const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
+  const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setShowNerdStats, setShowLyricsSyncStats, setSyncSong } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
 
   const settings = useDesktopSettings();
@@ -204,6 +205,14 @@ export default function PlaybackSettingsPage() {
             icon={<Gauge size={18} />}
             checked={showNerdStats}
             onChange={setShowNerdStats}
+          />
+          {/* GRIFFIN: apart from the stats above. It also decides whether songs are measured (griffin/lyricsSync/MeasureStats.tsx). */}
+          <Toggle
+            label={t('settingsPlayback.lyricsSyncStatsLabel')}
+            detail={t('settingsPlayback.lyricsSyncStatsDetail')}
+            icon={<Captions size={18} />}
+            checked={showLyricsSyncStats}
+            onChange={setShowLyricsSyncStats}
           />
           <Toggle
             label={t('settingsPlayback.syncSongLabel')}

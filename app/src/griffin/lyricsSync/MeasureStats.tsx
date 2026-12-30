@@ -11,9 +11,10 @@ import { startRunner } from './runner';
 import { setAutoSync, songRecord, useSyncRecords } from './store';
 
 /**
- * Observing: with Developer Stats on, songs are measured and the results
- * written down and shown, and that is all. Whoever has them off pays nothing:
- * no download, no model.
+ * Observing: with the lyrics sync info on, songs are measured and the results
+ * written down and shown, and that is all. Whoever has it off pays nothing: no
+ * download, no model. It follows the setting that shows the results and no
+ * other: Stats for Nerds alone must not measure what it does not show.
  */
 
 /** Never in the place of a result that is in use, or that waits for an answer. */
@@ -24,7 +25,7 @@ export function keepObserved(trackKey: string, auto: AutoSync) {
 
 /** Follows the setting from here on; returns what ends that, and any measurement with it. */
 function startObserving(): () => void {
-  const enabled = () => usePlayer.getState().showNerdStats;
+  const enabled = () => usePlayer.getState().showLyricsSyncStats;
   let stop: (() => void) | null = null;
   const follow = () => {
     if (enabled() === !!stop) return;
@@ -51,7 +52,7 @@ let ending: (() => void)[] | null = null;
 
 /**
  * From the first call on, lossless sounds are compared with YouTube's, and songs
- * are observed while Developer Stats are on; the calls after it change nothing.
+ * are observed while the lyrics sync info is on; the calls after it change nothing.
  */
 export function observe() {
   ending ??= [startObserving(), startDeltas()];

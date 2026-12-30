@@ -1064,6 +1064,13 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     const fsRootOn = host.querySelector('[data-full-screen]') as HTMLElement;
     expect(fsRootOn.className).toContain('calc(100dvh-370px)');
     expect(fsRootOn.className).not.toContain('calc(100dvh-330px)');
+
+    // The lyrics sync info takes the same room when it is on by itself.
+    await act(async () => {
+      usePlayer.setState({ showNerdStats: false, showLyricsSyncStats: true });
+    });
+    expect((host.querySelector('[data-full-screen]') as HTMLElement).className).toContain('calc(100dvh-370px)');
+    usePlayer.setState({ showLyricsSyncStats: false });
   });
 
   it('supports single-choice Claude/Gemini switching, AQ. keys, scoped resetUsage, free 3.5 search notice, and per-model modelGone UI (P1-01, P1-02, P1-05, P2-04)', async () => {

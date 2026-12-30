@@ -939,6 +939,8 @@ export const ko: Record<I18nKey, string> = {
   'settingsPlayback.upToBars': '최대 {bars}마디',
   'settingsPlayback.nerdStatsLabel': '전문가용 통계 표시',
   'settingsPlayback.nerdStatsDetail': '전체 화면 플레이어의 아티스트 아래에 코덱, 비트레이트, 샘플레이트와 AutoMix 상태를 보여 줘요.',
+  'settingsPlayback.lyricsSyncStatsLabel': '가사 싱크 정보 표시',
+  'settingsPlayback.lyricsSyncStatsDetail': '전체 화면 플레이어의 아티스트 아래에 가사 출처와 싱크 값을 보여 줘요. 켜 두면 듣는 곡의 싱크를 재서 기록만 하고, 가사에는 적용하지 않아요. 잴 때 곡마다 4~5MB를 더 받을 수 있어요.',
   'settingsPlayback.syncSongLabel': '곡 동기화',
   'settingsPlayback.syncSongDetail': '같은 계정으로 로그인한 데스크톱과 모바일 앱 사이에서 재생 중인 곡을 동기화해요',
   'settingsPlayback.automixFooter': 'AutoMix는 각 곡의 템포, 키, 프레이즈를 분석해 비트에 맞춰 자연스럽게 이어 줘요. 다음 곡의 속도를 맞추고 중간에 베이스를 교차하며, 가능할 때는 연주 구간을 루프해 템포를 부드럽게 넘겨요. 분석이 어려운 곡은 끝까지 재생한 뒤 크로스페이드해요. David Finnegan의 AutoMix(AGPL-3.0)를 바탕으로 해요.',

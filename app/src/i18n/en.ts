@@ -937,6 +937,8 @@ export const en = {
   'settingsPlayback.upToBars': 'Up to {bars} bars',
   'settingsPlayback.nerdStatsLabel': 'Show Stats for Nerds',
   'settingsPlayback.nerdStatsDetail': 'Codec, bitrate and sample rate under the artist in the full-screen player, and what AutoMix is doing.',
+  'settingsPlayback.lyricsSyncStatsLabel': 'Show Lyrics Sync Info',
+  'settingsPlayback.lyricsSyncStatsDetail': 'Where the lyrics come from and their offsets, under the artist in the full-screen player. While it is on, the songs you play are measured for the record only; the lyrics are not moved. Measuring may download another 4 to 5 MB per song.',
   'settingsPlayback.syncSongLabel': 'Sync Song',
   'settingsPlayback.syncSongDetail': 'Sync your song across Desktop and Mobile Application logged in with same Account',
   'settingsPlayback.automixFooter': 'AutoMix finds each song’s tempo, key and phrases, then blends on the beat: the next song is time-stretched to match, and the bass swaps over halfway. Where it can, it loops a few instrumental bars of each song and ramps the tempo between them. Songs it can’t read in time play to the end and crossfade. Based on AutoMix by David Finnegan (AGPL-3.0).',

@@ -16,11 +16,13 @@ import { MeasureStats } from '@/griffin/lyricsSync/MeasureStats'; // GRIFFIN
  * Stats for nerds, under the artist in the full-screen player (the phone's
  * SleeveNerdStats): the stream as it plays, and under it, dimmer, what
  * Automix is doing. Nothing at all while the setting is off.
+ * GRIFFIN: how the lyrics sit on the song has a setting of its own, and shows without this one too.
  */
 export function NerdStats() {
   const t = useT();
   useLocale((s) => s.locale);
   const show = usePlayer((s) => s.showNerdStats);
+  const showLyricsSync = usePlayer((s) => s.showLyricsSyncStats); // GRIFFIN
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const automix = usePlayer((s) => s.automix);
   const exclusive = usePlayer((s) => s.exclusiveState);
@@ -28,7 +30,7 @@ export function NerdStats() {
   const bitPerfectPref = Boolean(desktopSettings.data?.bitPerfectAudio);
   const upgrading = useUpgrades((s) => !!nowPlaying && s.upgrading.includes(nowPlaying.videoId));
   const missReason = useLosslessMiss((s) => (nowPlaying ? (s.byVideoId[nowPlaying.videoId] ?? null) : null));
-  if (!show || !nowPlaying) return null;
+  if ((!show && !showLyricsSync) || !nowPlaying) return null;
   const stream = describeStream(nowPlaying);
   const losslessNotApplied = !upgrading && nowPlaying.stream !== null && nowPlaying.stream.mode !== 'addon' && nowPlaying.stream.mode !== 'local';
   const missLine = losslessNotApplied && missReason ? t('stats.losslessMissPrefix', { reason: formatLosslessMissReason(missReason) }) : null;
@@ -46,20 +48,22 @@ export function NerdStats() {
   return (
     // The phone's shadow: free on the dark mesh, and what keeps it legible over a bright music video.
     <div className="mt-1 flex min-w-0 flex-col gap-px type-[500_11px/14px] tabular-nums [text-shadow:0_1px_4px_rgb(0_0_0/0.55)]">
-      <span className="truncate text-secondary">
-        {stream ?? t('stats.measuring')}
-        {/* The phone's "Upgrading Quality": a second look is running on the addons. */}
-        {upgrading && (bitPerfectPref ? t('stats.upgradingBitPerfect') : t('stats.upgradingQuality'))}
-      </span>
-      {missLine && (
+      {show && (
+        <span className="truncate text-secondary">
+          {stream ?? t('stats.measuring')}
+          {/* The phone's "Upgrading Quality": a second look is running on the addons. */}
+          {upgrading && (bitPerfectPref ? t('stats.upgradingBitPerfect') : t('stats.upgradingQuality'))}
+        </span>
+      )}
+      {show && missLine && (
         <span className="truncate text-tertiary" data-testid="nerd-stats-lossless-miss">
           {missLine}
         </span>
       )}
-      {exclusiveLine && <span className="truncate text-emerald-300/85">{exclusiveLine}</span>}
-      {automix && <AutomixLine videoId={nowPlaying.videoId} />}
-      <LyricsSyncStats />
-      <MeasureStats /* GRIFFIN */ />
+      {show && exclusiveLine && <span className="truncate text-emerald-300/85">{exclusiveLine}</span>}
+      {show && automix && <AutomixLine videoId={nowPlaying.videoId} />}
+      {showLyricsSync && <LyricsSyncStats /* GRIFFIN */ />}
+      {showLyricsSync && <MeasureStats /* GRIFFIN */ />}
     </div>
   );
 }

@@ -361,7 +361,7 @@ export function FullScreenPlayer() {
   const openedAt = useRef(pathname);
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
   const failure = usePlayer((s) => (s.status === 'error' ? s.error : null)); // GRIFFIN
-  const showNerdStats = usePlayer((s) => s.showNerdStats);
+  const showStats = usePlayer((s) => s.showNerdStats || s.showLyricsSyncStats); // GRIFFIN: either puts lines there
   const fullScreenPhase = useUi((s) => s.fullScreenPhase);
   const fullScreenTheme = useUi((s) => s.fullScreenTheme);
   const modalOpen = useUi((s) => s.modalDepth > 0);
@@ -791,7 +791,7 @@ export function FullScreenPlayer() {
     !(windowMaximized && !windowFullScreen) && (Boolean(desktop?.window) || document.fullscreenEnabled);
 
   const isClosing = fullScreenPhase === 'closing';
-  const artSizeClass = showNerdStats
+  const artSizeClass = showStats
     ? '[--art:min(32vw,calc(100dvh-370px),720px)] max-md:[--art:min(84vw,calc(100dvh-370px),420px)]'
     : '[--art:min(32vw,calc(100dvh-330px),720px)] max-md:[--art:min(84vw,calc(100dvh-330px),420px)]';
 

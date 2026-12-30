@@ -48,7 +48,8 @@ beforeEach(() => {
   useSyncRecords.setState({ records: new Map() });
   useAudioIdentity.setState({ trackId: null, audioKey: null });
   usePlayer.setState({
-    showNerdStats: true,
+    showNerdStats: false,
+    showLyricsSyncStats: true,
     automix: false,
     exclusiveState: null,
     nowPlaying: { videoId: 'v1', title: 'T', artist: 'A', artworkUrl: null, durationSec: 225, streamInfo: null, stream: null },
@@ -61,7 +62,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  usePlayer.setState({ showNerdStats: false, nowPlaying: null });
+  usePlayer.setState({ showNerdStats: false, showLyricsSyncStats: false, nowPlaying: null });
   vi.restoreAllMocks();
 });
 
@@ -100,6 +101,24 @@ describe('lyrics diagnostics line', () => {
     expect(host.querySelector('[data-testid="nerd-stats-lyrics"]')?.textContent).toBe(
       'Lyrics lrc.red · last line -23.6 s from the song length · global offset -0.7 s · body dur 3:46.5',
     );
+  });
+
+  it('has a setting of its own: Stats for Nerds shows the sound and AutoMix only, and either shows without the other', () => {
+    const stream = { codec: 'Opus', itag: '251', bitrateKbps: 141, sampleRateHz: 48000, channels: 2, mode: 'direct' as const, client: 'c' };
+    const set = (showNerdStats: boolean, showLyricsSyncStats: boolean) =>
+      act(() => usePlayer.setState((s) => ({ showNerdStats, showLyricsSyncStats, nowPlaying: { ...s.nowPlaying!, stream } })));
+    set(true, false);
+    expect(show(result())).toBeNull();
+    expect(host.textContent).toContain('Opus · 48 kHz · 141 kbps');
+    expect(host.textContent).not.toContain('가사');
+    set(true, true);
+    expect(host.textContent).toContain('Opus · 48 kHz · 141 kbps');
+    expect(host.textContent).toContain('가사 lrc.red');
+    set(false, true);
+    expect(host.textContent).not.toContain('Opus');
+    expect(host.textContent).toContain('가사 lrc.red');
+    set(false, false);
+    expect(host.innerHTML).toBe('');
   });
 
   it('wraps instead of cutting its end off, and says all of it again in its tooltip', () => {
