@@ -136,6 +136,14 @@ export class LyricClock {
       this.historyAt = [];
       this.historyMs = [];
     }
+    // GRIFFIN: both views read on every frame, and sixteen frames are too short to learn a rate from.
+    const newest = this.historyAt.at(-1);
+    if (newest !== undefined && atMs - newest < HISTORY_STEP_MS) return;
+    // Standing still (a late start, a sound that ran dry) is no rate at all: learn from where it goes on.
+    if (newest !== undefined && positionMs - this.historyMs.at(-1)! < (atMs - newest) * MIN_RATE) {
+      this.historyAt = [];
+      this.historyMs = [];
+    }
     if (this.historyAt.length === HISTORY) {
       this.historyAt.shift();
       this.historyMs.shift();
@@ -226,6 +234,8 @@ const MAX_REJECTIONS = 2;
 const MIN_RATE_SPAN_MS = 900;
 const RATE_WINDOW_MS = 4000;
 const HISTORY = 16;
+/** GRIFFIN: how far apart the readings kept are at least: sixteen of them have to span MIN_RATE_SPAN_MS. */
+const HISTORY_STEP_MS = 100;
 const MIN_PAIR_SPAN_MS = 300;
 const PAIR_LEARNING = 0.5;
 const MIN_RATE = 0.25;
