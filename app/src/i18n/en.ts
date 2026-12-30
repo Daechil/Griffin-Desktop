@@ -577,6 +577,7 @@ export const en = {
   'trackMenu.openAlbum': 'Open album',
   'trackMenu.openArtist': 'Open artist',
   'trackMenu.automixOverview': 'AutoMix overview',
+  'trackMenu.audioPipeline': 'Audio pipeline',
   'trackMenu.copyLog': 'Copy log',
   'sleep.min': '{m} min',
   'sleep.hourMin': '{h} h {m} min',

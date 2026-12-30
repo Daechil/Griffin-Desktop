@@ -18,6 +18,7 @@ import {
   LikeFilledIcon,
   LikeIcon,
   MusicNoteIcon,
+  PipelineIcon,
   PlayLastIcon,
   PlayNextIcon,
   RadioIcon,
@@ -717,6 +718,12 @@ function TrackMenuItems({
           {automix && (
             <MenuItem icon={<AutomixIcon size={17} />} onSelect={() => (onClose(), useUi.getState().setAutomixOverviewOpen(true))}>
               {t('trackMenu.automixOverview')}
+            </MenuItem>
+          )}
+          {/* GRIFFIN: a lossy song has no quality badge to open it from. A phone's sound does not pass through here. */}
+          {!isRemote() && (
+            <MenuItem icon={<PipelineIcon size={17} />} onSelect={() => (onClose(), useUi.getState().setAudioPipelineOpen(true))}>
+              {t('trackMenu.audioPipeline')}
             </MenuItem>
           )}
           <MenuItem icon={<CopyLogIcon size={17} />} onSelect={() => (onClose(), copyLog(track))}>

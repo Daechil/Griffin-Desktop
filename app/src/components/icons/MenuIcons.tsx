@@ -217,6 +217,17 @@ export const AutomixIcon = strokeIcon('0 0 24 24', () => (
   </>
 ));
 
+/** GRIFFIN: point.3.connected.trianglepath, laid out as the pipeline's stages: one after the other. */
+export const PipelineIcon = strokeIcon('0 0 24 24', () => (
+  <>
+    <circle cx="12" cy="5.5" r="2" />
+    <path d="M12 7.5v2.5" />
+    <circle cx="12" cy="12" r="2" />
+    <path d="M12 14v2.5" />
+    <circle cx="12" cy="18.5" r="2" />
+  </>
+));
+
 /** SF ladybug */
 export const CopyLogIcon = strokeIcon('0 0 24 24', () => (
   <>

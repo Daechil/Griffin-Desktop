@@ -579,6 +579,7 @@ export const ko: Record<I18nKey, string> = {
   'trackMenu.openAlbum': '앨범으로 이동',
   'trackMenu.openArtist': '아티스트로 이동',
   'trackMenu.automixOverview': 'AutoMix 개요',
+  'trackMenu.audioPipeline': '오디오 파이프라인 보기',
   'trackMenu.copyLog': '로그 복사',
   'sleep.min': '{m}분',
   'sleep.hourMin': '{h}시간 {m}분',
