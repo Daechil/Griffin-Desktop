@@ -71,7 +71,7 @@ describe('Apple motion artwork matching', () => {
   });
 });
 
-// GRIFFIN: the same 33 answers are checked on Android
+// GRIFFIN: the same 35 answers are checked on Android
 describe('Griffin animated cover shared golden fixture (coverGolden.json)', () => {
   for (const tc of coverGolden.matches) {
     it(`[${tc.id}] ${tc.name}`, () => {

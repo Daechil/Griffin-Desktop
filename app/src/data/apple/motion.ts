@@ -268,7 +268,10 @@ function sameName(a: string, b: string): boolean {
     return !!printed && printed === normalizeMusicText(b).trim();
   }
   if (!x || !y) return false;
-  return x === y || translatedTitles(a).includes(y) || translatedTitles(b).includes(x);
+  const ta = translatedTitles(a);
+  const tb = translatedTitles(b);
+  // Both halves have to agree: "Queencard (퀸카)" is "퀸카 (Queencard)", "사랑 (Love)" is not "이별 (Love)".
+  return x === y || ta.includes(y) || tb.includes(x) || (ta.length > 0 && ta.length === tb.length && ta.every((v, i) => v === tb[i]));
 }
 
 /** Whether one name is part of the other. A name with no letters is part of nothing. */

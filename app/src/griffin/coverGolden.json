@@ -231,6 +231,20 @@
       "wanted": { "title": "MC몽", "artist": "MC몽", "album": null },
       "found": { "title": "MC몽", "artist": "MC", "album": null },
       "expectedMatch": false
+    },
+    {
+      "id": "bilingual-title-order-reversed",
+      "name": "영문(한글) 제목과 한글(영문) 제목",
+      "wanted": { "title": "Queencard (퀸카)", "artist": "i-dle", "album": null },
+      "found": { "title": "퀸카 (Queencard)", "artist": "i-dle", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "bilingual-title-half-shared",
+      "name": "괄호 속 영문만 같은 두 한글 제목",
+      "wanted": { "title": "사랑 (Love)", "artist": "아이유", "album": null },
+      "found": { "title": "이별 (Love)", "artist": "아이유", "album": null },
+      "expectedMatch": false
     }
   ]
 }
