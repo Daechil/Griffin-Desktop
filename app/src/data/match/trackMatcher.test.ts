@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  artistNames,
   best,
   foldLatin,
   hasConflictingAlbums,
   matches,
   parseTitle,
   preferredRows,
+  primaryArtist,
   queries,
   rankedForSource,
+  rankedScored,
   romajiOf,
   score,
+  searchableTitle,
+  sharesArtist,
   uniquelyMostCreditedCloseMatch,
   type MatchCandidate,
 } from './trackMatcher';
@@ -250,5 +255,103 @@ describe('Latin accents (TrackMatcherAccentsTest)', () => {
 
   it('keeps the marks of other scripts', () => {
     expect(foldLatin('दिल')).not.toBe(foldLatin('दल'));
+  });
+});
+
+// The same cases as the end of Android's TrackMatcherAccentsTest.
+describe('names in every script (TrackMatcherAccentsTest)', () => {
+  const same = (a: string, b: string) => matches(song(b, 'A'), a, 'A') && matches(song(a, 'A'), b, 'A');
+  const tierOf = (artist: string, wanted: string) =>
+    rankedScored([song('Song', artist)], { title: 'Song', artist: wanted })[0]?.identityTier;
+
+  it('takes upload labels off a CJK title, and leaves the words that can be its own', () => {
+    for (const label of ['Official Audio', 'Official Video', 'Lyrics', 'Lyric Video', 'Lyrical', 'HD', 'HQ', '4K', 'MP3']) {
+      expect(same('밤', `밤 ${label}`), label).toBe(true);
+      expect(same('夜', `夜 ${label}`), label).toBe(true);
+    }
+    for (const word of ['Song', 'Songs', 'Full', 'OST', 'Soundtrack']) {
+      expect(same('아기상어', `아기상어 ${word}`), word).toBe(false);
+      expect(parseTitle(`아기상어 ${word}`).core).toBe(`아기상어${word.toLowerCase()}`);
+    }
+    // In a Latin title they are still labels, and the last word always stays.
+    expect(same('Love', 'Love Song')).toBe(true);
+    expect(parseTitle('Audio').core).toBe('audio');
+  });
+
+  it('reads a take printed without brackets after a CJK title', () => {
+    for (const [bare, bracketed] of [['밤 Remix', '밤 (Remix)'], ['밤 인스트', '밤 (Instrumental)'], ['밤 노래방', '밤 (Karaoke)']] as const) {
+      expect(same(bare, bracketed), bare).toBe(true);
+      expect(same(bare, '밤'), bare).toBe(false);
+    }
+    expect(same('눈 Remix Audio', '눈 (Remix)')).toBe(true);
+    expect(searchableTitle('밤 Remix')).toBe('밤 remix');
+  });
+
+  it('keeps the long vowel mark, unless one side spells it another way', () => {
+    expect(same('カード', 'カド')).toBe(false);
+    expect(same('コンピューター', 'コンピュータ')).toBe(false);
+    expect(same('ハハ', 'パパ')).toBe(false);
+    for (const [a, b] of [
+      ['カード', 'かーど'], ['ラーメン', 'ラ~メン'], ['ラーメン', 'ラ〜メン'], ['スーパー', 'ス-パ-'], ['コーヒー', 'Koohii'],
+      ['コーヒー', 'Kohi'], ['コイコガレ', 'Koi Kogare'], ['真夜中のドア〜stay with me', '真夜中のドア stay with me'],
+    ] as const) {
+      expect(same(a, b), `${a} / ${b}`).toBe(true);
+    }
+  });
+
+  it('reads the two obsolete kana alike in either syllabary', () => {
+    expect(romajiOf('ヰヱ')).toBe(romajiOf('ゐゑ'));
+    expect(same('ヰスキー', 'ゐすきー')).toBe(true);
+  });
+
+  it('matches a one-character artist only to itself, an alias or its romanisation', () => {
+    for (const [a, b] of [
+      ['X', 'X'], ['V', 'V (BTS)'], ['뷔', '뷔 (V)'], ['비', '비 (정지훈)'], ['비', '비 RAIN'], ['嵐', '嵐 ARASHI'], ['林', '林'],
+      ['Lil Nas X', 'Lil Nas X & Jack Harlow'], ['A. R. Rahman', 'AR Rahman'],
+    ] as const) {
+      expect(sharesArtist(a, b), `${a} / ${b}`).toBe(true);
+      expect(sharesArtist(b, a), `${b} / ${a}`).toBe(true);
+    }
+    for (const [a, b] of [
+      ['X', 'Malcolm X'], ['X', 'Guest'], ['비', '비 정지훈'], ['비', '비비'], ['林', '林 俊杰'], ['林', '林俊杰'], ['A', 'A B'], ['A. R. Rahman', 'A'],
+    ] as const) {
+      expect(sharesArtist(a, b), `${a} / ${b}`).toBe(false);
+      expect(sharesArtist(b, a), `${b} / ${a}`).toBe(false);
+    }
+  });
+
+  it('splits a credit at an x between names, and never at one that ends a name', () => {
+    expect(artistNames('소유X정기고')).toEqual([['소유'], ['정기고']]);
+    expect(artistNames('뷔 x 아이유')).toEqual([['뷔'], ['아이유']]);
+    expect(artistNames('X x Y')).toEqual([['x'], ['y']]);
+    expect(artistNames('아이유feat.슈가')).toEqual([['아이유'], ['슈가']]);
+    expect(artistNames('몬스타X')).toEqual([['몬스타x']]);
+    expect(primaryArtist('Lil Nas X')).toBe('lil nas x');
+    expect(primaryArtist(' X & Y')).toBe('x');
+    expect(tierOf(' X & Y', 'Y')).toBe('EXTRA_ARTIST');
+  });
+
+  it('counts a rare kanji as one letter', () => {
+    expect(sharesArtist('𠮷 太郎', '𠮷')).toBe(false);
+    expect(sharesArtist('𠮷野 家', '𠮷野家')).toBe(false);
+    expect(parseTitle('Song (𠮷𠮷)').context.size).toBe(0);
+    // Nor is it Latin: the same album and runtime do not make up for the credit.
+    const row = song('Stay With Me', '𠮷𠮷', '3:20', 'A');
+    expect(score(row, { title: 'Stay With Me', artist: 'IU', durationSec: 200, album: 'A' })).toBeNull();
+  });
+
+  it('ignores the marks a spelling can leave out, and no others', () => {
+    for (const [a, b] of [
+      ['שָׁלוֹם', 'שלום'], ['Mø', 'Mo'], ['Sơn', 'Son'], ['Ǽther', 'Æther'], ['ΟΔΟΣ', 'Οδός'], ['1️⃣', '1'], ['밤 Café', '밤 Cafe'], ['밤+낮', '밤낮'],
+    ] as const) {
+      expect(same(a, b), `${a} / ${b}`).toBe(true);
+    }
+    for (const [a, b] of [['かき', 'がき'], ['ёлка', 'елка'], ['दिल', 'दल']] as const) {
+      expect(same(a, b), `${a} / ${b}`).toBe(false);
+    }
+    expect(sharesArtist('محمّد عبده', 'محمد عبده')).toBe(true);
+    expect(sharesArtist('D´Angelo', "D'Angelo")).toBe(true);
+    // The engines disagree on which capital sigma ends a word.
+    expect(foldLatin('ας’β')).toBe(foldLatin('ασ’β'));
   });
 });

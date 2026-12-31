@@ -729,6 +729,202 @@
       "target": { "title": "사라지네 (Vocals Only)", "artist": "ProjectMoon", "durationSec": 207 },
       "candidate": { "title": "사라지네 (Vocals Only)", "artist": "ProjectMoon", "durationSec": 207, "album": null },
       "expectedMatch": true
+    },
+    {
+      "id": "cjk-trailing-official-audio",
+      "name": "Bare trailing Official Audio on a Hangul title is packaging",
+      "target": { "title": "밤", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤 Official Audio", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "cjk-trailing-remix-alias",
+      "name": "Bare and bracketed Remix on a Hangul title are one take",
+      "target": { "title": "밤 Remix", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤 (Remix)", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "cjk-trailing-remix-vs-plain",
+      "name": "Bare Remix on a Hangul title is not the original",
+      "target": { "title": "밤 Remix", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "cjk-trailing-inst-alias",
+      "name": "Bare and bracketed Inst on a Hangul title are one take",
+      "target": { "title": "밤 Inst", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤 (Inst.)", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "cjk-trailing-inst-vs-plain",
+      "name": "Bare Inst on a Hangul title is not the vocal",
+      "target": { "title": "밤 Inst", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "cjk-trailing-live-vs-plain",
+      "name": "Bare Live on a Hangul title is not the studio take",
+      "target": { "title": "밤 Live", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "cjk-trailing-piano-vs-plain",
+      "name": "Bare Piano on a Hangul title is not the original",
+      "target": { "title": "밤 Piano", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "밤", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "cjk-song-word-kept",
+      "name": "Song at the end of a Hangul title is part of it",
+      "target": { "title": "아기상어 Song", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "아기상어", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "cjk-ost-word-kept",
+      "name": "OST at the end of a Hangul title is part of it",
+      "target": { "title": "시그널 OST", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "시그널", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "kana-long-vowel-distinct",
+      "name": "The long vowel mark tells カド from カード",
+      "target": { "title": "カド", "artist": "米津玄師", "durationSec": 200 },
+      "candidate": { "title": "カード", "artist": "米津玄師", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "kana-long-vowel-wave",
+      "name": "A wave dash can stand in for the long vowel mark",
+      "target": { "title": "ラーメン", "artist": "米津玄師", "durationSec": 200 },
+      "candidate": { "title": "ラ〜メン", "artist": "米津玄師", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "kana-long-vowel-romaji-short",
+      "name": "Kana with long vowels matches romaji that leaves them out",
+      "target": { "title": "コーヒー", "artist": "BUMP", "durationSec": 200 },
+      "candidate": { "title": "Kohi", "artist": "BUMP", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "kana-long-vowel-romaji-macron",
+      "name": "Kana with long vowels matches romaji with macrons",
+      "target": { "title": "コーヒー", "artist": "BUMP", "durationSec": 200 },
+      "candidate": { "title": "Kōhī", "artist": "BUMP", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "kana-voicing-distinct",
+      "name": "The voicing mark tells かき from がき",
+      "target": { "title": "かき", "artist": "米津玄師", "durationSec": 200 },
+      "candidate": { "title": "がき", "artist": "米津玄師", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "latin-stroke-title",
+      "name": "Stroked and accented Latin letters match their plain spelling",
+      "target": { "title": "Łódź", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "Lodz", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "latin-dotted-i",
+      "name": "Turkish capital dotted I matches a plain I",
+      "target": { "title": "İstanbul", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "Istanbul", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "greek-accent",
+      "name": "Greek capitals drop the accent of the lower case",
+      "target": { "title": "Αγαπώ", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "ΑΓΑΠΩ", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "hindi-vowel-sign-distinct",
+      "name": "Hindi vowel signs tell two titles apart",
+      "target": { "title": "काला", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "किला", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "hindi-nukta-optional",
+      "name": "The Hindi nukta can be left out",
+      "target": { "title": "ज़िन्दगी", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "जिन्दगी", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "hindi-candrabindu-optional",
+      "name": "Hindi candrabindu is also written as anusvara",
+      "target": { "title": "चाँद", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "चांद", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "arabic-shadda-optional",
+      "name": "Arabic vowel signs can be left out",
+      "target": { "title": "نسّم", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "نسم", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "thai-vowel-distinct",
+      "name": "Thai vowel signs tell two titles apart",
+      "target": { "title": "รัก", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "รก", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "emoji-selector-ignored",
+      "name": "An emoji and its variation selector are not part of the title",
+      "target": { "title": "사랑 ❤️", "artist": "아이유", "durationSec": 200 },
+      "candidate": { "title": "사랑", "artist": "아이유", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "trademark-ignored",
+      "name": "A trademark sign is not part of the title",
+      "target": { "title": "Song™", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "Song", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "acute-as-apostrophe",
+      "name": "A free-standing acute accent is an apostrophe",
+      "target": { "title": "Can´t Stop", "artist": "Artist", "durationSec": 200 },
+      "candidate": { "title": "Can't Stop", "artist": "Artist", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "one-letter-artist-not-anyone",
+      "name": "Artist X is not just anyone",
+      "target": { "title": "Song", "artist": "X", "durationSec": 200 },
+      "candidate": { "title": "Song", "artist": "Someone Else", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "one-letter-artist-self",
+      "name": "Artist X matches artist X",
+      "target": { "title": "Song", "artist": "X", "durationSec": 200 },
+      "candidate": { "title": "Song", "artist": "X", "durationSec": 200, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "cross-script-credit-still-blocked",
+      "name": "A credit in another script is not waived on runtime alone",
+      "target": { "title": "Lemon", "artist": "米津玄師", "durationSec": 200 },
+      "candidate": { "title": "Lemon", "artist": "Kenshi Yonezu", "durationSec": 200, "album": null },
+      "expectedMatch": false
     }
   ],
   "sharesArtist": [
@@ -751,7 +947,19 @@
     { "id": "spaced-jungkook", "name": "Jung Kook matches Jungkook", "wanted": "Jung Kook", "got": "Jungkook", "expected": true },
     { "id": "spaced-lee-youngji-rejects-trip-lee", "name": "LEE YOUNGJI rejects Trip Lee", "wanted": "LEE YOUNGJI", "got": "Trip Lee", "expected": false },
     { "id": "queen-rejects-qotsa", "name": "Queen rejects Queens of the Stone Age", "wanted": "Queen", "got": "Queens of the Stone Age", "expected": false },
-    { "id": "short-joined-ab-rejected", "name": "Short 2-char joined A B does not match AB", "wanted": "A B", "got": "AB", "expected": false }
+    { "id": "short-joined-ab-rejected", "name": "Short 2-char joined A B does not match AB", "wanted": "A B", "got": "AB", "expected": false },
+    { "id": "one-letter-x-match", "name": "X matches X", "wanted": "X", "got": "X", "expected": true },
+    { "id": "one-letter-x-vs-malcolm-x", "name": "X is not Malcolm X", "wanted": "X", "got": "Malcolm X", "expected": false },
+    { "id": "v-bts-alias", "name": "V matches V (BTS)", "wanted": "V", "got": "V (BTS)", "expected": true },
+    { "id": "spaced-x-collab", "name": "뷔 x 아이유 credits 아이유", "wanted": "뷔 x 아이유", "got": "아이유", "expected": true },
+    { "id": "unspaced-x-hangul", "name": "소유X정기고 credits 정기고", "wanted": "소유X정기고", "got": "정기고", "expected": true },
+    { "id": "glued-feat-hangul", "name": "아이유feat.슈가 credits 슈가", "wanted": "아이유feat.슈가", "got": "슈가", "expected": true },
+    { "id": "one-char-cjk-with-latin", "name": "비 RAIN matches 비", "wanted": "비 RAIN", "got": "비", "expected": true },
+    { "id": "one-char-cjk-not-family-name", "name": "林 is not 林 俊杰", "wanted": "林", "got": "林 俊杰", "expected": false },
+    { "id": "one-char-cjk-not-family-name-latin", "name": "林 is not 林 俊杰 JJ Lin", "wanted": "林", "got": "林 俊杰 JJ Lin", "expected": false },
+    { "id": "latin-stroke-artist", "name": "MØ matches Mo", "wanted": "MØ", "got": "Mo", "expected": true },
+    { "id": "indic-vowel-artist", "name": "Hindi vowel signs tell two artists apart", "wanted": "माता", "got": "मेता", "expected": false },
+    { "id": "rare-kanji-surrogate", "name": "A shared rare kanji does not make 𠮷 太郎 and 𠮷 花子 one artist", "wanted": "𠮷 太郎", "got": "𠮷 花子", "expected": false }
   ],
   "parseTitle": [
     { "id": "with-stay-with-me", "name": "Stay With Me preserves with", "raw": "Stay With Me", "expectedCore": "staywithme" },
@@ -783,7 +991,10 @@
     { "id": "mash-up", "name": "Song (Mash Up) yields mashup", "raw": "Song (Mash Up)", "expectedCore": "song", "expectedVersions": ["mashup"] },
     { "id": "vocals-only", "name": "Song (Vocals Only) yields vocals", "raw": "Song (Vocals Only)", "expectedCore": "song", "expectedVersions": ["vocals"] },
     { "id": "vocal-only", "name": "Song (Vocal Only) yields vocal", "raw": "Song (Vocal Only)", "expectedCore": "song", "expectedVersions": ["vocal"] },
-    { "id": "vocals-dot-name", "name": "Song (Vocals. Ishmael) names a singer, not a take", "raw": "Song (Vocals. Ishmael)", "expectedCore": "song", "expectedVersions": [] }
+    { "id": "vocals-dot-name", "name": "Song (Vocals. Ishmael) names a singer, not a take", "raw": "Song (Vocals. Ishmael)", "expectedCore": "song", "expectedVersions": [] },
+    { "id": "cjk-trailing-take", "name": "밤 Remix files Remix as the version", "raw": "밤 Remix", "expectedCore": "밤", "expectedVersions": ["remix"] },
+    { "id": "cjk-long-vowel-core", "name": "カード keeps its long vowel mark", "raw": "カード", "expectedCore": "カード" },
+    { "id": "cjk-symbols-core", "name": "밤+낮 drops the symbol", "raw": "밤+낮", "expectedCore": "밤낮" }
   ],
   "searchableTitle": [
     { "id": "artist-prefix-upload", "name": "Artist - Title upload convention", "title": "Mithoon - Tera Mera Rishta (Official Video)", "artist": "Mithoon", "expected": "tera mera rishta" },
@@ -795,7 +1006,8 @@
   "primaryArtist": [
     { "id": "multi-comma-amp", "name": "First artist from comma and ampersand list", "artist": "Mithoon, Saaj Bhatt & Sayeed Quadri", "expected": "mithoon" },
     { "id": "feat-artist", "name": "First artist before feat.", "artist": "Arijit Singh feat. Someone", "expected": "arijit singh" },
-    { "id": "youtube-type-label-musica", "name": "YouTube type label Música dropped", "artist": "Música", "expected": "" }
+    { "id": "youtube-type-label-musica", "name": "YouTube type label Música dropped", "artist": "Música", "expected": "" },
+    { "id": "one-letter-x-primary", "name": "A full-width one-letter artist is still a name", "artist": " Ｘ ", "expected": "x" }
   ],
   "queries": [
     { "id": "hangul-iu-query", "name": "Hangul title 밤편지 stays in queries", "target": { "title": "밤편지", "artist": "아이유(IU)" }, "expectedContains": "밤편지" },
@@ -814,7 +1026,9 @@
       "name": "A named version is asked for by name, then by title and artist",
       "target": { "title": "사라지네 (Vocal. 이스마엘)", "artist": "ProjectMoon", "durationSec": 207 },
       "expectedExact": ["사라지네 이스마엘 projectmoon", "사라지네 projectmoon"]
-    }
+    },
+    { "id": "two-takes-order", "name": "Two takes are asked for in alphabetical order", "target": { "title": "Song (Remix) (Live)", "artist": "IU" }, "expectedExact": ["song live remix iu", "song live remix"] },
+    { "id": "dotted-i-query", "name": "İstanbul is asked for with a plain i", "target": { "title": "İstanbul", "artist": "IU" }, "expectedExact": ["istanbul iu", "istanbul"] }
   ],
   "albumVersionMarkers": [
     { "id": "album-mr-factory", "name": "MR 반주 공장 vol.16 -> instrumental", "album": "MR 반주 공장 vol.16", "expected": ["instrumental"] },

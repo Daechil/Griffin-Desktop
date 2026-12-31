@@ -36,6 +36,8 @@ import {
   type IdentityTier,
   type ScoredMatch,
 } from '@/griffin/trackMatcherRules';
+// GRIFFIN: names are spelled out for comparing as in the cover matcher, in every script
+import { foldLatin as foldAccents, normalizeMusicText, strip } from '@/griffin/musicText';
 
 // GRIFFIN: re-export strict matching types and helpers for callers and tests
 export { compareConfidence, IDENTITY_TIER_RANK, isUnnamed, type IdentityTier, type ScoredMatch };
@@ -69,6 +71,7 @@ interface TitleParts {
   versions: Set<string>;
   context: Set<string>;
   voices: Set<string>; // GRIFFIN: whose version it is, as printed; must agree exactly
+  wave: boolean; // GRIFFIN: a wave dash or a hyphen follows kana, where another listing may print ー: "ラ〜メン"
 }
 
 // ── Weights ─────────────────────────────────────────────────────────────
@@ -94,19 +97,21 @@ const BRACKETED = /[([]([^()[\]]*)[)\]]/g;
 const BRACKETED_TEST = /[([]([^()[\]]*)[)\]]/;
 const DASH = /\s+[-–—|]+\s+/;
 // GRIFFIN: keep "with" in titles ("Stay With Me", "With You"); bracketed "(with X)" is stripped by bracket pass
-const FEATURING = /\b(feat|ft|featuring)\b.*/g;
+const FEATURING = /(?<![a-z0-9_])(?:feat|ft|featuring)(?![a-z0-9_]).*/g;
 const WORD_SPLIT = /[\s.·~〜]+/u;
-const NON_ALNUM = /[^\p{L}\p{N}]/gu;
 const LATIN = /[a-z0-9]/;
 const LATIN_QUERY_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789 ';
 const CJK_OPEN = /[「『【〈《〔［｛]/g;
 const CJK_CLOSE = /[」』】〉》〕］｝]/g;
-/** Java's `\p{Punct}` is ASCII punctuation only; spelled out here. */
-const CJK_CORE_STRIP = /[\s!-/:-@[-`{-~・～〜ー-]+/gu;
+const KANA = /[\u3040-\u30FF]/;
+const KANA_WAVE = /[\u3040-\u30FF][~〜-]/;
 /** Character.UnicodeBlock: HIRAGANA, KATAKANA, CJK_UNIFIED_IDEOGRAPHS, HANGUL_SYLLABLES. */
 const CJK = /[぀-ゟ゠-ヿ一-鿿가-힯]/;
+// GRIFFIN: an "x" joins two names when it stands alone between them ("뷔 x 아이유") or sits right between
+// two CJK letters ("소유X정기고"). On trimmed text, so that an artist called X is not a separator.
 const ARTIST_SEPARATORS_SRC =
-  '\\s*(?:[,&/;·|、，×]|\\band\\b|\\bx\\b|\\bvs\\.?\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)\\s*';
+  String.raw`\s*(?:[,&/;·|、，×]|(?<![a-z0-9_])(?:and|vs|feat|ft|featuring|with)(?![a-z0-9_])\.?)\s*|\s+x\s+|` +
+  String.raw`(?<=[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF])x(?=[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF])`;
 const ARTIST_SEPARATORS = new RegExp(ARTIST_SEPARATORS_SRC, 'u');
 // GRIFFIN: opening brackets are part of artist names like "(G)I-DLE" and "(여자)아이들"
 const OPENING_BRACKET = new RegExp(`(^\\s*|[(\\[]|${ARTIST_SEPARATORS_SRC})[(\\[]` + `([^()\\[\\]]*)[)\\]]`, 'gu');
@@ -136,11 +141,12 @@ const TRAILING_NOISE = new Set([
   'song', 'songs', 'video', 'audio', 'lyrics', 'lyric', 'lyrical',
   'official', 'full', 'hd', 'hq', '4k', 'mp3', 'ost', 'soundtrack',
 ]);
+/** GRIFFIN: the ones a CJK title gives up. The rest can be its own words: "아기상어 Song", "시그널 OST". */
+const CJK_TRAILING_NOISE = new Set([...TRAILING_NOISE].filter((w) => !['song', 'songs', 'full', 'ost', 'soundtrack'].includes(w)));
 const JOINING_WORDS = new Set(['and']);
 
 // ── Small helpers ──────────────────────────────────────────────────────────
 
-const strip = (word: string) => word.replace(NON_ALNUM, '');
 const wordsOf = (text: string) => text.split(WORD_SPLIT).map(strip).filter((w) => w.length > 0);
 const sameSet = <T>(a: Set<T>, b: Set<T>) => a.size === b.size && [...a].every((x) => b.has(x));
 const union = <T>(...sets: Iterable<T>[]) => new Set(sets.flatMap((s) => [...s]));
@@ -148,26 +154,20 @@ const intersect = <T>(a: Set<T>, b: Set<T>) => new Set([...a].filter((x) => b.ha
 const diff = <T>(a: Set<T>, b: Set<T>) => new Set([...a].filter((x) => !b.has(x)));
 
 export function normalize(text: string): string {
-  return text
-    .normalize('NFKC')
-    .toLowerCase()
+  return normalizeMusicText(text)
     .replaceAll('&', ' and ')
     .replace(CJK_OPEN, '(')
     .replace(CJK_CLOSE, ')');
 }
 
 /**
- * TrackMatcher.foldLatin: Latin letters without their accents, for comparing
- * only ("Şımarık" / "Simarik"). Other scripts keep their combining marks.
+ * TrackMatcher.foldLatin: Latin and Greek letters without their accents, for
+ * comparing only ("Şımarık" / "Simarik"). Other scripts keep their combining
+ * marks. The final sigma is a plain one here: the engines disagree on where a
+ * word ends.
  */
 export function foldLatin(text: string): string {
-  return [...text]
-    .map((c) => {
-      if (c === 'ı') return 'i';
-      if (c.charCodeAt(0) < 0x80 || !/\p{Script=Latin}/u.test(c)) return c;
-      return c.normalize('NFD').replace(/\p{Mn}/gu, '');
-    })
-    .join('');
+  return foldAccents(text).replaceAll('ς', 'σ');
 }
 
 // ── Asking ─────────────────────────────────────────────────────────────────
@@ -175,7 +175,7 @@ export function foldLatin(text: string): string {
 /** What to put to a search box, best query first (TrackMatcher.queries). */
 export function queries(target: MatchTarget): string[] {
   const parts = parseTitle(target.title, target.artist ?? '');
-  const title = [...parts.words, ...parts.versions].join(' ');
+  const title = [...parts.words, ...[...parts.versions].sort()].join(' '); // a sorted set in Kotlin
   if (!title.trim()) return [];
   const artist = primaryArtist(target.artist ?? '');
   // GRIFFIN: a named version is asked for by its singer first, then without: not every catalogue files the name
@@ -192,7 +192,7 @@ export function queries(target: MatchTarget): string[] {
 
 export function searchableTitle(title: string, artist = ''): string {
   const parts = parseTitle(title, artist);
-  return [...parts.words, ...parts.versions, ...parts.voices].join(' ');
+  return [...parts.words, ...[...parts.versions].sort(), ...parts.voices].join(' ');
 }
 
 // GRIFFIN: the singers named by a title or a release, for comparing: no accents or spaces
@@ -201,7 +201,7 @@ export const voiceKeys = (title: string | null | undefined, artist?: string): Se
 
 export function primaryArtist(artist: string): string {
   // GRIFFIN: filter YouTube type labels ("Música", "Song", etc.) out of artist queries
-  const primary = normalize(artist).split(ARTIST_SEPARATORS)[0]?.trim() ?? '';
+  const primary = normalize(artist).trim().split(ARTIST_SEPARATORS)[0]?.trim() ?? '';
   return YOUTUBE_TYPE_LABELS.has(primary) ? '' : primary;
 }
 
@@ -304,9 +304,7 @@ function scoreMatch<T extends MatchCandidate>(candidate: T, target: MatchTarget,
   if (!wanted.core.trim() || !got.core.trim()) return null;
   // GRIFFIN: ban title substring matching — require exact core, romaji match, or cross-script translation
   const isTitleMatch =
-    wanted.core === got.core ||
-    romajiOf(wanted.core) === romajiOf(got.core) ||
-    isTranslationMatch(wanted, got);
+    sameCore(wanted, got) || sameReading(wanted, got) || isTranslationMatch(wanted, got);
   if (!isTitleMatch) return null;
 
   // GRIFFIN: voice synthesizer presence must match bidirectionally across raw fields
@@ -494,20 +492,33 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
     for (const w of titleWords(aside)) context.delete(w);
   }
 
-  const containsCJK = CJK.test(text);
+  // GRIFFIN: a CJK title is split like any other; only the labels that may come off its end are fewer
+  const trailingNoise = CJK.test(text) ? CJK_TRAILING_NOISE : TRAILING_NOISE;
 
   let words = titleWords(text);
   while (words.length > 1) {
     const last = words.at(-1)!;
-    if (TRAILING_NOISE.has(last)) words = words.slice(0, -1);
+    if (trailingNoise.has(last)) words = words.slice(0, -1);
     else if (TRAILING_TAKES.has(last)) {
       versions.add(VERSION_ALIASES[last] ?? last);
       words = words.slice(0, -1);
     } else break;
   }
 
-  const core = containsCJK ? text.replace(CJK_CORE_STRIP, '') : foldLatin(words.join(''));
-  return { words, core, versions, context, voices };
+  return { words, core: foldLatin(words.join('')), versions, context, voices, wave: KANA_WAVE.test(text) };
+}
+
+const withoutLongVowels = (text: string) => text.replaceAll('ー', '');
+
+/** GRIFFIN: one title, letter for letter; `ー` only counts when neither side may have printed it as a dash. */
+function sameCore(a: TitleParts, b: TitleParts): boolean {
+  return a.core === b.core || ((a.wave || b.wave) && withoutLongVowels(a.core) === withoutLongVowels(b.core));
+}
+
+/** GRIFFIN: one title, kana against romaji, which often leaves the long vowels out: "コーヒー" and "Kohi". */
+function sameReading(a: TitleParts, b: TitleParts): boolean {
+  if (romajiOf(a.core) === romajiOf(b.core)) return true;
+  return KANA.test(a.core) !== KANA.test(b.core) && romajiOf(withoutLongVowels(a.core)) === romajiOf(withoutLongVowels(b.core));
 }
 
 function titleWords(text: string): string[] {
@@ -670,7 +681,7 @@ export function romajiOf(text: string): string {
     } else {
       const base = KANA_ROMAJI.get(c);
       if (base === undefined) {
-        out += text[i];
+        out += c; // the hiragana of a kana with no reading (ヰ), as in Kotlin
         lastVowel = null;
         geminate = false;
         i++;
@@ -731,7 +742,7 @@ function splitAsides(value: string): [string, string[]] {
 function namesIn(credits: string[]): string[][] {
   const seen = new Map<string, string[]>();
   for (const credit of credits) {
-    for (const name of credit.split(ARTIST_SEPARATORS)) {
+    for (const name of credit.trim().split(ARTIST_SEPARATORS)) {
       const words = name.split(WORD_SPLIT).map(strip).filter((w) => w.length > 0);
       // GRIFFIN: keep 1-char CJK artist names ("비") and 1-char standalone names ("V")
       const kept = words.filter((w) => [...w].length > 1 || containsCJKChar(w));
@@ -773,6 +784,7 @@ function hasExtraArtist(target: MatchTarget, row: MatchCandidate): boolean {
   if (featured.some((f) => !requested(f))) return true;
   if (!extraCredit || credits.every(requested)) return false;
   return normalize(row.artist)
+    .trim()
     .split(ARTIST_SEPARATORS)
     .some((credit) => {
       const names = artistNames(credit);
@@ -780,8 +792,14 @@ function hasExtraArtist(target: MatchTarget, row: MatchCandidate): boolean {
     });
 }
 
+/**
+ * Whether [outer] contains [inner] as a run of whole words. GRIFFIN: a one-letter name is only part of a longer
+ * one whose other words are its romanisation: "비" of "비 RAIN", not "林" of "林 俊杰" nor "X" of "Malcolm X".
+ */
 function runOf(outer: string[], inner: string[]): boolean {
   if (!inner.length || inner.length > outer.length) return false;
+  const oneLetter = inner.length === 1 && [...inner[0]!].length === 1;
+  if (outer.length > 1 && oneLetter && outer.filter((w) => !LATIN.test(w)).length !== 1) return false;
   for (let at = 0; at <= outer.length - inner.length; at++) {
     if (inner.every((w, i) => outer[at + i] === w)) return true;
   }
