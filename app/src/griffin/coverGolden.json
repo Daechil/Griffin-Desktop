@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "matches": [
+    {
+      "id": "ko-title-same",
+      "name": "같은 한글 제목",
+      "wanted": { "title": "밤편지", "artist": "IU", "album": null },
+      "found": { "title": "밤편지", "artist": "IU", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "ko-title-artist-same",
+      "name": "제목과 가수가 모두 한글",
+      "wanted": { "title": "밤편지", "artist": "아이유", "album": null },
+      "found": { "title": "밤편지", "artist": "아이유", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "ko-paren-en-artist-latin",
+      "name": "한글(영문) 가수와 영문 표기",
+      "wanted": { "title": "밤편지", "artist": "아이유(IU)", "album": null },
+      "found": { "title": "밤편지", "artist": "IU", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "ko-paren-en-artist-native",
+      "name": "한글(영문) 가수와 한글 표기",
+      "wanted": { "title": "밤편지", "artist": "아이유(IU)", "album": null },
+      "found": { "title": "밤편지", "artist": "아이유", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "en-title-ko-paren-en-artist",
+      "name": "영문 제목, 붙여 쓴 괄호 별칭",
+      "wanted": { "title": "Blueming", "artist": "아이유(IU)", "album": null },
+      "found": { "title": "Blueming", "artist": "IU", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "en-title-ko-spaced-paren-en-artist",
+      "name": "영문 제목, 띄어 쓴 괄호 별칭",
+      "wanted": { "title": "Blueming", "artist": "아이유 (IU)", "album": null },
+      "found": { "title": "Blueming", "artist": "IU", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "translated-title-latin",
+      "name": "괄호 속 번역 제목의 영문 쪽",
+      "wanted": { "title": "밤편지 (Through the Night)", "artist": "IU", "album": null },
+      "found": { "title": "Through the Night", "artist": "IU", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "translated-title-native",
+      "name": "괄호 속 번역 제목의 한글 쪽",
+      "wanted": { "title": "밤편지 (Through the Night)", "artist": "IU", "album": null },
+      "found": { "title": "밤편지", "artist": "IU", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "translated-title-nested-artist",
+      "name": "번역 제목과 괄호가 겹친 가수",
+      "wanted": { "title": "퀸카 (Queencard)", "artist": "(여자)아이들((G)I-DLE)", "album": null },
+      "found": { "title": "Queencard", "artist": "(G)I-DLE", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "credit-tight-x",
+      "name": "붙여 쓴 X로 이은 두 가수",
+      "wanted": { "title": "Some", "artist": "소유X정기고", "album": null },
+      "found": { "title": "Some", "artist": "소유, 정기고", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "credit-spaced-x",
+      "name": "띄어 쓴 X와 &",
+      "wanted": { "title": "썸", "artist": "소유 X 정기고", "album": null },
+      "found": { "title": "썸", "artist": "소유 & 정기고", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "one-letter-artist",
+      "name": "한 글자 가수",
+      "wanted": { "title": "Slow Dancing", "artist": "V", "album": null },
+      "found": { "title": "Slow Dancing", "artist": "V", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "one-letter-artist-group-alias",
+      "name": "한 글자 가수의 괄호 속 그룹",
+      "wanted": { "title": "Slow Dancing", "artist": "V (BTS)", "album": null },
+      "found": { "title": "Slow Dancing", "artist": "V", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "one-letter-artist-ko-alias",
+      "name": "괄호 속 한 글자 영문 이름",
+      "wanted": { "title": "Slow Dancing", "artist": "뷔 (V)", "album": null },
+      "found": { "title": "Slow Dancing", "artist": "V", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "symbol-album-same",
+      "name": "기호뿐인 앨범이 똑같음",
+      "wanted": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "?" },
+      "found": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "?" },
+      "expectedMatch": true
+    },
+    {
+      "id": "separators-inside-name",
+      "name": "이름 안에 구분 기호가 든 가수",
+      "wanted": { "title": "September", "artist": "Earth, Wind & Fire", "album": null },
+      "found": { "title": "September", "artist": "Earth, Wind & Fire", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "accents-and-feat",
+      "name": "악센트와 피처링 표기 차이",
+      "wanted": { "title": "Crazy in Love (feat. JAY-Z)", "artist": "Beyoncé", "album": null },
+      "found": { "title": "Crazy In Love (feat. Jay-Z)", "artist": "Beyonce", "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "translated-title-and-album",
+      "name": "제목과 앨범이 모두 번역 병기",
+      "wanted": { "title": "내 손을 잡아 (Hold My Hand)", "artist": "아이유(IU)", "album": "최고의 사랑 (The Greatest Love)" },
+      "found": { "title": "내 손을 잡아", "artist": "IU", "album": "최고의 사랑" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ko-title-different",
+      "name": "다른 한글 제목",
+      "wanted": { "title": "밤편지", "artist": "IU", "album": null },
+      "found": { "title": "겨울잠", "artist": "IU", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "ko-album-different",
+      "name": "다른 한글 앨범",
+      "wanted": { "title": "밤", "artist": "뷔", "album": "겨울" },
+      "found": { "title": "밤", "artist": "뷔", "album": "봄" },
+      "expectedMatch": false
+    },
+    {
+      "id": "cross-script-title-unlinked",
+      "name": "번역 관계를 알 수 없는 제목",
+      "wanted": { "title": "Through the Night", "artist": "IU", "album": null },
+      "found": { "title": "밤편지", "artist": "IU", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "cross-script-artist-unlinked",
+      "name": "번역 관계를 알 수 없는 가수",
+      "wanted": { "title": "Queencard", "artist": "(여자)아이들", "album": null },
+      "found": { "title": "Queencard", "artist": "(G)I-DLE", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "ko-remix-one-side",
+      "name": "한쪽만 리믹스",
+      "wanted": { "title": "사랑", "artist": "IU", "album": null },
+      "found": { "title": "사랑 (Remix)", "artist": "IU", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "ko-live-one-side",
+      "name": "한쪽만 라이브",
+      "wanted": { "title": "사랑 (Live)", "artist": "IU", "album": null },
+      "found": { "title": "사랑", "artist": "IU", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "ko-remix-different-title",
+      "name": "다른 곡의 리믹스끼리",
+      "wanted": { "title": "사랑 (Remix)", "artist": "IU", "album": null },
+      "found": { "title": "이별 (Remix)", "artist": "IU", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "en-remix-one-side",
+      "name": "영문 제목의 한쪽만 리믹스",
+      "wanted": { "title": "Love (Remix)", "artist": "IU", "album": null },
+      "found": { "title": "Love", "artist": "IU", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "symbol-album-different",
+      "name": "기호뿐인 앨범이 다름",
+      "wanted": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "?" },
+      "found": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "=" },
+      "expectedMatch": false
+    },
+    {
+      "id": "symbol-title-different",
+      "name": "기호뿐인 제목이 다름",
+      "wanted": { "title": "!", "artist": "X", "album": null },
+      "found": { "title": "?", "artist": "X", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "han-title-different",
+      "name": "다른 한자 제목",
+      "wanted": { "title": "夜", "artist": "林", "album": null },
+      "found": { "title": "雨", "artist": "林", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "kana-long-vowel",
+      "name": "일본어 장음 차이",
+      "wanted": { "title": "カード", "artist": "米津玄師", "album": null },
+      "found": { "title": "カド", "artist": "米津玄師", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "deluxe-album-one-side",
+      "name": "한쪽만 디럭스 앨범",
+      "wanted": { "title": "겨울", "artist": "뷔", "album": "겨울 (Deluxe)" },
+      "found": { "title": "겨울", "artist": "뷔", "album": "겨울" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-names-differ",
+      "name": "포함 관계뿐인 앨범 이름",
+      "wanted": { "title": "라일락", "artist": "아이유(IU)", "album": "LILAC" },
+      "found": { "title": "라일락", "artist": "IU", "album": "IU 5th Album 'LILAC'" },
+      "expectedMatch": false
+    },
+    {
+      "id": "mixed-script-word-whole",
+      "name": "한 낱말에 섞인 문자는 나누지 않음",
+      "wanted": { "title": "MC몽", "artist": "MC몽", "album": null },
+      "found": { "title": "MC몽", "artist": "MC", "album": null },
+      "expectedMatch": false
+    }
+  ]
+}

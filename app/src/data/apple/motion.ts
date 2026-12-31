@@ -8,6 +8,8 @@
  * skipped even when it's the only hit. A wrong clip is worse than none.
  */
 
+import { parseTitle } from '@/data/match/trackMatcher';
+import { foldLatin, normalizeMusicText, strip } from '@/griffin/musicText';
 import { obj, str, type Json } from './artistPage';
 
 /** An HLS playlist: the square rendition first, the next one as the retry. */
@@ -182,30 +184,103 @@ export function isCompilation(name: string): boolean {
   return COMPILATION_MARKERS.some((m) => lower.includes(m));
 }
 
+// GRIFFIN: from here to `matches`, names are compared in every script, as on Android (coverGolden.json)
+const NOT_IN_NAMES = /[^\p{L}\p{N}\p{Mn}\p{Mc}]+/gu;
+
 /**
  * Case, accents and punctuation all differ between YouTube Music and Apple for
  * the same release; fold all three away before comparing (normalizeForMatch).
  */
 export function normalizeForMatch(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return foldLatin(normalizeMusicText(text)).replace(NOT_IN_NAMES, ' ').split(' ').map(strip).filter(Boolean).join(' ');
 }
 
-const ARTIST_SEPARATORS = /(?:\s*,\s*|\s*&\s*|\s+×\s+|\s+x\s+|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)/i;
+const CJK = '[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF]';
+/**
+ * On normalized text. An "x" with no spaces around it only joins two CJK names
+ * ("소유X정기고"), and one ahead of another separator ends a name ("Lil Nas X & …").
+ */
+const ARTIST_SEPARATORS = new RegExp(
+  `[,、&]|\\s+[×x]\\s+(?!\\s|[,、&]|(?:feat|ft|featuring|with)(?![a-z0-9_]))|(?<=${CJK})[×x](?=${CJK})` +
+    '|(?<![a-z0-9_])(?:feat|ft|featuring|with)(?![a-z0-9_])\\.?',
+);
+
+const creditsOf = (raw: string): string[] =>
+  normalizeMusicText(raw).trim().split(ARTIST_SEPARATORS).filter((credit) => normalizeForMatch(credit));
 
 /** One credit line into its artists: every service picks its own separator (splitArtists). */
 export function splitArtists(raw: string): string[] {
-  return raw.split(ARTIST_SEPARATORS).map(normalizeForMatch).filter(Boolean);
+  return creditsOf(raw).map(normalizeForMatch);
+}
+
+const BRACKETED = /[([][^()[\]]*[)\]]/g;
+const withoutAsides = (raw: string): string => normalizeForMatch(normalizeMusicText(raw).replace(BRACKETED, ' '));
+
+/**
+ * The Latin and the other half of a normalized name printed in two scripts
+ * ("아이유 iu"). None when a single word mixes them: "mc몽" is one name.
+ */
+function scriptHalves(name: string): string[] {
+  const words = name.split(' ');
+  if (words.some((word) => /[a-z]/.test(word) && /[^a-z0-9]/.test(word))) return [];
+  const latin = words.filter((word) => /^[a-z0-9]+$/.test(word)).join(' ');
+  const native = words.filter((word) => !/^[a-z0-9]+$/.test(word)).join(' ');
+  return /[a-z]/.test(latin) && native ? [latin, native] : [];
+}
+
+/** Every way one artist is written: in full, without the aside, and in either script. */
+function creditForms(raw: string): string[] {
+  const full = normalizeForMatch(raw);
+  return [full, withoutAsides(raw), ...scriptHalves(full)].filter(Boolean);
+}
+
+/** Whether every artist of [want] is credited in [found], or both lines are the same name: "Earth, Wind & Fire". */
+function artistsMatch(want: string, found: string): boolean {
+  const credited = new Set([found, ...creditsOf(found)].flatMap(creditForms));
+  const wanted = creditsOf(want);
+  if (wanted.length && wanted.every((artist) => creditForms(artist).some((form) => credited.has(form)))) return true;
+  const whole = normalizeForMatch(want);
+  return !!whole && whole === normalizeForMatch(found);
+}
+
+const EDITION_ASIDES = new Set(['deluxe', 'expanded', 'remastered', 'remaster', 'edition', 'repackage', 'bonus', 'single', 'ep', 'ost']);
+
+/**
+ * Both titles of "밤편지 (Through the Night)": an aside in another script than
+ * the title is its translation, unless it names a take, a singer or an edition.
+ */
+function translatedTitles(raw: string): string[] {
+  const outside = withoutAsides(raw);
+  const full = normalizeForMatch(raw);
+  if (outside === full) return [];
+  const { versions, voices } = parseTitle(raw);
+  if (versions.size || voices.size || full.split(' ').some((word) => EDITION_ASIDES.has(word))) return [];
+  const halves = scriptHalves(full);
+  return halves.includes(outside) ? halves : [];
+}
+
+/** Whether two titles, or two albums, are the same. One made of symbols only has to be printed the same: "?" is not "=". */
+function sameName(a: string, b: string): boolean {
+  const x = normalizeForMatch(a);
+  const y = normalizeForMatch(b);
+  if (!x && !y) {
+    const printed = normalizeMusicText(a).trim();
+    return !!printed && printed === normalizeMusicText(b).trim();
+  }
+  if (!x || !y) return false;
+  return x === y || translatedTitles(a).includes(y) || translatedTitles(b).includes(x);
+}
+
+/** Whether one name is part of the other. A name with no letters is part of nothing. */
+function overlaps(a: string, b: string): boolean {
+  const x = normalizeForMatch(a);
+  const y = normalizeForMatch(b);
+  return !!x && !!y && (x.includes(y) || y.includes(x));
 }
 
 /**
  * Whether a found clip belongs to what was asked (CanvasArtwork.matches): title
- * and artists exact once folded; the album only when both sides know it.
+ * and artists the same once folded; the album only when both sides know it.
  */
 export function matches(
   found: { title: string | null; artist: string | null; album: string | null },
@@ -213,12 +288,9 @@ export function matches(
   wantArtist: string,
   wantAlbum: string | null,
 ): boolean {
-  const titleOk = found.title === null || !wantTitle.trim() || normalizeForMatch(found.title) === normalizeForMatch(wantTitle);
-  const wanted = splitArtists(wantArtist);
-  const ours = splitArtists(found.artist ?? '');
-  const artistOk =
-    found.artist === null || !wantArtist.trim() || (wanted.length > 0 && ours.length > 0 && wanted.every((w) => ours.includes(w)));
-  const albumOk = !found.album?.trim() || !wantAlbum?.trim() || normalizeForMatch(found.album) === normalizeForMatch(wantAlbum);
+  const titleOk = found.title === null || !wantTitle.trim() || sameName(found.title, wantTitle);
+  const artistOk = found.artist === null || !wantArtist.trim() || artistsMatch(wantArtist, found.artist);
+  const albumOk = !found.album?.trim() || !wantAlbum?.trim() || sameName(found.album, wantAlbum);
   return titleOk && artistOk && albumOk;
 }
 
@@ -237,24 +309,18 @@ export function score(hit: Json, title: string, artist: string, album: string | 
 
   if (isCompilation(hitName) || isCompilation(hitAlbum)) return null;
 
-  const wanted = splitArtists(artist);
-  const credited = splitArtists(hitArtist);
-  if (!wanted.length || !credited.length) return null;
-  if (!wanted.every((want) => credited.includes(want))) return null;
+  // GRIFFIN: the same rules as `matches`, or a translated title would be dropped before it gets there
+  if (!artistsMatch(artist, hitArtist)) return null;
 
   let total = 10;
-  const wantTitle = normalizeForMatch(title);
-  const hitTitle = normalizeForMatch(hitName);
-  if (hitTitle === wantTitle) total += 15;
-  else if (hitTitle.includes(wantTitle) || wantTitle.includes(hitTitle)) total += 7;
+  if (sameName(hitName, title)) total += 15;
+  else if (overlaps(hitName, title)) total += 7;
   // Same artist, different song: exactly the mismatch that has to be kept out.
   else total -= 10;
 
   if (album && hitAlbum) {
-    const wantAlbum = normalizeForMatch(album);
-    const gotAlbum = normalizeForMatch(hitAlbum);
-    if (gotAlbum === wantAlbum) total += 20;
-    else if (gotAlbum.includes(wantAlbum) || wantAlbum.includes(gotAlbum)) total += 10;
+    if (sameName(hitAlbum, album)) total += 20;
+    else if (overlaps(hitAlbum, album)) total += 10;
   }
 
   // A "(Deluxe)" or "(Remastered)" on one side only is a different master, and often a different clip.
