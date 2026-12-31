@@ -490,6 +490,78 @@ describe('QobuzProvider', () => {
     ]);
   });
 
+  // The broker states a format id (`quality_label`) and no bit depth or sample rate. The same table is
+  // held against the Android app in its `QobuzStreamFormatTest`.
+  describe('Qobuz stream resolution', () => {
+    type Answer = Record<string, unknown>;
+    const flac = (bitDepth: number | null, sampleRateHz: number | null) => ({ codec: 'flac', kbps: null, bitDepth, sampleRateHz });
+
+    function qobuzWith(bits: number | null, khz: number | null, answer: Answer) {
+      const fetchMock = vi.fn<ZarzFetch>(async (url) => {
+        if (url.includes('/v2/qbz/track/search')) {
+          const row = {
+            id: 1, title: 'Midnight City', duration: 243, streamable: true, performer: { name: 'M83' },
+            ...(bits === null ? {} : { maximum_bit_depth: bits }),
+            ...(khz === null ? {} : { maximum_sampling_rate: khz }),
+          };
+          return jsonResponse({ tracks: { items: [row] } });
+        }
+        if (url.endsWith('/tickets')) return jsonResponse({ ticket: 't' });
+        return jsonResponse({ success: true, download_url: 'https://cdn.qobuz.test/1.flac', ...answer });
+      });
+      return new QobuzProvider({ session: verifiedSession('qobuz-web@1.2.21', fetchMock), fetchImpl: fetchMock });
+    }
+
+    const label = (id: unknown): Answer => ({ quality_label: id });
+    const stated: Answer = { bit_depth: 24, sampling_rate: 44.1 };
+
+    it.each<[string, number | null, number | null, Answer, unknown]>([
+      // Each of these was seen from the broker, with a file header to match.
+      ['24/192', 24, 192, label('27'), flac(24, 192_000)],
+      ['24/176.4', 24, 176.4, label('27'), flac(24, 176_400)],
+      ['24/96', 24, 96, label('7'), flac(24, 96_000)],
+      ['24/88.2', 24, 88.2, label('7'), flac(24, 88_200)],
+      ['24/48', 24, 48, label('7'), flac(24, 48_000)],
+      ['24/44.1', 24, 44.1, label('7'), flac(24, 44_100)],
+      ['16/44.1', 16, 44.1, label('6'), flac(16, 44_100)],
+      ['a label that is a number', 24, 96, label(7), flac(24, 96_000)],
+      ['a nested answer', 24, 96, { data: label('7') }, flac(24, 96_000)],
+      // The search cannot raise a label.
+      ['a cd copy of a hi-res track', 24, 96, label('6'), flac(16, 44_100)],
+      ['a cd copy, depth unsaid', null, 96, label('6'), flac(16, 44_100)],
+      ['7 stops at 96 kHz', 24, 192, label('7'), flac(24, 96_000)],
+      ['7 stops in the same rate family', 24, 176.4, label('7'), flac(24, 88_200)],
+      // A label never makes a 16-bit track 24-bit.
+      ['16-bit under 27', 16, 44.1, label('27'), flac(16, 44_100)],
+      ['16-bit under 7', 16, 44.1, label('7'), flac(16, 44_100)],
+      ['16-bit under 27, rate unsaid', 16, null, label('27'), flac(16, 44_100)],
+      // Without the search's word only what the label guarantees is claimed.
+      ['6 alone', null, null, label('6'), flac(16, 44_100)],
+      ['7 alone', null, null, label('7'), flac(24, 44_100)],
+      ['27 alone', null, null, label('27'), flac(24, 96_000)],
+      ['7 with a depth alone', 24, null, label('7'), flac(24, 44_100)],
+      ['mp3', 24, 96, label('5'), { codec: 'mp3', kbps: 320, bitDepth: null, sampleRateHz: null }],
+      // Nothing known said, nothing claimed.
+      ['no label', 24, 96, {}, flac(null, null)],
+      ['a word for a label', 24, 96, label('hi-res-max'), flac(null, null)],
+      ['an unknown label', 24, 96, label('99'), flac(null, null)],
+      ['a null label', 24, 96, label(null), flac(null, null)],
+      // A stated depth and rate outrank the label.
+      ['stated under 27', 24, 192, { ...stated, ...label('27') }, flac(24, 44_100)],
+      ['stated over 6', 16, 44.1, { ...stated, ...label('6') }, flac(24, 44_100)],
+      ['a stated depth keeps no rate it does not fit', 24, 192, { bit_depth: 16, ...label('27') }, flac(16, null)],
+      ['empty fields are no statement', 24, 96, { bit_depth: 0, sampling_rate: null, ...label('7') }, flac(24, 96_000)],
+    ])('describes %s', async (_name, bits, khz, answer, expected) => {
+      const qobuz = qobuzWith(bits, khz, answer);
+      await qobuz.search('Midnight City M83', 10);
+      expect((await qobuz.stream('1'))?.format).toEqual(expected);
+    });
+
+    it('claims only what the label guarantees for a track it never searched', async () => {
+      expect((await qobuzWith(24, 192, label('7')).stream('1'))?.format).toEqual(flac(24, 44_100));
+    });
+  });
+
   it('distinguishes explicit=true, explicit=false, and missing explicit=null on Tidal search (P1-8)', async () => {
     const fetchMock = vi.fn<ZarzFetch>(async (url) => {
       if (url === 'https://auth.tidal.com/v1/oauth2/token') {

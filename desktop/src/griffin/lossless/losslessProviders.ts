@@ -792,6 +792,61 @@ export class TidalProvider extends BaseLosslessProvider {
   }
 }
 
+/** What a Qobuz format id promises: a depth, and the lowest and highest rate it is used for. */
+const QOBUZ_TIERS: Readonly<Record<string, { bits: number; lowestHz: number; highestHz: number }>> = {
+  '6': { bits: 16, lowestHz: 44_100, highestHz: 48_000 },
+  '7': { bits: 24, lowestHz: 44_100, highestHz: 96_000 },
+  '27': { bits: 24, lowestHz: 96_000, highestHz: 192_000 },
+};
+
+/** Best quality the catalogue advertises for a track. */
+type AdvertisedQuality = Pick<LosslessTrack, 'maxBitDepth' | 'maxSampleRateHz'>;
+
+/**
+ * What a Qobuz stream holds. The broker answers with the format id it served (`label`) and leaves
+ * `bitDepth` and `sampleRateHz` out; stated, they win. The id is a range, so `advertised`, the best
+ * the catalogue has of the track, narrows it. Neither may raise the other: a CD copy of a hi-res
+ * track is a CD copy, and an id above what the catalogue has makes nothing 24-bit. Where they leave
+ * a choice the lower figure is claimed, and an id not known here claims nothing.
+ */
+function qobuzFormat(
+  label: string,
+  bitDepth: number | null,
+  sampleRateHz: number | null,
+  advertised: AdvertisedQuality | undefined,
+): LosslessStreamFormat {
+  if (label === '5') return { codec: 'mp3', kbps: 320, bitDepth: null, sampleRateHz };
+  const tier = Object.hasOwn(QOBUZ_TIERS, label) ? QOBUZ_TIERS[label] : undefined;
+  if (!tier) return { codec: 'flac', kbps: null, bitDepth, sampleRateHz };
+  const mostBits = advertised?.maxBitDepth ?? tier.bits;
+  const mostHz = advertised?.maxSampleRateHz ?? null;
+  const bits = Math.min(tier.bits, mostBits);
+  let hz: number;
+  if (mostHz !== null && mostBits <= tier.bits && mostHz <= tier.highestHz) hz = mostHz;
+  else if (bits < 24) hz = 44_100;
+  else if (mostHz === null) hz = tier.lowestHz;
+  else {
+    // Cut down to fit, a master stays in its own family: 192 kHz to 96, 176.4 to 88.2.
+    hz = mostHz;
+    while (hz > tier.highestHz) hz = Math.trunc(hz / 2);
+  }
+  return {
+    codec: 'flac',
+    kbps: null,
+    bitDepth: bitDepth ?? bits,
+    sampleRateHz: sampleRateHz ?? (bitDepth === null || bitDepth === bits ? hz : null),
+  };
+}
+
+/** Qobuz states a rate in kHz in most places and in Hz in some. */
+function hertzOrNull(stated: unknown): number | null {
+  const rate = floatOrNull(stated);
+  return rate !== null && rate > 0 ? Math.round(rate < 1000 ? rate * 1000 : rate) : null;
+}
+
+/** Search rows whose advertised quality is kept for `stream()`; well past what the renderer's own search cache holds. */
+const MAX_ADVERTISED = 4_096;
+
 /**
  * Built-in Qobuz Hi-Res lossless provider (`qobuz-web@1.2.21`).
  * Ported 1:1 from Griffin-Desktop `LosslessProviders.kt`.
@@ -803,6 +858,16 @@ export class QobuzProvider extends BaseLosslessProvider {
 
   private static readonly WIDGET_APP_ID = '735532640';
   private static readonly APP_ID = '798273057';
+
+  private readonly advertised = new Map<string, AdvertisedQuality>();
+
+  private remember({ id, maxBitDepth, maxSampleRateHz }: LosslessTrack): void {
+    this.advertised.delete(id);
+    if (maxBitDepth == null && maxSampleRateHz == null) return;
+    this.advertised.set(id, { maxBitDepth, maxSampleRateHz });
+    const oldest = this.advertised.size > MAX_ADVERTISED ? this.advertised.keys().next().value : undefined;
+    if (oldest !== undefined) this.advertised.delete(oldest);
+  }
 
   async search(query: string, limit = 10, opts?: ZarzCallOptions): Promise<LosslessTrack[]> {
     if (this.session.isRefused()) return [];
@@ -862,11 +927,7 @@ export class QobuzProvider extends BaseLosslessProvider {
 
       const rawBitDepth = intOrNull(track.maximum_bit_depth);
       const maxBitDepth = rawBitDepth !== null && rawBitDepth > 0 ? rawBitDepth : null;
-      const rawSampleRate = floatOrNull(track.maximum_sampling_rate);
-      const maxSampleRateHz =
-        rawSampleRate !== null && rawSampleRate > 0
-          ? Math.round(rawSampleRate < 1000 ? rawSampleRate * 1000 : rawSampleRate)
-          : null;
+      const maxSampleRateHz = hertzOrNull(track.maximum_sampling_rate);
 
       tracks.push({
         id,
@@ -880,6 +941,7 @@ export class QobuzProvider extends BaseLosslessProvider {
         ...(maxSampleRateHz !== null ? { maxSampleRateHz } : {}),
       });
     }
+    tracks.forEach((track) => this.remember(track));
     return tracks;
   }
 
@@ -915,19 +977,15 @@ export class QobuzProvider extends BaseLosslessProvider {
     }
     if (!url) return null;
 
-    const rawRate = floatOrNull(payload.sampling_rate ?? nested?.sampling_rate);
-    const sampleRateHz =
-      rawRate !== null && rawRate > 0 ? Math.round(rawRate < 1000 ? rawRate * 1000 : rawRate) : null;
-    const bitDepth = intOrNull(payload.bit_depth ?? nested?.bit_depth);
-
+    const statedBits = intOrNull(payload.bit_depth ?? nested?.bit_depth);
     return {
       url,
-      format: {
-        codec: 'flac',
-        kbps: null,
-        bitDepth,
-        sampleRateHz,
-      },
+      format: qobuzFormat(
+        (str(payload, 'quality_label') || str(nested, 'quality_label')).trim(),
+        statedBits !== null && statedBits > 0 ? statedBits : null,
+        hertzOrNull(payload.sampling_rate ?? nested?.sampling_rate),
+        this.advertised.get(trackId),
+      ),
       transport: null,
     };
   }
