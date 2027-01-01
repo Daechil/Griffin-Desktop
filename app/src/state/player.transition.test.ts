@@ -20,6 +20,7 @@ const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
 const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
+const otherVersionOf = vi.hoisted(() => vi.fn());
 const lookupLyrics = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null));
 
 vi.mock('@/playback/youtube/engine', () => ({
@@ -50,6 +51,7 @@ vi.mock('@/data/music/api', () => ({
     return (radio.answer = deferred()).promise;
   },
 }));
+vi.mock('@/playback/versionSwitch', async (original) => ({ ...(await original<typeof import('@/playback/versionSwitch')>()), otherVersionOf }));
 vi.mock('@/lyrics/repository', () => ({ lookupLyrics }));
 vi.mock('@/playback/automix', () => ({
   analyzer: {},
@@ -66,7 +68,8 @@ vi.mock('@/playback/automix', () => ({
   },
 }));
 
-const { clearUnplayablePrefetch, connectPlayer, isCrossfading, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
+const { clearUnplayablePrefetch, connectPlayer, convertVersion, isCrossfading, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
+const { useVersionSwitch } = await import('@/playback/versionSwitch');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
   videoId,
@@ -1534,6 +1537,122 @@ describe('the playing song’s other source', () => {
     await vi.waitFor(() => expect(automix.host!.next()).toMatchObject({ videoId: 'b' }), 4000);
     void automix.host!.loadBack('b');
     expect((await loading('b')).options).toMatchObject({ prefetch: true, allowExclusive: false, preferAddonWaitMs: 10_000 });
+  });
+});
+
+describe('Convert to Audio', () => {
+  const stream = { sourceName: 'Tidal', format: { codec: 'flac' } };
+  /** Plays the video a, with b next; its song is a-song. */
+  async function playVideo() {
+    useVersionSwitch.setState({ switching: null, missing: [] });
+    const audio = await playList('a', 'b');
+    otherVersionOf.mockReset().mockResolvedValue({ track: track('a-song'), isVideo: false, map: null });
+    const deck = engines.find((e) => e.audio === audio)!;
+    const other = engines.find((e) => e.audio !== audio)!;
+    Object.defineProperty(other.audio, 'currentTime', { value: 98, writable: true, configurable: true });
+    return { deck, other };
+  }
+  /** The same, while its lossless source is being swapped in; [arrive] lets that finish. */
+  async function playVideoMidSwap() {
+    const { deck, other } = await playVideo();
+    const copy = deferred<object>();
+    Object.assign(other, { loadAddonStream: () => copy.promise });
+    const merge = deck.onMergeSource!('a', {}, stream);
+    return {
+      merge,
+      arrive: () => copy.resolve({ videoId: 'a', title: 'a', author: '', durationSec: 100, thumbnails: [], client: 'Tidal', format: '', stream: {}, loudnessDb: null }),
+    };
+  }
+  const asked = () => loads.filter((l) => l.videoId === 'a-song').length;
+
+  it('happens once the source swap under way has finished', async () => {
+    const { merge, arrive } = await playVideoMidSwap();
+    const converted = convertVersion();
+    await settle();
+    expect(asked()).toBe(0);
+    arrive();
+    expect(await merge).toBe('merged');
+    await vi.waitFor(() => expect(asked()).toBe(1), 4000);
+    (await loading('a-song')).answer();
+    expect(await converted).toBe('converted');
+    expect(playing()).toBe('a-song');
+  });
+
+  it('is called off when the song changes while it waits', async () => {
+    await playVideoMidSwap();
+    const converted = convertVersion();
+    await settle();
+    usePlayer.getState().next();
+    expect(await converted).toBe('cancelled');
+    expect(asked()).toBe(0);
+  });
+
+  it('says so when the other change takes longer than 10 seconds', async () => {
+    await playVideoMidSwap();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let result: string | null = null;
+      void convertVersion().then((r) => (result = r));
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(result).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(result).toBe('busy');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(asked()).toBe(0);
+    expect(playing()).toBe('a');
+  });
+
+  it('never breaks into AutoMix’s blend', async () => {
+    await playVideo();
+    usePlayer.setState({ automix: true });
+    await karaokeRoute();
+    automix.dj.mixing = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const converted = convertVersion();
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(await converted).toBe('busy');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(automix.dj.mixing).toBe(true);
+    expect(asked()).toBe(0);
+  });
+
+  it('runs once when pressed twice', async () => {
+    const { arrive } = await playVideoMidSwap();
+    const first = convertVersion();
+    await settle();
+    expect(await convertVersion()).toBe('busy');
+    arrive();
+    await vi.waitFor(() => expect(asked()).toBe(1), 4000);
+    (await loading('a-song')).answer();
+    expect(await first).toBe('converted');
+    expect(otherVersionOf).toHaveBeenCalledTimes(1);
+    expect(asked()).toBe(0);
+  });
+
+  it('tells a video without a song from a switch that failed', async () => {
+    await playVideo();
+    otherVersionOf.mockResolvedValueOnce(null);
+    expect(await convertVersion()).toBe('missing');
+    otherVersionOf.mockRejectedValueOnce(new Error('offline'));
+    expect(await convertVersion()).toBe('failed');
+    const converted = convertVersion();
+    (await loading('a-song')).fail();
+    expect(await converted).toBe('failed');
+    expect(playing()).toBe('a');
+  });
+
+  it('does not call it a failure when another song was picked while it loaded', async () => {
+    await playVideo();
+    const converted = convertVersion();
+    const load = await loading('a-song');
+    usePlayer.getState().next();
+    load.fail();
+    expect(await converted).toBe('cancelled');
   });
 });
 

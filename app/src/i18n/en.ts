@@ -562,6 +562,8 @@ export const en = {
   'trackMenu.noVideoVersion': 'No Video Version',
   'trackMenu.convertToAudio': 'Convert to Audio',
   'trackMenu.convertToVideo': 'Convert to Video',
+  'trackMenu.convertBusyToast': 'Another switch is still running. Try again shortly',
+  'trackMenu.convertFailedToast': 'Couldn’t switch. Try again shortly',
   'trackMenu.copiedLogLines': 'Copied {count} log lines',
   'trackMenu.copiedLogLineOne': 'Copied 1 log line',
   'trackMenu.downloadFailed': 'Download failed',

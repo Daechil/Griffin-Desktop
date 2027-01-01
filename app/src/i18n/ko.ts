@@ -564,6 +564,8 @@ export const ko: Record<I18nKey, string> = {
   'trackMenu.noVideoVersion': '동영상 버전 없음',
   'trackMenu.convertToAudio': '오디오로 전환',
   'trackMenu.convertToVideo': '동영상으로 전환',
+  'trackMenu.convertBusyToast': '다른 전환이 아직 끝나지 않았어요. 잠시 뒤 다시 시도해 주세요',
+  'trackMenu.convertFailedToast': '전환하지 못했어요. 잠시 뒤 다시 시도해 주세요',
   'trackMenu.copiedLogLines': '로그 {count}줄을 복사했어요',
   'trackMenu.copiedLogLineOne': '로그 1줄을 복사했어요',
   'trackMenu.downloadFailed': '다운로드 실패',

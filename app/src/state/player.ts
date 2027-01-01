@@ -2273,6 +2273,15 @@ function maybeCrossfade() {
 
 /** How long the two cuts overlap when one replaces the other (the phone's smoothSwapCurrentTrackVersion). */
 const VERSION_FADE_MS = 1000;
+/** GRIFFIN: how long a switch waits for the blend or source swap that holds the spare deck. */
+const VERSION_WAIT_MS = 10_000;
+const VERSION_POLL_MS = 100;
+
+/**
+ * GRIFFIN: what came of asking for the other cut. 'busy' is another change still under way, 'cancelled' a song, a
+ * party or a phone that came in between: nothing to tell anyone about.
+ */
+export type VersionSwitchResult = 'converted' | 'missing' | 'busy' | 'cancelled' | 'failed';
 
 /**
  * Convert to Audio / Convert to Video: the song in front swapped for its other
@@ -2282,45 +2291,60 @@ const VERSION_FADE_MS = 1000;
  * queue entry keeps its place and id; only its track changes.
  *
  * Not in a Listen Together party (which cut to hear is a local choice, and the
- * party plays one track for everyone), and not while a crossfade or Automix
- * blend is using the spare deck.
+ * party plays one track for everyone). A crossfade, source swap or Automix
+ * blend using the spare deck is waited for, never cut short.
  */
-export async function convertVersion(): Promise<void> {
+export async function convertVersion(): Promise<VersionSwitchResult> {
   const { queue, index } = usePlayer.getState();
   const entry = queue[index];
   // GRIFFIN: built-in `lossless:` tracks have no YouTube video cut to convert to (P2-8)
-  if (!entry || !decks || inParty() || isAddonKey(entry.track.videoId)) return;
+  if (!entry || !decks || inParty() || isAddonKey(entry.track.videoId)) return 'cancelled';
   const { hasExplicitConflict, otherVersionOf, markMissing, useVersionSwitch } = await import('@/playback/versionSwitch');
-  if (useVersionSwitch.getState().switching) return;
-  const stillHere = () => usePlayer.getState().queue[usePlayer.getState().index]?.entryId === entry.entryId;
+  if (useVersionSwitch.getState().switching) return 'busy';
+  /** The entry as it is now, while it is still the one in front with the cut that was asked about. */
+  const current = () => {
+    const state = usePlayer.getState();
+    const now = state.queue[state.index];
+    return decks && !inParty() && !isRemote() && now?.entryId === entry.entryId && now.track.videoId === entry.track.videoId ? now : null;
+  };
   useVersionSwitch.setState({ switching: entry.track.videoId });
   try {
     const other = await otherVersionOf(entry.track);
-    if (!stillHere()) return;
-    if (!other) {
-      markMissing(entry.track.videoId);
-      return;
+    const giveUpAt = Date.now() + VERSION_WAIT_MS;
+    while (current() && other && spareDeckTaken()) {
+      if (Date.now() >= giveUpAt) {
+        trackLog.d('version switch given up: another change still has the other deck', entry.track.videoId);
+        return 'busy';
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, VERSION_POLL_MS));
     }
-    const latestEntry = usePlayer.getState().queue[usePlayer.getState().index];
-    if (!latestEntry || latestEntry.entryId !== entry.entryId) return;
-    if (hasExplicitConflict(latestEntry.track.explicit, other.track.explicit)) {
+    const latestEntry = current();
+    if (!latestEntry) return 'cancelled';
+    if (!other || hasExplicitConflict(latestEntry.track.explicit, other.track.explicit)) {
       markMissing(entry.track.videoId);
-      return;
+      return 'missing';
     }
-    await swapVersion(latestEntry, other.track, other.map, other.isVideo);
+    return await swapVersion(latestEntry, other.track, other.map, other.isVideo);
   } catch (error) {
+    if (!current()) return 'cancelled';
     trackLog.w(`version switch failed: ${error instanceof Error ? error.message : String(error)}`, entry.track.videoId);
+    return 'failed';
   } finally {
     useVersionSwitch.setState({ switching: null });
   }
 }
 
-async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: number): number } | null, targetIsVideo: boolean) {
-  if (!decks || isRemote()) return;
-  if (fade || graph?.dj.mixing || mixLoaded) {
-    trackLog.d('version switch skipped: a blend is using the other deck', entry.track.videoId);
-    return;
-  }
+/** GRIFFIN: whether a fade, a source swap or AutoMix has the deck behind. */
+const spareDeckTaken = () => Boolean(fade || graph?.dj.mixing || mixLoaded);
+
+/** [convertVersion]'s change of deck, once nothing else has the spare one. Throws when the other cut doesn't load. */
+async function swapVersion(
+  entry: QueueEntry,
+  target: Track,
+  map: { map(ms: number): number } | null,
+  targetIsVideo: boolean,
+): Promise<'converted' | 'cancelled'> {
+  if (!decks) return 'cancelled';
   const front = decks[active]!;
   const back = decks[1 - active]!;
   cancelNextPrefetch(false);
@@ -2344,15 +2368,15 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
     // A music video is heard for its own audio, so no addon stands in for it.
     track = await back.engine.load(target.videoId, { startSec, autoplay: wasPlaying, meta: metaOf(target), isVideo: targetIsVideo });
   } catch (error) {
-    if (fade?.token === token) {
-      fade = null;
-      back.gain = 1;
-      void back.engine.stop().catch(() => {});
-      applyVolumes();
-    }
+    // GRIFFIN: a seek, a pick or a party ended the switch, and with it the load.
+    if (fade?.token !== token) return 'cancelled';
+    fade = null;
+    back.gain = 1;
+    void back.engine.stop().catch(() => {});
+    applyVolumes();
     throw error;
   }
-  if (!fade || fade.token !== token || !decks) return;
+  if (!fade || fade.token !== token || !decks) return 'cancelled';
   // This cut played on while that one loaded: land on where it is now.
   if (wasPlaying) back.audio.currentTime = landing();
   fade.pending = false;
@@ -2380,7 +2404,10 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
     applyVolumes();
     syncNextPrefetch();
   };
-  if (!wasPlaying) return finish();
+  if (!wasPlaying) {
+    finish();
+    return 'converted';
+  }
   const started = performance.now();
   const step = () => {
     if (!fade || fade.token !== token) return;
@@ -2392,6 +2419,7 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
     else finish();
   };
   step();
+  return 'converted';
 }
 
 // ---- Seamless Source Upgrade Merger (Equal-Power Crossfade) ---------------------------

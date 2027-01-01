@@ -371,6 +371,13 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
     // GRIFFIN: found, and swapped in after AutoMix's blend: neither a failure nor done yet.
     else if (upgraded !== 'deferred') toast(t('trackMenu.nothingToUpgrade'));
   };
+  // GRIFFIN: a switch that didn't happen says so; one without another cut shows in the row itself.
+  const convert = async () => {
+    onClose();
+    const result = await convertVersion();
+    if (result === 'busy') toast(t('trackMenu.convertBusyToast'));
+    else if (result === 'failed') toast(t('trackMenu.convertFailedToast'));
+  };
 
   return (
     <>
@@ -405,7 +412,7 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
         <MenuItem
           icon={switching ? <PillLoader size={17} /> : isVideo ? <MusicNoteIcon size={17} /> : <VideoIcon size={17} />}
           disabled={versions.isPending || switching || missing}
-          onSelect={() => (onClose(), void convertVersion())}
+          onSelect={() => void convert()}
         >
           {switching
             ? t('trackMenu.converting')
