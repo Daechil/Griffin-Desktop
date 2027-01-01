@@ -164,6 +164,36 @@ const openCard = async (name: 'claude' | 'gemini') => {
 };
 const settings = () => useGriffinTranslationSettings.getState();
 
+describe('a guide window closed from the keyboard', () => {
+  const over = { state: 'done', closedTips: [], aiAsked: false, aiSkipped: false };
+  const opener = (run: () => void) => <button onClick={run}>여는 버튼</button>;
+
+  it.each<[string, string, () => void]>([
+    ['the key guide', '[data-key-guide]', () => useGuide.getState().openKeyGuide('claude')],
+    ['the choice of AI', '[data-ai-chooser]', () => useGuide.getState().setChooser(true)],
+  ])('puts the keyboard back on the button that opened %s', async (_, shown, open) => {
+    await start(over, opener(open));
+    button('여는 버튼')!.focus();
+    await click('여는 버튼');
+    expect(document.querySelector(shown)!.contains(document.activeElement)).toBe(true);
+    await key('Escape');
+    expect(document.querySelector(shown)).toBeNull();
+    expect(document.activeElement).toBe(button('여는 버튼'));
+  });
+
+  it('puts it back inside the guide the key guide was opened from', async () => {
+    await start();
+    await toPage(3);
+    await openCard('claude');
+    button('키 만드는 법')!.focus();
+    await click('키 만드는 법');
+    expect(document.activeElement?.textContent).toBe('닫기');
+    await key('Escape');
+    expect(title()).toBe('더 자연스러운 번역 (AI, 선택)');
+    expect(document.activeElement).toBe(button('키 만드는 법'));
+  });
+});
+
 describe('the first-run guide', () => {
   it('opens by itself the first time, and never for someone already using the app', async () => {
     await start();

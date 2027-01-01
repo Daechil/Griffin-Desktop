@@ -159,6 +159,32 @@ describe('the choice of places', () => {
     }
   });
 
+  it.each([
+    ['endless', Infinity],
+    ['far past the end', 1e12],
+  ])('is the same with a damaged time, %s, after the real ones', (_, damaged) => {
+    const t = even(200);
+    const phraseStartsSec = [...t.phraseStartsSec, damaged];
+    expect(placeWindows({ ...t, phraseStartsSec }, 200)).toEqual(placeWindows(t, 200));
+  });
+
+  it.each<[string, number[]]>([
+    ['before the song', [-Infinity, -30, -0.5]],
+    // The windows tried start on 0, 1, 2 …, and the last on 196.7.
+    ['on a window’s edge, or twice over', [0, 7, 7, 43.3, 50, 50.3, 50.3, 51, 196.7, 196.7, 240]],
+  ])('counts starts %s as the window itself does', (_, added) => {
+    const t = even(240);
+    const odd = { ...t, phraseStartsSec: [...added, ...t.phraseStartsSec].sort((a, b) => a - b) };
+    const counts = Array.from({ length: 198 }, (_, i) => phrasesAround(odd, Math.min(21.65 + i, 240 - 21.65), 43.3));
+    const [at] = placeWindows(odd, 240, 1);
+    expect(phrasesAround(odd, at!, 43.3)).toBe(Math.max(...counts));
+    expect(Math.round(at! - 21.65)).toBe(counts.indexOf(Math.max(...counts)));
+  });
+
+  it('is nowhere without a phrase', () => {
+    expect(placeWindows({ ...even(240), phraseStartsSec: [] }, 240)).toEqual([]);
+  });
+
   /** [array], adding to [count] whenever one of its items is read. */
   const counted = <T extends object>(array: T, count: { reads: number }): T =>
     new Proxy(array, {

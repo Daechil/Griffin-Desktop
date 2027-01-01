@@ -2306,7 +2306,7 @@ export async function convertVersion(): Promise<VersionSwitchResult> {
   const { queue, index } = usePlayer.getState();
   const entry = queue[index];
   // GRIFFIN: built-in `lossless:` tracks have no YouTube video cut to convert to (P2-8)
-  if (!entry || !decks || inParty() || isAddonKey(entry.track.videoId)) return 'cancelled';
+  if (!entry || !decks || inParty() || isRemote() || isAddonKey(entry.track.videoId)) return 'cancelled';
   const { hasExplicitConflict, otherVersionOf, markMissing, useVersionSwitch } = await import('@/playback/versionSwitch');
   if (useVersionSwitch.getState().switching) return 'busy';
   /** The entry as it is now, while it is still the one in front with the cut that was asked about. */

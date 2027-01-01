@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
 import { useT } from '@/i18n';
 import { useUi } from '@/state/ui';
+import { refreshAiKeys, useAiKeys } from './aiKeys';
 import { TIP_IDS, type TipId } from './firstRun';
 import { useGuide } from './guideStore';
 import { useOtherWindowOpen } from './otherWindow';
@@ -35,10 +36,14 @@ useGuide.subscribe((s, before) => {
   if (s.closedTips !== before.closedTips) settle();
 });
 
-/** "Show screen tips again": all of them, as if the app had just started. */
-export function showTipsAgain(): void {
+/** "Show screen tips again": all of them, as if the app had just started; the word on AI too, for someone without a key. */
+export async function showTipsAgain(): Promise<void> {
   useTips.setState({ seen: [], active: null });
   useGuide.getState().resetTips();
+  // Nothing may have asked yet this session which keys there are.
+  await refreshAiKeys();
+  const { claude, gemini } = useAiKeys.getState();
+  if (!claude && !gemini) useGuide.getState().withoutKey();
 }
 
 /** For tests: what a restart does to the count. */
@@ -163,7 +168,9 @@ export function useLyricsTip({ furigana, full }: { furigana: boolean; full: bool
 
   const id = visit.current;
   const fullScreen = useUi((s) => s.fullScreen);
-  const showing = useTips((s) => s.active === id) && id !== null && !closed.includes(id) && full === fullScreen;
+  const busy = useOtherWindowOpen();
+  const guiding = useGuide((s) => s.phase !== 'closed');
+  const showing = useTips((s) => s.active === id) && id !== null && !closed.includes(id) && full === fullScreen && !busy && !guiding;
   if (!id) return { id: null, tip: null };
   const place = 'absolute bottom-full left-1/2 z-10 mb-2 w-[260px] -translate-x-1/2';
   return {

@@ -45,17 +45,15 @@ export function phrasesAround(target: Target, centerSec: number, windowSec: numb
 }
 
 /** How many phrases start before a moment, without going through them all each time: asked for every second of the song. */
-function startsBefore({ phraseStartsSec }: Target): (sec: number) => number {
-  /** By whole second, how many start before it. */
-  const bySecond: number[] = [];
-  phraseStartsSec.forEach((s, i) => {
-    while (bySecond.length <= s) bySecond.push(i);
-  });
-  return (sec) => {
-    let before = sec < 0 ? 0 : (bySecond[Math.floor(sec)] ?? phraseStartsSec.length);
-    while (phraseStartsSec[before]! < sec) before++;
-    return before;
-  };
+function startsBefore({ phraseStartsSec }: Target, sec: number): number {
+  let low = 0;
+  let high = phraseStartsSec.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (phraseStartsSec[middle]! < sec) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 /** The same for one place after another, or 0 where the lyrics around it are too few or too full to be told apart. */
@@ -65,13 +63,12 @@ function usefulPhrases(target: Target, windowSec: number): (centerSec: number) =
   for (let f = 0; f < target.frames; f++) sungBefore[f + 1] = sungBefore[f]! + target.sung[f]!;
   const inSong = (frame: number) => Math.min(target.frames, Math.max(0, frame));
   const length = frameOf(windowSec);
-  const phrasesBefore = startsBefore(target);
   return (centerSec) => {
     const fromSec = centerSec - windowSec / 2;
     const from = frameOf(fromSec);
     const share = (sungBefore[inSong(from + length)]! - sungBefore[inSong(from)]!) / length;
     if (share < SUNG_SHARE_MIN || share > SUNG_SHARE_MAX) return 0;
-    const phrases = phrasesBefore(fromSec + windowSec) - phrasesBefore(fromSec);
+    const phrases = startsBefore(target, fromSec + windowSec) - startsBefore(target, fromSec);
     return phrases < MIN_PHRASES ? 0 : phrases;
   };
 }

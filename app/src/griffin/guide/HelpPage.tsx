@@ -53,7 +53,7 @@ export default function HelpPage() {
             Icon={Lightbulb}
             label={t('help.tipsAgain')}
             onClick={() => {
-              showTipsAgain();
+              void showTipsAgain();
               toast(t('help.tipsAgainDone'));
             }}
           />

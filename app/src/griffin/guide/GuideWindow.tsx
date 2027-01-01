@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { trapTab, useModalLayer } from '@/components/modalLayer';
 
@@ -45,13 +45,14 @@ export function GuideWindow({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, isTop]);
 
-  // Back to where the keyboard was.
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    return () => {
+  // Back to where the keyboard was: asked while drawing, as a button with autoFocus has it before any effect runs.
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
+  useEffect(
+    () => () => {
       if (before?.isConnected) before.focus({ preventScroll: true });
-    };
-  }, []);
+    },
+    [before],
+  );
 
   return createPortal(
     <div

@@ -29,6 +29,7 @@ interface GuideStore extends GuideRecord {
   finish: (hasKey: boolean) => void;
   askedAboutAi: () => void;
   keySaved: () => void;
+  withoutKey: () => void;
   openKeyGuide: (provider: AiProviderId) => void;
   closeKeyGuide: () => void;
   setChooser: (open: boolean) => void;
@@ -83,6 +84,7 @@ export const useGuide = create<GuideStore>()((set, get) => {
     },
     askedAboutAi: () => keep({ aiAsked: true }),
     keySaved: () => keep({ aiSkipped: false }),
+    withoutKey: () => keep({ aiSkipped: true }),
     openKeyGuide: (keyGuide) => set({ keyGuide }),
     closeKeyGuide: () => set({ keyGuide: null }),
     setChooser: (chooser) => set({ chooser }),

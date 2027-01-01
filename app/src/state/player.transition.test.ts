@@ -1634,6 +1634,13 @@ describe('Switch to audio', () => {
     expect(asked()).toBe(0);
   });
 
+  it('is not even looked for while a phone plays', async () => {
+    await playVideo();
+    setRemoteHooks({ active: () => true } as never);
+    expect(await convertVersion()).toBe('cancelled');
+    expect(otherVersionOf).not.toHaveBeenCalled();
+  });
+
   it('tells a video without a song from a switch that failed', async () => {
     await playVideo();
     otherVersionOf.mockResolvedValueOnce(null);

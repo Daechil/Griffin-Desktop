@@ -8,7 +8,8 @@ import { useGriffinLossless } from '@/griffin/lossless/losslessStore';
 import { useUi } from '@/state/ui';
 import { GUIDE_KEY, TIP_IDS, type TipId } from './firstRun';
 import { adoptFirstRun, resetGuideForTests, useGuide } from './guideStore';
-import { resetTipsForTests, Tip, useLyricsTip } from './tips';
+import { useAiKeys } from './aiKeys';
+import { resetTipsForTests, showTipsAgain, Tip, useLyricsTip } from './tips';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -206,5 +207,35 @@ describe('the lyrics buttons’ tips', () => {
     listener(['lyrics_translate', 'lyrics_reading'], false);
     reopen(<Lyrics />);
     expect(shown()).toEqual([]);
+  });
+
+  it.each<[string, () => void, () => void]>([
+    ['the update window', () => useUpdateDialog.setState({ open: true }), () => useUpdateDialog.setState({ open: false })],
+    ['a settings window', () => useUi.getState().pushModalDepth(), () => useUi.getState().popModalDepth()],
+    ['the first-run guide', () => useGuide.setState({ phase: 'open' }), () => useGuide.setState({ phase: 'closed' })],
+  ])('leave their button unmarked while %s hides them', (_, open, close) => {
+    render(<Lyrics />);
+    expect(marked()).toBe('lyrics_translate');
+    act(open);
+    expect(shown()).toEqual([]);
+    expect(marked()).toBe('');
+    act(close);
+    expect(shown()).toEqual(['lyrics_translate']);
+    expect(marked()).toBe('lyrics_translate');
+  });
+
+  it.each([
+    ['offer an AI again', 'without any key', { claude: false, gemini: false }, ['lyrics_ai']],
+    ['leave AI alone', 'with a key', { claude: false, gemini: true }, []],
+  ])('%s when asked for once more %s', async (_, __, keys, expected) => {
+    listener(TIP_IDS);
+    useAiKeys.setState(keys);
+    await act(async () => showTipsAgain());
+    act(() => {
+      useGuide.getState().closeTip('lyrics_translate');
+      useGuide.getState().closeTip('lyrics_reading');
+    });
+    render(<Lyrics />);
+    expect(shown()).toEqual(expected);
   });
 });
