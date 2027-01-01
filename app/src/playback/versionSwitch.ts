@@ -291,6 +291,9 @@ const artistLine = (track: Track) => track.artists.map((a) => a.name).join(', ')
  * The other cut of [track]: YouTube's pair, else the best search match
  * (resolveAudio / resolveVideo). Null when there is none. A searched pair has
  * no time map: the switch keeps the position.
+ *
+ * GRIFFIN: throws when nothing was found and a search failed. That says nothing
+ * about the track, and null would have it marked as having no other cut.
  */
 export async function otherVersionOf(track: Track): Promise<{ track: Track; isVideo: boolean; map: VersionTimeMap | null } | null> {
   const info = await versionsOf(track);
@@ -316,11 +319,17 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
     title: track.title,
     artist,
     durationSec: null,
+    // GRIFFIN: only an "Artist (Alias) - Title" upload is held to its length (TitleParts.needsRuntime)
+    uploadSec: track.durationSec ?? info.self?.durationSec ?? null,
     isVideo: info.isVideo,
     isExplicit: targetExplicit,
   };
+  let searchFailed = false;
   for (const query of queries(target)) {
-    const found = await (wantVideo ? searchVideos(query) : searchSongs(query)).catch(() => [] as Track[]);
+    const found = await (wantVideo ? searchVideos(query) : searchSongs(query)).catch(() => {
+      searchFailed = true;
+      return [] as Track[];
+    });
     // Apply per-videoId confirmed explicit flags so a previously rejected candidate cannot slip through without badges (P1-3).
     const resolvedFound = found.map((t) => withResolvedExplicit(t));
     const candidates = resolvedFound
@@ -340,6 +349,7 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
       return { track: { ...best.track, video: wantVideo }, isVideo: wantVideo, map: null };
     }
   }
+  if (searchFailed) throw new Error('version search failed');
   trackLog.w(`versions: no ${wantVideo ? 'video' : 'song'} version of '${track.title}'`, track.videoId);
   return null;
 }

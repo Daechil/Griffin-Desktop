@@ -925,6 +925,125 @@
       "target": { "title": "Lemon", "artist": "米津玄師", "durationSec": 200 },
       "candidate": { "title": "Lemon", "artist": "Kenshi Yonezu", "durationSec": 200, "album": null },
       "expectedMatch": false
+    },
+    {
+      "id": "official-quoted-curly",
+      "name": "Artist (Alias) ‘Title’ (Official Audio) matches the song",
+      "target": { "title": "ISEGYE IDOL (이세계아이돌) ‘Smile For You’ (Official Audio)", "artist": "이세계아이돌", "isVideo": true },
+      "candidate": { "title": "Smile For You", "artist": "이세계아이돌", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "official-dash-alias",
+      "name": "Artist (Alias) - Title (Official Audio) matches the song of the same length",
+      "target": { "title": "Crush (크러쉬) - may i be your may (Official Audio)", "artist": "크러쉬", "durationSec": 178, "isVideo": true },
+      "candidate": { "title": "may i be your may", "artist": "크러쉬", "durationSec": 178, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "official-dash-alias-latin",
+      "name": "A Hangul name before a Latin alias is the artist too",
+      "target": { "title": "크러쉬 (Crush) - 잊어버리지마 (Official Audio)", "artist": "Crush", "durationSec": 240, "isVideo": true },
+      "candidate": { "title": "잊어버리지마", "artist": "Crush", "durationSec": 240, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "official-quoted-straight",
+      "name": "Artist (Alias) 'Title' OFFICIAL AUDIO with no brackets on the label",
+      "target": { "title": "한동근 (Han Dong Geun) '이별을 축하해 (Without Me)' OFFICIAL AUDIO", "artist": "한동근", "isVideo": true },
+      "candidate": { "title": "이별을 축하해 (Without Me)", "artist": "한동근", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "official-dash-alias-no-space",
+      "name": "Artist(Alias) - Title[Official Audio] with no spaces at the brackets",
+      "target": { "title": "The Moody(더무디) - 너의 바다[Official Audio]", "artist": "더무디", "durationSec": 215, "isVideo": true },
+      "candidate": { "title": "너의 바다", "artist": "더무디", "durationSec": 215, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "official-quoted-mv",
+      "name": "Artist (Alias) 'Title' MV matches the song",
+      "target": { "title": "IU (아이유) 'Love wins all' MV", "artist": "아이유", "isVideo": true },
+      "candidate": { "title": "Love wins all", "artist": "아이유", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "official-dash-not-artist-titled-song",
+      "name": "An upload by Crush is not the song called Crush",
+      "target": { "title": "Crush (크러쉬) - may i be your may (Official Audio)", "artist": "크러쉬", "durationSec": 178, "isVideo": true },
+      "candidate": { "title": "Crush", "artist": "크러쉬", "durationSec": 178, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-dash-unknown-length",
+      "name": "Artist (Alias) - Title is not trusted without a length",
+      "target": { "title": "Crush (크러쉬) - may i be your may (Official Audio)", "artist": "크러쉬", "isVideo": true },
+      "candidate": { "title": "may i be your may", "artist": "크러쉬", "durationSec": 178, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-dash-title-artist-album",
+      "name": "Title (Artist) - Album is not the album's title song of another length",
+      "target": { "title": "Blueming (아이유) - Love poem (Official Audio)", "artist": "아이유", "durationSec": 217, "isVideo": true },
+      "candidate": { "title": "Love poem", "artist": "아이유", "durationSec": 258, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-dash-live",
+      "name": "A live upload is not the original",
+      "target": { "title": "Crush (크러쉬) - may i be your may (Live) [Official Video]", "artist": "크러쉬", "durationSec": 178, "isVideo": true },
+      "candidate": { "title": "may i be your may", "artist": "크러쉬", "durationSec": 178, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-dash-inst",
+      "name": "An instrumental upload is not the original",
+      "target": { "title": "Crush (크러쉬) - may i be your may (Inst.) Official Audio", "artist": "크러쉬", "durationSec": 178, "isVideo": true },
+      "candidate": { "title": "may i be your may", "artist": "크러쉬", "durationSec": 178, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-dash-cover",
+      "name": "A cover upload is not the original",
+      "target": { "title": "Crush (크러쉬) - Beautiful (Cover) Official Video", "artist": "크러쉬", "durationSec": 200, "isVideo": true },
+      "candidate": { "title": "Beautiful", "artist": "크러쉬", "durationSec": 200, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-quoted-live",
+      "name": "A quoted live title is not the original",
+      "target": { "title": "IU 'Through the Night' (Live)", "artist": "IU", "isVideo": true },
+      "candidate": { "title": "Through the Night", "artist": "IU", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "official-quoted-other-artist",
+      "name": "A quoted title is not another artist's song",
+      "target": { "title": "ISEGYE IDOL (이세계아이돌) ‘Smile For You’ (Official Audio)", "artist": "이세계아이돌", "isVideo": true },
+      "candidate": { "title": "Smile For You", "artist": "Other Singer", "durationSec": null, "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "artist-titled-song-kept",
+      "name": "A song named like its artist keeps its title",
+      "target": { "title": "Crush", "artist": "크러쉬" },
+      "candidate": { "title": "Crush", "artist": "크러쉬", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "title-artist-aside-kept",
+      "name": "Title (Artist) keeps its title",
+      "target": { "title": "Hello (아이유)", "artist": "아이유" },
+      "candidate": { "title": "Hello", "artist": "아이유", "durationSec": null, "album": null },
+      "expectedMatch": true
+    },
+    {
+      "id": "title-artist-album-kept",
+      "name": "Title (Artist) - Album keeps its title",
+      "target": { "title": "Blueming (아이유) - Love poem", "artist": "아이유" },
+      "candidate": { "title": "Blueming", "artist": "아이유", "durationSec": null, "album": null },
+      "expectedMatch": true
     }
   ],
   "sharesArtist": [

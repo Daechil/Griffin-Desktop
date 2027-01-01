@@ -63,6 +63,8 @@ export interface MatchTarget {
   isVideo?: boolean;
   // GRIFFIN: YouTube video ID for hl=en OriginalNames lookup
   videoId?: string | null;
+  // GRIFFIN: runtime of the upload itself, for when durationSec is left out; see TitleParts.needsRuntime
+  uploadSec?: number | null;
 }
 
 interface TitleParts {
@@ -72,6 +74,9 @@ interface TitleParts {
   context: Set<string>;
   voices: Set<string>; // GRIFFIN: whose version it is, as printed; must agree exactly
   wave: boolean; // GRIFFIN: a wave dash or a hyphen follows kana, where another listing may print ー: "ラ〜メン"
+  // GRIFFIN: "Name (Alias) - " was taken off as the artist. "Title (Artist) - Album" looks the same, so such a
+  // title only matches a row of the same length.
+  needsRuntime: boolean;
 }
 
 // ── Weights ─────────────────────────────────────────────────────────────
@@ -90,6 +95,8 @@ const CONTEXT_SHARED = 20;
 const DURATION_TIGHT_SEC = 3;
 export const DURATION_LIMIT_SEC = 30;
 const VIDEO_DURATION_LIMIT_SEC = 90;
+// GRIFFIN: how far an upload and its song may differ when the length is what tells them apart
+const UPLOAD_DRIFT_SEC = 10;
 const BRACKET_PASSES = 3;
 const DASH_PASSES = 3;
 
@@ -116,6 +123,11 @@ const ARTIST_SEPARATORS = new RegExp(ARTIST_SEPARATORS_SRC, 'u');
 // GRIFFIN: opening brackets are part of artist names like "(G)I-DLE" and "(여자)아이들"
 const OPENING_BRACKET = new RegExp(`(^\\s*|[(\\[]|${ARTIST_SEPARATORS_SRC})[(\\[]` + `([^()\\[\\]]*)[)\\]]`, 'gu');
 
+const CLOSING_QUOTES: Record<string, string> = { "'": "'", '"': '"', '‘': '’', '“': '”' };
+const OPENING_QUOTE = /(?<=[ )\]])['"‘“]/;
+const OFFICIAL_LABEL = /(?<![a-z0-9_])(?:official|m\/?v)(?![a-z0-9_])/;
+const TRAILING_UPLOAD_LABELS = /(?:\s+(?:official|audio|m\/?v|(?:music\s+|lyrics?\s+)?video))+\s*$/;
+
 // GRIFFIN: use Griffin strict take vocabularies (969924f3)
 const VERSION_WORDS = GRIFFIN_VERSION_WORDS;
 const TRAILING_TAKES = GRIFFIN_TRAILING_TAKES;
@@ -132,6 +144,10 @@ const NOISE_WORDS = new Set([
   'featuring', 'with', 'new', 'latest', 'free', 'download', 'remaster',
   'remastered', 'explicit', 'clean', 'bonus', 'track', 'deluxe', 'original',
   'album', 'single', 'hd', 'hq', '4k', 'mp3',
+]);
+/** GRIFFIN: what an official upload prints after a quoted title. A teaser or a live clip is not one. */
+const UPLOAD_LABELS = new Set([
+  'official', 'audio', 'video', 'music', 'mv', 'lyric', 'lyrics', 'lyrical', 'visualizer', 'hd', 'hq', '4k',
 ]);
 const ALBUM_NOISE_WORDS = new Set([
   'album', 'deluxe', 'edition', 'expanded', 'remaster', 'remastered',
@@ -306,6 +322,7 @@ function scoreMatch<T extends MatchCandidate>(candidate: T, target: MatchTarget,
   const isTitleMatch =
     sameCore(wanted, got) || sameReading(wanted, got) || isTranslationMatch(wanted, got);
   if (!isTitleMatch) return null;
+  if ((wanted.needsRuntime || got.needsRuntime) && !isSameUpload(candidate, target)) return null;
 
   // GRIFFIN: voice synthesizer presence must match bidirectionally across raw fields
   if (
@@ -382,6 +399,14 @@ function scoreMatch<T extends MatchCandidate>(candidate: T, target: MatchTarget,
   };
 }
 
+/** GRIFFIN: the proof TitleParts.needsRuntime asks for. One title printed twice needs none. */
+function isSameUpload(candidate: MatchCandidate, target: MatchTarget): boolean {
+  if (normalize(candidate.title) === normalize(target.title)) return true;
+  const wanted = positive(target.uploadSec ?? target.durationSec);
+  const got = positive(candidate.durationSec);
+  return wanted !== null && got !== null && Math.abs(wanted - got) <= UPLOAD_DRIFT_SEC;
+}
+
 export function matches(candidate: MatchCandidate, title: string, artist: string, durationSec: number | null = null): boolean {
   return score(candidate, { title, artist, durationSec }) !== null;
 }
@@ -449,6 +474,12 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
   // GRIFFIN: Portuguese featuring ("part. X", "part esp.")
   text = text.replace(PT_BR_FEATURING, ' ');
 
+  // GRIFFIN: an official upload printed as "Name (Alias) 'Title'" or "Name (Alias) - Title". Before the bracket
+  // pass, which would drop the alias that says the name is the artist.
+  const quoted = quotedTitle(text, artist);
+  const dashed = quoted === null ? dashedTitle(text, artist) : null;
+  text = quoted ?? dashed ?? text;
+
   // GRIFFIN: keep whole-parenthetical titles like "(Nice Dream)" and "(sic)"
   const titleAsides: string[] = [];
   for (let pass = 0; pass < BRACKET_PASSES; pass++) {
@@ -505,7 +536,66 @@ export function parseTitle(raw: string, artist = ''): TitleParts {
     } else break;
   }
 
-  return { words, core: foldLatin(words.join('')), versions, context, voices, wave: KANA_WAVE.test(text) };
+  return { words, core: foldLatin(words.join('')), versions, context, voices, wave: KANA_WAVE.test(text), needsRuntime: dashed !== null };
+}
+
+/**
+ * GRIFFIN: the title in "ISEGYE IDOL (이세계아이돌) ‘Smile For You’ (Official Audio)", with the asides after
+ * it, or null unless the name ahead is [artist]'s and only asides and UPLOAD_LABELS follow. A quote inside
+ * a word ("Don't") does not open a title.
+ */
+function quotedTitle(text: string, artist: string): string | null {
+  const open = text.search(OPENING_QUOTE);
+  if (open < 0 || !namesArtist(text.slice(0, open), artist)) return null;
+  const close = CLOSING_QUOTES[text[open]!]!;
+  for (let end = text.lastIndexOf(close); end > open; end = text.lastIndexOf(close, end - 1)) {
+    const title = text.slice(open + 1, end);
+    const rest = text.slice(end + 1);
+    if (!isLabelOnly(titleWords(title)) && titleWords(rest.replace(BRACKETED, ' ')).every((w) => UPLOAD_LABELS.has(w))) {
+      return [title, ...(rest.match(BRACKETED) ?? [])].join(' ');
+    }
+  }
+  return null;
+}
+
+/**
+ * GRIFFIN: the title in "Crush (크러쉬) - may i be your may (Official Audio)", or null unless the alias ahead
+ * is [artist]'s, the rest says it is an official upload and is more than that label. A head that is the
+ * artist without its alias is left to the dash pass of parseTitle, and so is "Crush (크러쉬) - Crush", which
+ * reads the same either way.
+ */
+function dashedTitle(text: string, artist: string): string | null {
+  const dash = DASH.exec(text);
+  if (!dash) return null;
+  const head = text.slice(0, dash.index);
+  const tail = text.slice(dash.index + dash[0].length);
+  const name = head.replace(BRACKETED, ' ');
+  if (!OFFICIAL_LABEL.test(tail) || isArtistName(name, artist) || !namesArtist(head, artist, true)) return null;
+  if (isLabelOnly(titleWords(tail.replace(BRACKETED, ' ')))) return null;
+  const title = tail.replace(TRAILING_UPLOAD_LABELS, '');
+  return titleWords(title.replace(BRACKETED, ' ')).join(' ') === titleWords(name).join(' ') ? null : title;
+}
+
+/** GRIFFIN: "Official Audio" and the like, which is no title. A song may still be called "Music" or "Video". */
+function isLabelOnly(words: string[]): boolean {
+  return words.every((w) => UPLOAD_LABELS.has(w)) && (!words.length || words.some((w) => w === 'official' || w === 'mv'));
+}
+
+/**
+ * GRIFFIN: whether [head] is one name, or a name and its aliases, and one of them is credited in [artist];
+ * with [byAlias], only when it is the alias that says so.
+ */
+function namesArtist(head: string, artist: string, byAlias = false): boolean {
+  const credited = new Set(artistNames(artist).map((n) => n.join('')));
+  const [name, asides] = splitAsides(head);
+  // An open bracket: the quote or the dash was inside an aside.
+  if (/[([]/.test(name)) return false;
+  const names = namesIn([name]).map((n) => n.join(''));
+  if (!names.length) return false;
+  if (names.every((n) => credited.has(n))) return !byAlias;
+  // "Soulmate (feat. IU)" is a title and its guest, not IU under another name.
+  const aliases = asides.filter((aside) => !GUEST_ASIDE.test(aside.trim())).map((aside) => namesIn([aside]));
+  return names.length === 1 && aliases.some((n) => n.length === 1 && credited.has(n[0]!.join('')));
 }
 
 const withoutLongVowels = (text: string) => text.replaceAll('ー', '');

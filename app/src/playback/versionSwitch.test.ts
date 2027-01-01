@@ -89,6 +89,66 @@ describe('parseVersions', () => {
   });
 });
 
+describe('otherVersionOf by search', () => {
+  const track = (videoId: string, title: string, artist: string, durationSec: number | null, album: string | null = null) => ({
+    videoId,
+    title,
+    artists: [{ name: artist, id: null }],
+    album: album ? { name: album, id: null } : null,
+    durationSec,
+    explicit: null,
+    thumbnail: null,
+    index: null,
+    plays: null,
+  });
+  const unpaired = (videoId: string) => ({ contents: [{ playlistPanelVideoRenderer: row(videoId, 'MUSIC_VIDEO_TYPE_OMV', ['Artist', ' • ', '1M views']) }] });
+  const reset = () => {
+    clearVersionCacheForTest();
+    apiMocks.fetchWatchNext.mockReset();
+    apiMocks.searchSongs.mockReset();
+  };
+
+  it('does not take a failed search for "no other version", and finds it on the next try', async () => {
+    reset();
+    const video = track('vid-search-fails', 'Night Song', 'Some Singer', 200);
+    apiMocks.fetchWatchNext.mockResolvedValue(unpaired(video.videoId));
+    // The player marks a track as having no other version on null, and not on a throw.
+    apiMocks.searchSongs.mockRejectedValue(new Error('HTTP 403'));
+    await expect(otherVersionOf(video)).rejects.toThrow('search failed');
+
+    // One query answering with nothing does not make up for the one that failed.
+    apiMocks.searchSongs.mockReset().mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValue([]);
+    await expect(otherVersionOf(video)).rejects.toThrow('search failed');
+
+    apiMocks.searchSongs.mockReset().mockResolvedValue([track('song-found', 'Night Song', 'Some Singer', 200, 'Album')]);
+    expect((await otherVersionOf(video))?.track.videoId).toBe('song-found');
+  });
+
+  it('still finds the song when only the first query fails, and answers null when every search worked', async () => {
+    reset();
+    const video = track('vid-second-query', 'Night Song', 'Some Singer', 200);
+    apiMocks.fetchWatchNext.mockResolvedValue(unpaired(video.videoId));
+    apiMocks.searchSongs.mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValue([track('song-second', 'Night Song', 'Some Singer', 200, 'Album')]);
+    expect((await otherVersionOf(video))?.track.videoId).toBe('song-second');
+
+    reset();
+    apiMocks.fetchWatchNext.mockResolvedValue(unpaired(video.videoId));
+    apiMocks.searchSongs.mockResolvedValue([]);
+    expect(await otherVersionOf(video)).toBeNull();
+  });
+
+  it("holds an 'Artist (Alias) - Title' upload to the length of the song", async () => {
+    const songs = [track('song-crush', 'Crush', '크러쉬', 178, 'A'), track('song-may', 'may i be your may', '크러쉬', 178, 'B')];
+    for (const [sec, want] of [[178, 'song-may'], [188, 'song-may'], [189, null], [null, null]] as const) {
+      reset();
+      apiMocks.fetchWatchNext.mockResolvedValue({ contents: [{ playlistPanelVideoRenderer: { ...row('vid-may', 'MUSIC_VIDEO_TYPE_OMV', ['크러쉬', ' • ', '1M views']), lengthText: undefined } }] });
+      apiMocks.searchSongs.mockResolvedValue(songs);
+      const found = await otherVersionOf(track('vid-may', 'Crush (크러쉬) - may i be your may (Official Audio)', '크러쉬', sec));
+      expect(found?.track.videoId ?? null).toBe(want);
+    }
+  });
+});
+
 describe('A4 explicit separation in otherVersionOf & A2 playback error redaction', () => {
   it('preserves nullable explicit/isExplicit so explicit and clean cuts never cross-match in otherVersionOf (A4)', async () => {
     apiMocks.fetchWatchNext.mockResolvedValueOnce({

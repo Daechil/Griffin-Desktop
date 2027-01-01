@@ -29,6 +29,62 @@ const song = (title: string, artist: string, duration?: string, album: string | 
   album,
 });
 
+// GRIFFIN: the same cases as TrackMatcherAccentsTest.kt
+describe('official uploads named after their artist', () => {
+  const core = (title: string, artist = '') => parseTitle(title, artist).core;
+
+  it('keeps the title of a song named like its artist', () => {
+    for (const title of ['Crush', 'Crush (크러쉬)', 'Crush (크러쉬) - Crush (Official Audio)', "Crush (크러쉬) 'Crush' MV", 'Crush (크러쉬) - Official Audio', "Crush (크러쉬) 'Official Audio'"]) {
+      expect(core(title, '크러쉬').startsWith('crush'), title).toBe(true);
+    }
+    expect(core("비 (RAIN) '비'", '비')).toBe('비');
+    // Both readings are "Crush", so no length is asked for.
+    expect(matches(song('Crush', '크러쉬'), 'Crush (크러쉬) - Crush (Official Audio)', '크러쉬')).toBe(true);
+  });
+
+  it('reads an apostrophe inside a title as before', () => {
+    const title = "Don't Stop 'Til You Get Enough";
+    for (const artist of ['', 'Michael Jackson', "Don't Stop"]) expect(core(title, artist)).toBe('dontstoptilyougetenough');
+    expect(core(`Michael Jackson '${title}' Official Video`, 'Michael Jackson')).toBe('dontstoptilyougetenough');
+    expect(core("IU 'Don't Stop' (Director's Cut) MV", 'IU')).toBe('dontstop');
+  });
+
+  it('takes a name off only on proof that it is the artist', () => {
+    const upload = 'ISEGYE IDOL (이세계아이돌) ‘Smile For You’ (Official Audio)';
+    expect(core(upload)).toBe('isegyeidolsmileforyou');
+    expect(core(upload, 'Other Singer')).toBe('isegyeidolsmileforyou');
+    expect(core("(여자)아이들 ((G)I-DLE) 'Nxde' Official Music Video", '(G)I-DLE')).toBe('nxde');
+    // A guest is not another name of the title, and a teaser or a live clip is not the song.
+    expect(core('Soulmate (feat. IU) - Single (Official Audio)', 'ZICO, IU')).toBe('soulmate');
+    expect(core('Soulmate (Zion.T feat. IU) - Single (Official Audio)', 'IU')).toBe('soulmate');
+    expect(core("IU (아이유) 'Celebrity' MV Teaser", 'IU')).toBe('iucelebritymvteaser');
+    expect(core("IU (아이유) 'Celebrity' Live Clip", 'IU')).toBe('iucelebrityliveclip');
+    // "Official" in the name itself is no label, and a quote inside an aside opens nothing.
+    expect(core('Official髭男dism (Official HIGE DANdism) - Pretender', 'Official HIGE DANdism')).toBe('official髭男dism');
+    expect(core('Crush (From "Movie")', 'Crush')).toBe('crush');
+  });
+
+  it('holds the dash form to ten seconds, from uploadSec when durationSec is left out', () => {
+    const title = 'Crush (크러쉬) - may i be your may (Official Audio)';
+    const row = song('may i be your may', '크러쉬', '2:58');
+    const hit = (target: object) => score(row, { title, artist: '크러쉬', isVideo: true, ...target }) !== null;
+    expect(hit({ uploadSec: 188 })).toBe(true);
+    expect(hit({ uploadSec: 189 })).toBe(false);
+    expect(hit({ uploadSec: 168 })).toBe(true);
+    expect(hit({ durationSec: 189 })).toBe(false);
+    expect(hit({})).toBe(false);
+    expect(score({ ...row, durationSec: null }, { title, artist: '크러쉬', uploadSec: 178 })).toBeNull();
+    // The upload as the row, and the upload against itself.
+    expect(score(song(title, '크러쉬', '3:08'), { title: 'may i be your may', artist: '크러쉬', durationSec: 178 })).not.toBeNull();
+    expect(score(song(title, '크러쉬', '3:09'), { title: 'may i be your may', artist: '크러쉬', durationSec: 178 })).toBeNull();
+    expect(matches(song(title, '크러쉬'), title, '크러쉬')).toBe(true);
+    // Quoted titles, and an artist named without its alias, never needed the length.
+    expect(matches(song('Love wins all', '아이유'), "IU (아이유) 'Love wins all' MV", '아이유')).toBe(true);
+    expect(matches(row, title, 'Crush, 크러쉬')).toBe(true);
+    expect(matches(song('Nxde', '(여자)아이들', '2:58'), '(여자)아이들 - Nxde (Official Video)', '(여자)아이들', 200)).toBe(true);
+  });
+});
+
 describe('TrackMatcher', () => {
   it('matches the same recording across differing catalogue titles', () => {
     expect(matches(song('Bohemian Rhapsody (Remastered 2011)', 'Queen'), 'Bohemian Rhapsody', 'Queen')).toBe(true);
