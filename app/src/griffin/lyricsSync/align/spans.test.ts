@@ -159,13 +159,54 @@ describe('the choice of places', () => {
     }
   });
 
-  it.each([900, 1800, 3600])('of a song of %d s holds nothing up: under 10 ms', (durationSec) => {
+  /** [array], adding to [count] whenever one of its items is read. */
+  const counted = <T extends object>(array: T, count: { reads: number }): T =>
+    new Proxy(array, {
+      get(of, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) count.reads++;
+        const value: unknown = Reflect.get(of, key, of);
+        // An array's own methods read through this again; a typed array's only work on the real one.
+        return typeof value === 'function' && !Array.isArray(of) ? value.bind(of) : value;
+      },
+    });
+
+  /** What work is done, whatever the computer is busy with. Cubic or square work is 64 or 16 times as much. */
+  it.each([225, 450, 900])('reads the lyrics of a song four times as long as %d s under five times as often', (durationSec) => {
+    const readsFor = (sec: number) => {
+      const t = even(sec);
+      const count = { reads: 0 };
+      expect(placeWindows({ ...t, sung: counted(t.sung, count), phraseStartsSec: counted(t.phraseStartsSec, count) }, sec)).toHaveLength(3);
+      return count.reads;
+    };
+    expect(readsFor(durationSec)).toBeGreaterThan(durationSec);
+    expect(readsFor(4 * durationSec) / readsFor(durationSec)).toBeLessThan(5);
+  });
+
+  it.each([100, 200, 400])('reads four times as many places as %d under five times as often', (places) => {
+    const readsFor = (n: number) => {
+      const count = { reads: 0 };
+      const zones = [[0, 0.4], [0.35, 0.65], [0.6, 1]].map(([from, to]) =>
+        Array.from({ length: n }, (_, i) => {
+          const place = { at: (from! + ((to! - from!) * i) / n) * 3600, phrases: 4 + (i % 7) };
+          return { get at() { count.reads++; return place.at; }, get phrases() { count.reads++; return place.phrases; } };
+        }),
+      );
+      expect(bestSet(zones, 32.5)).toHaveLength(3);
+      return count.reads;
+    };
+    expect(readsFor(places)).toBeGreaterThan(3 * places);
+    expect(readsFor(4 * places) / readsFor(places)).toBeLessThan(5);
+  });
+
+  // GitHub's computers are shared and slower; the counts above hold there as they do here.
+  const LIMIT_MS = process.env.CI ? 30 : 10;
+  it.each([900, 1800, 3600])('of a song of %d s holds nothing up', (durationSec) => {
     const t = even(durationSec);
     const took = Array.from({ length: 8 }, () => {
       const from = performance.now();
       expect(placeWindows(t, durationSec)).toHaveLength(3);
       return performance.now() - from;
     });
-    expect(Math.min(...took)).toBeLessThan(10);
+    expect(Math.min(...took)).toBeLessThan(LIMIT_MS);
   });
 });
