@@ -22,7 +22,7 @@ export function ShortcutTable() {
       {SHORTCUTS.map(({ label, ways }) => (
         <div key={label} data-shortcut="" className="flex items-center justify-between gap-3">
           <dt className="min-w-0 type-callout text-secondary">{t(label)}</dt>
-          <dd className="flex flex-none items-center gap-1">
+          <dd className="m-0 flex flex-none items-center gap-1">
             {ways.map((keys, i) => (
               <Fragment key={keys.join()}>
                 {i > 0 && <span className="type-footnote text-tertiary">{t('guide.keys.or')}</span>}

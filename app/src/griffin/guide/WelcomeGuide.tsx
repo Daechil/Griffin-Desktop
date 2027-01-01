@@ -72,6 +72,7 @@ export function WelcomeGuide({ onGo }: { onGo: (to: string) => void }) {
         data-guide={page.id}
         title={t('guide.title')}
         closeOnScrim={false}
+        steady
         onClose={skip}
         head={
           <>
@@ -232,7 +233,7 @@ function Facts({ rows }: { rows: [string, ReactNode][] }) {
       {rows.map(([name, value]) => (
         <div key={name} className="flex items-center justify-between gap-4 py-1.5 type-body">
           <dt>{name}</dt>
-          <dd className="text-secondary">{value}</dd>
+          <dd className="m-0 text-secondary">{value}</dd>
         </div>
       ))}
     </dl>

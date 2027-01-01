@@ -31,6 +31,8 @@ import { BuiltInLosslessSection } from '@/griffin/lossless/BuiltInLosslessSectio
 import { clearSessionFailuresForSource } from '@/griffin/lossless/losslessResolve';
 import type { MuzoKeySaveError, MuzoTestResult } from '@/griffin/lossless/types';
 import { t as i18nT, useT } from '@/i18n';
+import { useGriffinLossless } from '@/griffin/lossless/losslessStore';
+import { Tip } from '@/griffin/guide/tips';
 import { isMuzoUrl, MUZO_ENDPOINT, MUZO_LABEL, validateMuzoApiKey } from '@bitchord/shared/griffin/muzo';
 
 /** Addons (the phone's Sources screen, for addons): add, test, order, switch off, pick a quality. */
@@ -45,6 +47,8 @@ export default function AddonsPage() {
   const lengthSlackSec = useAddons((s) => s.lengthSlackSec);
   const setLengthSlackSec = useAddons((s) => s.setLengthSlackSec);
   const inParty = useParty((s) => !!s.code);
+  // GRIFFIN: known once Tidal and Qobuz's state is in
+  const noLossless = useGriffinLossless((s) => !!s.snapshot && Object.values(s.snapshot.providers).every((p) => !p.enabled));
   useEffect(() => void ensureAddonsLoaded(), []);
 
   const slackChoices = Array.from({ length: MAX_LENGTH_SLACK_SEC - MIN_LENGTH_SLACK_SEC + 1 }, (_, i) => {
@@ -68,6 +72,8 @@ export default function AddonsPage() {
     <div className={settingsUi.centered}>
       <PageHeader title={t('settings.addonsTitle')} back fallback="/settings" />
       <div className={settingsUi.body}>
+        {/* GRIFFIN: one-time tip */}
+        <Tip id="sources" when={noLossless} title={t('tip.sources.title')} text={t('tip.sources.text')} />
         <section className={settingsUi.group}>
           <Toggle
             label={t('settingsAddons.playFromAddonsLabel')}

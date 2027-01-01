@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { ChevronRight, Download, Laptop, Monitor, Palette, PlayCircle, Puzzle, Search, User, Users, Video, X } from 'lucide-react';
+import { ChevronRight, CircleHelp, Download, Laptop, Monitor, Palette, PlayCircle, Puzzle, Search, User, Users, Video, X } from 'lucide-react';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { config } from '@/config';
 import { desktop } from '@/desktop';
@@ -98,7 +98,7 @@ export default function SettingsPage() {
   const desktopMatch =
     config.desktop &&
     (match('Desktop', 'Tray', 'Menu Bar', '데스크톱', '트레이', '메뉴 막대', '베타', '업데이트', 'Updates', '새 기능', 'What’s new') ||
-      match('단축키', '키보드', 'Shortcuts', 'Keyboard', '도움말', 'Help') ||
+      match('단축키', '키보드', 'Shortcuts', 'Keyboard') ||
       match('새로 바뀐 점')); // GRIFFIN: old words
   const playbackMatch =
     match('Playback', '재생', 'AutoPlay', '자동 재생', 'Crossfade', '크로스페이드', 'AutoMix') ||
@@ -121,7 +121,11 @@ export default function SettingsPage() {
   const connectMatch =
     config.desktop &&
     (match('Connect to Phone', '휴대폰 연결', '휴대폰과 PC 연결', 'PC 연결', '기기', 'Devices', '페어링', 'Pair') || match('장치')); // GRIFFIN: old words
-  const anyMatch = accountMatch || listenTogetherMatch || connectMatch || generalMatch;
+  // GRIFFIN: help and tips, in the desktop app
+  const helpMatch =
+    config.desktop &&
+    match('Help & tips', '도움말과 안내', 'Guide', '가이드', 'Tutorial', '튜토리얼', '처음 안내', '화면 안내', 'Shortcuts', '단축키', '새 기능 보기', "What's new");
+  const anyMatch = accountMatch || listenTogetherMatch || connectMatch || generalMatch || helpMatch;
   const desktopDetail = desktop?.platform === 'darwin' ? t('settings.desktopMenuBar') : t('settings.desktopSystemTray');
 
   return (
@@ -199,6 +203,13 @@ export default function SettingsPage() {
             {desktopMatch && (
               <LinkRow to="/settings/desktop" icon={<Monitor size={20} />} title={t('settings.desktopTitle')} value={desktopDetail} />
             )}
+          </Card>
+        )}
+
+        {/* GRIFFIN: help and tips */}
+        {helpMatch && (
+          <Card>
+            <LinkRow to="/settings/help" icon={<CircleHelp size={20} />} title={t('help.title')} value={t('help.sub')} />
           </Card>
         )}
 

@@ -9,6 +9,9 @@ import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
 import { usePlayer } from '@/state/player';
 import { deferred, type Deferred } from '@/testing/deferred';
+import { TIP_IDS } from '@/griffin/guide/firstRun';
+import { useGuide } from '@/griffin/guide/guideStore';
+import { resetTipsForTests } from '@/griffin/guide/tips';
 import PlaylistPage from './PlaylistPage';
 import SpotifyPlaylistPage from './SpotifyPlaylistPage';
 
@@ -297,4 +300,18 @@ it('keeps the saved songs while YouTube lists none, and takes its word on the ne
   await pass(1_000);
   expect(host.querySelectorAll('li')).toHaveLength(0);
   act(() => root.unmount());
+});
+
+// GRIFFIN: one-time tip
+it('explains dimmed songs the first time a list has one', async () => {
+  useGuide.setState({ phase: 'closed', closedTips: [] });
+  resetTipsForTests();
+  const { host, answer, close } = await open('tip');
+  const tip = () => host.querySelector('[data-tip=spotify_playlist]')?.textContent;
+  await answer('one', 'two');
+  expect(tip()).toBeUndefined();
+  await answer('none-such');
+  expect(tip()).toContain('흐린 곡은 못 찾은 곡이에요. 남은 곡은 "이어서 찾기"를 눌러요');
+  close();
+  useGuide.setState({ closedTips: [...TIP_IDS] });
 });

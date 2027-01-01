@@ -68,6 +68,10 @@ describe('settings search', () => {
     ['제공처', '/settings/appearance'],
     ['무료 티어', '/settings/appearance'],
     ['단축키', '/settings/desktop'],
+    ...['도움말', '안내', '가이드', '튜토리얼', '처음', '단축키', 'help', 'guide', 'tips', 'tutorial', 'shortcut'].map((word) => [
+      word,
+      '/settings/help',
+    ]),
     ['최근 재생', '/settings/account'],
   ])('“%s” leads to %s', (word, to) => {
     expect(search(word)).toContain(to);

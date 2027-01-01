@@ -69,6 +69,9 @@ vi.mock('@/lib/usePageTint', () => ({
 }));
 
 import { LyricsPanel, LyricsView } from '@/shell/LyricsPanel';
+import { TIP_IDS } from '@/griffin/guide/firstRun';
+import { useGuide } from '@/griffin/guide/guideStore';
+import { resetTipsForTests } from '@/griffin/guide/tips';
 import { useGriffinTranslationSettings } from './translationSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -744,6 +747,23 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     const macNote = host.querySelector('p[role="status"]') as HTMLElement | null;
     expect(macNote).not.toBeNull();
     expect(macNote!.className).not.toContain('mt-11');
+  });
+
+  // GRIFFIN: one-time tips
+  it('points a tip at the translate button, keeping the buttons in sight meanwhile', () => {
+    useGuide.setState({ phase: 'closed', closedTips: [] });
+    resetTipsForTests();
+    act(() => root.render(<LyricsView ttml="<tt></tt>" lines={sampleLines} title="t" artist="a" full={false} trackId="tip" paused={true} />));
+    const capsule = host.querySelector<HTMLElement>('[data-lyrics-capsule]')!;
+    const button = capsule.querySelector<HTMLElement>('button[aria-label="번역"]')!;
+    expect(capsule.querySelector('[data-tip=lyrics_translate]')).not.toBeNull();
+    expect(capsule.hasAttribute('data-tipped')).toBe(true);
+    expect(button.className).toContain('ring-key');
+    act(() => useGuide.getState().closeTip('lyrics_translate'));
+    expect(capsule.querySelector('[data-tip]')).toBeNull();
+    expect(capsule.hasAttribute('data-tipped')).toBe(false);
+    expect(button.className).not.toContain('ring-key');
+    useGuide.setState({ closedTips: [...TIP_IDS] });
   });
 
   it('lifts the floating AI capsule to bottom-16 only in darkSurface video overlay without affecting normal layouts (D-2)', async () => {

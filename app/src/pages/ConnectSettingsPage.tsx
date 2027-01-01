@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { forgetDevice, hasAddon, installAddon, pairWith, rescan, setConnect, useConnect } from '@/connect/session';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
+import { Tip } from '@/griffin/guide/tips';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -31,6 +32,8 @@ export default function ConnectSettingsPage() {
     <div className={settingsUi.centered}>
       <PageHeader title={t('settings.connectTitle')} back fallback="/settings" />
       <div className={settingsUi.body}>
+        {/* GRIFFIN: one-time tip */}
+        <Tip id="connect" when={snapshot !== null && paired.length === 0} title={t('tip.connect.title')} text={t('tip.connect.text')} />
         <section className={settingsUi.group}>
           <Toggle
             label={t('settingsConnect.findPhonesLabel')}

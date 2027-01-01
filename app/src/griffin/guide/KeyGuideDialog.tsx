@@ -91,7 +91,7 @@ export function KeyGuideDialog({ provider, onClose }: { provider: AiProviderId; 
         {guide.questions.map(([question, answer]) => (
           <div key={question}>
             <dt className="type-callout-emphasized">{t(question)}</dt>
-            <dd className="text-secondary">{t(answer)}</dd>
+            <dd className="m-0 text-secondary">{t(answer)}</dd>
           </div>
         ))}
       </dl>

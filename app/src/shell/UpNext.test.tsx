@@ -7,6 +7,9 @@ import type { QueueEntry } from '@/playback/queue/timeline';
 import { setRemoteHooks, usePlayer } from '@/state/player';
 import { useToast } from '@/state/toast';
 import { UpNext } from './UpNext';
+import { TIP_IDS } from '@/griffin/guide/firstRun';
+import { useGuide } from '@/griffin/guide/guideStore';
+import { resetTipsForTests } from '@/griffin/guide/tips';
 
 /** UpNext reads desktop settings through react-query (the Bit-Perfect bypass). */
 function withQuery(node: ReactNode) {
@@ -200,5 +203,26 @@ describe('UpNext fullscreen pill scrollbar', () => {
     });
     expect(host.textContent).toContain('0:32');
     expect(host.textContent).not.toContain('0:00');
+  });
+});
+
+// GRIFFIN: one-time tip
+describe('the tip on the order of the queue', () => {
+  const tip = () => host.querySelector('[data-tip=up_next]')?.textContent;
+  beforeEach(() => {
+    useGuide.setState({ phase: 'closed', closedTips: [] });
+    resetTipsForTests();
+  });
+  afterEach(() => useGuide.setState({ closedTips: [...TIP_IDS] }));
+
+  it('shows with two songs to come, and speaks of similar songs only with AutoPlay on', () => {
+    usePlayer.setState({ autoplay: false, repeat: 'off' });
+    act(() => root.render(withQuery(<UpNext />)));
+    expect(tip()).toContain('곡을 끌어서 옮겨요');
+    expect(tip()).not.toContain('비슷한 곡');
+    act(() => usePlayer.setState({ autoplay: true }));
+    expect(tip()).toContain('목록이 끝나면 비슷한 곡이 이어져요');
+    act(() => usePlayer.setState({ queue: makeEntries(2) }));
+    expect(tip()).toBeUndefined();
   });
 });

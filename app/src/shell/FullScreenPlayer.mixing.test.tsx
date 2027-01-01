@@ -20,6 +20,9 @@ vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
 const { usePlayer } = await import('@/state/player');
 const { useUi } = await import('@/state/ui');
 const { FullScreenPlayer } = await import('./FullScreenPlayer');
+const { TIP_IDS } = await import('@/griffin/guide/firstRun');
+const { useGuide } = await import('@/griffin/guide/guideStore');
+const { resetTipsForTests } = await import('@/griffin/guide/tips');
 
 async function openPlayer() {
   setLocale('ko');
@@ -98,4 +101,14 @@ it('shows the mixing label or the quality badge, never one over the other', asyn
   expect(together).toBe(false);
   expect(label().style.opacity).toBe('0');
   close();
+});
+
+// GRIFFIN: one-time tip
+it('tells of its two keys the first time it opens', async () => {
+  useGuide.setState({ phase: 'closed', closedTips: [] });
+  resetTipsForTests();
+  const { host, close } = await openPlayer();
+  expect(host.querySelector('[data-tip=full_screen]')?.textContent).toContain('L 가사 · F 닫기');
+  close();
+  useGuide.setState({ closedTips: [...TIP_IDS] });
 });

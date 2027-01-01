@@ -6,6 +6,8 @@ import {
 } from '@bitchord/shared/griffin/aiKey';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
 import { desktop } from '@/desktop';
+import { refreshAiKeys } from '@/griffin/guide/aiKeys';
+import { useGuide } from '@/griffin/guide/guideStore';
 import { useT, type I18nKey } from '@/i18n';
 import { activeAiModel, useGriffinTranslationSettings } from './translationSettings';
 import {
@@ -178,6 +180,10 @@ export function ClaudeSettingsSection() {
           : await api.setApiKey(validation.key, 'gemini');
       if (res && res.status) {
         applyReturnedStatus(provider, res.status);
+      }
+      if (res?.ok) {
+        useGuide.getState().keySaved();
+        void refreshAiKeys();
       }
       if (res?.ok && api.getDualStatus) {
         await fetchStatuses();
@@ -371,6 +377,9 @@ export function ClaudeSettingsSection() {
               </span>
               <span className="type-callout text-secondary">{statusText}</span>
             </div>
+            <button type="button" className={`${smallBtn} self-start`} onClick={() => useGuide.getState().openKeyGuide(provider)}>
+              {t('aiChoice.howToKey')}
+            </button>
             <div className="flex items-center gap-2">
               <input
                 type="password"

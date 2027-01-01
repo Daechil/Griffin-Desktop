@@ -28,6 +28,8 @@ import { SongMeaningModal } from '@/griffin/lyrics/SongMeaningModal';
 import { useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
 import { useGriffinLyrics } from '@/griffin/lyrics/useGriffinLyrics';
 import { useT } from '@/i18n';
+import type { TipId } from '@/griffin/guide/firstRun';
+import { useLyricsTip } from '@/griffin/guide/tips';
 import { setKaraokeSingable, useKaraoke } from '@/playback/karaoke/store';
 import { getAudio, getAudioOutputDelaySec, getPlayhead, isRemote, usePlayer } from '@/state/player';
 import { KaraokeControl, KaraokeNote } from './KaraokeControl';
@@ -562,6 +564,10 @@ export function LyricsView({
   const readingLongPress = bindLongPress(griffin.requestClaudeReadingOnce);
   const translateLongPress = bindLongPress(griffin.retranslateFresh);
   const avoidWindowControls = !full && !darkSurface && hasSidePanelWindowControls();
+  // GRIFFIN: one-time tips on the buttons, which stay in sight meanwhile
+  const aiOn = useGriffinTranslationSettings((s) => s.claudeEnabled);
+  const lyricsTip = useLyricsTip({ furigana: griffin.furiganaAvailable && aiOn, full: full || darkSurface });
+  const pointedAt = (id: TipId) => (lyricsTip.id === id ? ' ring-2 ring-key' : '');
 
   return (
     <div className="relative flex min-h-0 flex-1">
@@ -601,13 +607,15 @@ export function LyricsView({
           controls / volume slider at bottom-5. */}
       <div
         data-lyrics-capsule=""
-        className={`liquid-glass pointer-events-none absolute ${darkSurface ? 'bottom-16' : 'bottom-4'} left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-pill p-1 opacity-0 scale-[0.98] transition-[opacity,scale] duration-200 ease-out group-hover/panel:pointer-events-auto group-hover/panel:opacity-100 group-hover/panel:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 focus-within:scale-100`}
+        className={`liquid-glass pointer-events-none absolute ${darkSurface ? 'bottom-16' : 'bottom-4'} left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-pill p-1 opacity-0 scale-[0.98] transition-[opacity,scale] duration-200 ease-out group-hover/panel:pointer-events-auto group-hover/panel:opacity-100 group-hover/panel:scale-100 focus-within:pointer-events-auto focus-within:opacity-100 focus-within:scale-100 data-tipped:pointer-events-auto data-tipped:opacity-100 data-tipped:scale-100`}
+        data-tipped={lyricsTip.id ? '' : undefined}
       >
+        {lyricsTip.tip}
         <button
           type="button"
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
             griffin.readingOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
-          }`}
+          }${pointedAt('lyrics_reading')}`}
           // GRIFFIN: generalize hold/right-click pronunciation tooltip to the active AI provider (P2-08)
           title={t('lyrics.pronounceTitle', {
             provider:
@@ -630,7 +638,7 @@ export function LyricsView({
           type="button"
           className={`grid size-9 place-items-center rounded-pill transition-[background-color,color,scale] active:scale-95 ${
             griffin.translationOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
-          }`}
+          }${pointedAt('lyrics_translate')}`}
           title={t('lyrics.translateTitle')}
           aria-label={t('lyrics.translate')}
           aria-pressed={griffin.translationOn}
@@ -650,7 +658,7 @@ export function LyricsView({
             type="button"
             className={`grid size-9 place-items-center rounded-pill text-[15px] font-bold transition-[background-color,color,scale] active:scale-95 ${
               griffin.furiganaOn ? 'bg-quinary text-primary' : 'text-secondary hover:bg-quinary hover:text-primary'
-            }`}
+            }${pointedAt('lyrics_furigana')}`}
             title={t('lyrics.furigana')}
             aria-label={t('lyrics.furigana')}
             aria-pressed={griffin.furiganaOn}

@@ -22,6 +22,7 @@ import {
 import { usePlayer } from '@/state/player';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
+import { Tip } from '@/griffin/guide/tips';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -52,6 +53,8 @@ export default function ListenTogetherPage() {
     <div className={settingsUi.centered}>
       <PageHeader title={t('settings.listenTogether')} back fallback="/settings" />
       <div className={settingsUi.body}>
+        {/* GRIFFIN: one-time tip */}
+        <Tip id="listen_together" when={signedIn} title={t('tip.listenTogether.title')} text={t('tip.listenTogether.text')} />
         {state.code ? (
           <InParty />
         ) : inviteCode ? (

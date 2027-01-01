@@ -29,6 +29,7 @@ import { useHasVideo } from '@/state/video';
 import { useLyrics } from '@/lyrics/useLyrics';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
+import { Tip } from '@/griffin/guide/tips';
 import { Credits, PageLink, pageLink } from './Lcd';
 import { LyricsPanel, preloadLyricFont } from './LyricsPanel';
 import { MeshBackdrop } from './MeshBackdrop';
@@ -846,6 +847,18 @@ export function FullScreenPlayer() {
       >
         <span className="h-1 w-9 rounded-pill bg-white/30 transition-[width,background-color] duration-150 group-hover/grabber:w-11 group-hover/grabber:bg-white/55 group-focus-visible/grabber:bg-white/65" />
       </button>
+
+      {/* GRIFFIN: one-time tip */}
+      <Tip
+        id="full_screen"
+        inFullScreen
+        className="absolute top-12 left-1/2 z-3 -translate-x-1/2"
+        text={
+          <span className="whitespace-nowrap text-primary">
+            <kbd className="font-sans font-bold">L</kbd> {t('tip.fullScreen.lyrics')} · <kbd className="font-sans font-bold">F</kbd> {t('tip.fullScreen.close')}
+          </span>
+        }
+      />
 
       <button ref={close} data-fs-corner className={`${corner} top-4 left-5`} aria-label={t('common.close')} onClick={() => setFullScreen(false)}>
         <ChevronDown size={22} />

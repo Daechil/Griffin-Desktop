@@ -14,6 +14,7 @@ export function GuideWindow({
   children,
   onClose,
   closeOnScrim = true,
+  steady = false,
   ...data
 }: {
   /** Names the window to a screen reader. */
@@ -24,6 +25,8 @@ export function GuideWindow({
   onClose: () => void;
   /** A click outside closes it; not for the guide, where a slip would end it. */
   closeOnScrim?: boolean;
+  /** One height whatever is inside, so a page's buttons are where the last page's were. */
+  steady?: boolean;
   [data: `data-${string}`]: string;
 }) {
   const id = useId();
@@ -60,7 +63,7 @@ export function GuideWindow({
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
-        className="flex max-h-[min(640px,calc(100vh-56px))] w-[min(600px,100%)] animate-zoom flex-col overflow-hidden rounded-[20px] bg-page shadow-glass ring-1 ring-white/10"
+        className={`flex max-h-[min(640px,calc(100vh-56px))] w-[min(600px,100%)] animate-zoom flex-col overflow-hidden rounded-[20px] bg-page shadow-glass ring-1 ring-white/10 ${steady ? 'h-[520px]' : ''}`}
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         {...data}
       >

@@ -10,6 +10,7 @@ import { useTurnOnAutomix } from '@/shell/AutomixWarning';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
+import { Tip } from '@/griffin/guide/tips';
 
 // Circular buttons matching FullScreenPlayer's ╬ô├┐├Ñ and ╬ô├»┬╗ circles (key colour when AutoPlay is on).
 const circleButton =
@@ -400,6 +401,16 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         {automixWarning.dialog}
       </div>
 
+      {/* GRIFFIN: one-time tip */}
+      <div className="px-4">
+        <Tip
+          id="up_next"
+          when={upcoming.length >= 2}
+          inFullScreen={!sidePanel}
+          title={t('tip.upNext.title')}
+          text={autoplay && repeat === 'off' ? `${t('tip.upNext.text')} ${t('tip.upNext.similar')}` : t('tip.upNext.text')}
+        />
+      </div>
       {upcoming.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-20 text-center type-callout text-secondary">
           <p className="type-callout-emphasized">{t('upNext.emptyTitle')}</p>

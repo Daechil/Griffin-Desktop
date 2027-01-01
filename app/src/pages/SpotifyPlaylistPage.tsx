@@ -19,6 +19,7 @@ import { usePageTint } from '@/lib/usePageTint';
 import { PlaylistSkeleton } from '@/skeletons/PageSkeletons';
 // GRIFFIN: i18n
 import { useT } from '@/i18n';
+import { Tip } from '@/griffin/guide/tips';
 import { detailFooter } from './pageStyles';
 
 /**
@@ -115,6 +116,10 @@ function SpotifyPlaylist({ id }: { id: string }) {
           />
         }
       />
+      {/* GRIFFIN: one-time tip */}
+      <div className="mx-(--body-gutter)">
+        <Tip id="spotify_playlist" when={missing > 0} title={t('tip.spotify.title')} text={t('tip.spotify.text')} />
+      </div>
       {/* GRIFFIN: songs whose search failed aren't "not on YouTube Music": they can be looked up again. */}
       {rows.matching === 0 && rows.unsettled > 0 && (
         <p className="mx-(--body-gutter) mb-4 type-callout text-secondary" role="status">

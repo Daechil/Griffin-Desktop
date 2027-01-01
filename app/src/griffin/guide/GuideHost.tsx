@@ -2,26 +2,14 @@ import { X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { DialogButton } from '@/components/Dialog';
-import { useModalLayers } from '@/components/modalLayer';
-import { useGriffinLossless } from '@/griffin/lossless/losslessStore';
 import { useT } from '@/i18n';
-import { useUpdateDialog } from '@/shell/softwareUpdate';
-import { useUi } from '@/state/ui';
 import { AiChooser } from './AiChooser';
 import { useAiKeys } from './aiKeys';
 import { useGuide } from './guideStore';
 import { GuideWindow } from './GuideWindow';
 import { KeyGuideDialog } from './KeyGuideDialog';
+import { useOtherWindowOpen } from './otherWindow';
 import { WelcomeGuide } from './WelcomeGuide';
-
-/** Whether another window is up, which the guide and the tips wait for. */
-export function useOtherWindowOpen(): boolean {
-  const layers = useModalLayers((s) => s.layers.length > 0);
-  const modal = useUi((s) => s.modalDepth > 0);
-  const update = useUpdateDialog((s) => s.open);
-  const verifying = useGriffinLossless((s) => s.snapshot?.pending != null);
-  return layers || modal || update || verifying;
-}
 
 /** Mounted once in AppShell, in the desktop app: the first-run guide and the windows it shares with the settings. */
 export function GuideHost() {
@@ -75,7 +63,7 @@ function WayBack() {
   const { resume, finish } = useGuide.getState();
   const hasKey = useAiKeys((s) => s.claude || s.gemini);
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[96px] z-(--z-web-chrome) flex justify-center px-4">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--player-pill-height)+var(--player-bottom-offset)+12px)] z-(--z-web-chrome) flex justify-center px-4">
       <div className="pointer-events-auto flex items-center gap-1 rounded-pill bg-page p-1 shadow-glass ring-1 ring-white/10">
         <DialogButton tone="primary" className="!rounded-pill" onClick={resume}>
           {t('guide.resume')}
