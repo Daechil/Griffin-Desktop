@@ -116,9 +116,13 @@ export function isSavedCover(url: string | null | undefined): boolean {
   return url?.startsWith('bitchord-cover://') ?? false;
 }
 
-/** GRIFFIN: the two kinds a tag can hold, by how their files begin. */
+const PNG_END = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+
+/** GRIFFIN: a whole file of the two kinds a tag can hold, by how each begins and ends: one cut short has no end. */
 function isJpegOrPng(bytes: Uint8Array): boolean {
-  return (bytes[0] === 0xff && bytes[1] === 0xd8) || isPngBytes(bytes, null);
+  const size = bytes.byteLength;
+  if (isPngBytes(bytes, null)) return size > 8 + PNG_END.length && PNG_END.every((b, i) => bytes[size - PNG_END.length + i] === b);
+  return size > 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[size - 2] === 0xff && bytes[size - 1] === 0xd9;
 }
 
 async function fetchImageUrl(url: string): Promise<FetchedCover | null> {

@@ -227,7 +227,13 @@ describe('mediaTagger', () => {
 // GRIFFIN: a downloaded song's artwork is the cover inside its own file, served by the app (desktop/src/main.ts).
 describe('a saved cover (bitchord-cover://)', () => {
   const saved = 'bitchord-cover://track/imase%20-%20Night%20Dancer.flac';
-  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x12, 0x34]);
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x12, 0x34, 0xff, 0xd9]);
+  // A signature, a (shortened) IDAT and the IEND every PNG ends with.
+  const png = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0, 0, 0, 1, 0x49, 0x44, 0x41, 0x54, 0x7f, 1, 2, 3, 4,
+    0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
   const serve = (response: () => Response) => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => response());
     vi.stubGlobal('fetch', fetchMock);
@@ -248,10 +254,20 @@ describe('a saved cover (bitchord-cover://)', () => {
     expect(audio).toEqual(new Uint8Array([0xff, 0xf8]));
   });
 
+  it('is read as a PNG when it is a whole one', async () => {
+    serve(() => new Response(png, { headers: { 'Content-Type': 'image/png' } }));
+    expect(await fetchTrackCover(saved)).toEqual({ bytes: png, isPng: true });
+  });
+
   it.each([
     ['gone', () => new Response(null, { status: 404 })],
     ['empty', () => new Response(new Uint8Array(0), { headers: { 'Content-Type': 'image/jpeg' } })],
     ['damaged', () => new Response(new Uint8Array([1, 2, 3, 4, 5, 6]), { headers: { 'Content-Type': 'image/jpeg' } })],
+    ['a JPEG cut short', () => new Response(jpeg.slice(0, -1), { headers: { 'Content-Type': 'image/jpeg' } })],
+    ['nothing but a JPEG’s start', () => new Response(jpeg.slice(0, 2), { headers: { 'Content-Type': 'image/jpeg' } })],
+    ['a PNG without its IEND', () => new Response(png.slice(0, -12), { headers: { 'Content-Type': 'image/png' } })],
+    ['a PNG cut inside its IEND', () => new Response(png.slice(0, -1), { headers: { 'Content-Type': 'image/png' } })],
+    ['nothing but a PNG’s start', () => new Response(png.slice(0, 8), { headers: { 'Content-Type': 'image/png' } })],
   ])('is no cover at all when it is %s', async (_state, response) => {
     serve(response);
     expect(await fetchTrackCover(saved)).toBeNull();

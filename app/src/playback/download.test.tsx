@@ -493,9 +493,11 @@ describe('downloadTrack', () => {
 
   // GRIFFIN: a downloaded song's artwork points into its own file, which may be gone or damaged by the next download.
   it.each([
-    ['there', [0xff, 0xd8, 0xff, 0xe0, 0x01], 'saved'],
+    ['there', [0xff, 0xd8, 0xff, 0xe0, 0x01, 0xff, 0xd9], 'saved'],
     ['gone', null, 'youtube'],
     ['damaged', [1, 2, 3, 4, 5], 'youtube'],
+    ['a JPEG cut short', [0xff, 0xd8, 0xff, 0xe0, 0x01], 'youtube'],
+    ['a PNG cut short', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01], 'youtube'],
   ] as const)('downloads a song again with its saved cover, or YouTube’s when that is %s', async (_state, savedBytes, from) => {
     const saved = 'bitchord-cover://track/Rick%20Astley%20-%20Never%20Gonna%20Give%20You%20Up.flac';
     const online = 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg';
@@ -519,6 +521,7 @@ describe('downloadTrack', () => {
     expect(written.includes(onlineBytes.join())).toBe(from === 'youtube');
     expect(written.includes([0xff, 0xd8, 0xff, 0xe0, 0x01].join())).toBe(from === 'saved');
     expect(written.includes('1,2,3,4,5')).toBe(false);
+    expect(written.includes([0x89, 0x50, 0x4e, 0x47].join())).toBe(false);
     expect(requested.includes(online)).toBe(from === 'youtube');
     expect(mockFetchTrackLinks).toHaveBeenCalledTimes(from === 'youtube' ? 1 : 0);
   });
