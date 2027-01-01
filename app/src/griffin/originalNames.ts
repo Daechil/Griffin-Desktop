@@ -222,12 +222,14 @@ export function englishName(
     foundTitle
       .replace(BRACKET_ASIDE, (full, inner: string) => (hasHangul(inner) ? '' : full))
       .trim() || foundTitle.trim();
+  if (!tidyTitle) return null;
+  // Before the artist is cut short: "A, B" sent back as it was would pass for a new "A".
+  if (compact(tidyTitle) === compact(title) && compact(foundArtist) === compact(artist)) return null;
   const tidyArtist =
     foundArtist
       .split(ARTIST_JOINS)
       .find((part) => part.trim().length > 0)
       ?.trim() ?? foundArtist.trim();
-  if (!tidyTitle) return null;
   if (compact(tidyTitle) === compact(title) && compact(tidyArtist) === compact(artist)) return null;
   return { title: tidyTitle, artist: tidyArtist || artist };
 }
@@ -620,15 +622,25 @@ export async function fromYouTubeMusicInEnglish(
   artist: string,
   signal?: AbortSignal,
 ): Promise<OriginalName | null> {
-  if (!VIDEO_ID_RE.test(videoId) || signal?.aborted) return null;
+  return (await askInEnglish(videoId, title, artist, signal))?.name ?? null;
+}
+
+/** [fromYouTubeMusicInEnglish]'s answer, a null name being one; null when the lookup failed or was cancelled. */
+async function askInEnglish(
+  videoId: string,
+  title: string,
+  artist: string,
+  signal?: AbortSignal,
+): Promise<{ name: OriginalName | null } | null> {
+  if (!VIDEO_ID_RE.test(videoId)) return { name: null };
   const key = `v\0${videoId}\0${cacheKey(title, artist)}`;
   return once(key, signal, async (sharedSignal) => {
     const kept = await readEntry(key);
     if (kept?.youtubeTitle) {
-      return { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' };
+      return { name: { title: kept.youtubeTitle, artist: kept.youtubeArtist ?? '' } };
     }
     if (kept?.youtubeChecked && isNegativeCacheFresh(kept.youtubeCheckedAt)) {
-      return null;
+      return { name: null };
     }
     let song: OriginalName | null;
     try {
@@ -645,7 +657,7 @@ export async function fromYouTubeMusicInEnglish(
       youtubeTitle: found?.title ?? null,
       youtubeArtist: found?.artist ?? null,
     }));
-    return found;
+    return { name: found };
   });
 }
 
@@ -653,7 +665,8 @@ export async function fromYouTubeMusicInEnglish(
  * The name to look an animated cover up by once [title] and [artist] found none: the same
  * video's own name in English, so never another recording's. Only for names not all in Latin
  * letters, and never another take. This asks no AI, and no search either: for a cover version
- * those can name the original, whose clip would be the wrong one.
+ * those can name the original, whose clip would be the wrong one. Throws when the lookup
+ * failed or was cancelled, which doesn't settle that there is no name.
  */
 export async function nameForArtwork(
   videoId: string,
@@ -662,7 +675,10 @@ export async function nameForArtwork(
   signal?: AbortSignal,
 ): Promise<OriginalName | null> {
   if (!beyondLatin(title) && !beyondLatin(artist)) return null;
-  const name = await fromYouTubeMusicInEnglish(videoId, title, artist, signal);
+  const answer = await askInEnglish(videoId, title, artist, signal);
+  signal?.throwIfAborted();
+  if (!answer) throw new Error("YouTube Music did not answer for the song's English name");
+  const { name } = answer;
   return name && sameSet(takes(name.title, name.artist), takes(title, artist)) ? name : null;
 }
 

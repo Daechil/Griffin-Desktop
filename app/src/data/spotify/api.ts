@@ -143,12 +143,16 @@ async function findOnSpotify(title: string, artist: string, durationSec: number)
  * counterpart is found with the same matcher, so a cover or a remix never
  * lends its canvas to the original.
  * GRIFFIN: a name written in another script that finds no song is tried once more in English.
+ * Throws, and remembers nothing, when that name couldn't be looked up or [signal] cancelled it.
  */
-export async function fetchCanvas(track: { videoId: string; title: string; artist: string; durationSec: number }): Promise<string | null> {
+export async function fetchCanvas(
+  track: { videoId: string; title: string; artist: string; durationSec: number },
+  signal?: AbortSignal, // GRIFFIN
+): Promise<string | null> {
   if (canvases.has(track.videoId)) return canvases.get(track.videoId)!;
   let pick = await findOnSpotify(track.title, track.artist, track.durationSec);
   if (!pick) {
-    const name = await nameForArtwork(track.videoId, track.title, track.artist);
+    const name = await nameForArtwork(track.videoId, track.title, track.artist, signal);
     pick = name && (await findOnSpotify(name.title, name.artist, track.durationSec));
   }
   const url = pick ? (await bridge().call('spotify.canvas', { trackId: pick.id }, { timeoutMs: 20_000 })).url : null;

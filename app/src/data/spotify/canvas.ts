@@ -41,7 +41,7 @@ export function useCanvas(): string | null {
   const allowed = signedIn && enabled && !still && !metered();
   const query = useQuery({
     queryKey: ['spotify', 'data', 'canvas', track?.videoId ?? ''],
-    queryFn: () => fetchCanvas(track!),
+    queryFn: ({ signal }) => fetchCanvas(track!, signal), // GRIFFIN: signal
     enabled: allowed && !!track?.title,
     staleTime: Infinity,
     gcTime: 30 * 60_000,

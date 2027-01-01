@@ -49,8 +49,13 @@ vi.mock('@/extension/bridge', async (original) => ({
   }),
 }));
 
+vi.mock('@/extension/useSpotifyAuth', () => ({ useSpotifySignedIn: () => true }));
+
 import { fetchTrackMotion, useTrackMotion } from '@/data/apple/motionArt';
+import type { Track } from '@/data/music/types';
 import { fetchCanvas } from '@/data/spotify/api';
+import { useCanvas } from '@/data/spotify/canvas';
+import { usePlayer } from '@/state/player';
 import { configureOriginalNames, registerTier3Resolver, resetOriginalNamesForTest, type OriginalName } from './originalNames';
 
 const VIDEO = 'SX_ViT4Ra7k';
@@ -61,6 +66,30 @@ const ai = vi.fn(async () => ({ kind: 'found' as const, title: 'Lemon', artist: 
 
 /** Apple files the song under its English name alone. */
 const onlyInEnglish = (...rows: Row[]) => (term: string) => (term.startsWith('Kenshi Yonezu Lemon') ? rows : []);
+
+/** What a name lookup that says nothing about the song fails with. */
+const FAILURES: [string, Error][] = [
+  ['the network', new TypeError('Failed to fetch')],
+  ['the time limit', new DOMException('signal timed out', 'TimeoutError')],
+];
+/** A name that never comes; resolves to the signal its lookup was given. */
+const pendingName = () =>
+  new Promise<AbortSignal>((started) => {
+    english.mockImplementationOnce((_, signal) => {
+      started(signal!);
+      return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)));
+    });
+  });
+/** Shows what [useUrl] returns, until the function it resolves to is called. */
+async function mount(client: QueryClient, useUrl: () => string | null | undefined, show: (url: string | null | undefined) => void) {
+  const Player = () => {
+    show(useUrl());
+    return null;
+  };
+  const root = createRoot(document.createElement('div'));
+  await act(async () => root.render(<QueryClientProvider client={client}><Player /></QueryClientProvider>));
+  return () => act(async () => root.unmount());
+}
 
 beforeEach(() => {
   localStorage.clear();
@@ -137,7 +166,6 @@ describe('Apple motion artwork under the English name', () => {
     ['no name', async () => null],
     ['an empty name', async () => ({ title: '', artist: '' })],
     ['another take', async () => ({ title: 'Lemon (Live)', artist: 'Kenshi Yonezu' })],
-    ['an error', async () => Promise.reject(new Error('offline'))],
   ])('searches once and keeps the still cover when YouTube answers with %s', async (_, answer) => {
     english.mockImplementation(answer);
     apple = (term) => (term.includes('Lemon') ? [LEMON] : []);
@@ -149,22 +177,54 @@ describe('Apple motion artwork under the English name', () => {
   it('stops at a cancelled lookup', async () => {
     const abort = new AbortController();
     english.mockImplementation(() => new Promise(() => abort.abort()));
-    expect(await fetchTrackMotion('레몬', '요네즈 켄시', null, VIDEO, abort.signal)).toBeNull();
+    await expect(fetchTrackMotion('레몬', '요네즈 켄시', null, VIDEO, abort.signal)).rejects.toThrow(/abort/i);
     expect(terms).toHaveLength(1);
   });
 
+  const useUrl = () => useTrackMotion('레몬', '요네즈 켄시', null, VIDEO)?.url;
+
   it('reaches the player through useTrackMotion', async () => {
     apple = onlyInEnglish(LEMON);
-    let shown: string | undefined;
-    const Player = () => {
-      shown = useTrackMotion('레몬', '요네즈 켄시', null, VIDEO)?.url;
-      return null;
-    };
-    const root = createRoot(document.createElement('div'));
-    const client = new QueryClient();
-    await act(async () => root.render(<QueryClientProvider client={client}><Player /></QueryClientProvider>));
+    let shown: string | null | undefined;
+    const unmount = await mount(new QueryClient(), useUrl, (url) => (shown = url));
     await act(() => vi.waitFor(() => expect(shown).toBe('https://clips.test/Lemon.m3u8')));
-    await act(async () => root.unmount());
+    await unmount();
+  });
+
+  it.each(FAILURES)('looks again at the next play when the name was lost to %s', async (_, error) => {
+    apple = onlyInEnglish(LEMON);
+    english.mockRejectedValueOnce(error);
+    const client = new QueryClient();
+    let shown: string | null | undefined;
+    await (await mount(client, useUrl, (url) => (shown = url)))();
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(english).toHaveBeenCalledTimes(1);
+    expect(shown).toBeUndefined();
+
+    const unmount = await mount(client, useUrl, (url) => (shown = url));
+    await act(() => vi.waitFor(() => expect(shown).toBe('https://clips.test/Lemon.m3u8')));
+    await unmount();
+  });
+
+  it('keeps the answer that there is no clip, when YouTube has no English name', async () => {
+    english.mockResolvedValue(null);
+    const client = new QueryClient();
+    for (let play = 0; play < 2; play++) {
+      const unmount = await mount(client, useUrl, () => {});
+      await act(() => vi.waitFor(() => expect(client.isFetching()).toBe(0)));
+      await unmount();
+    }
+    expect(english).toHaveBeenCalledTimes(1);
+    expect(terms).toHaveLength(1);
+  });
+
+  it('drops the name lookup once the player has left the song', async () => {
+    const started = pendingName();
+    const unmount = await mount(new QueryClient(), useUrl, () => {});
+    const signal = await started;
+    expect(signal.aborted).toBe(false);
+    await unmount();
+    expect(signal.aborted).toBe(true);
   });
 });
 
@@ -201,10 +261,44 @@ describe('Spotify Canvas under the English name', () => {
     expect(english).not.toHaveBeenCalled();
   });
 
-  it('searches once when YouTube has no name or fails', async () => {
-    english.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('offline'));
-    expect(await fetchCanvas(track())).toBeNull();
-    expect(await fetchCanvas(track())).toBeNull();
-    expect(spotifyQueries).toHaveLength(2);
+  it('searches once when YouTube has no name, and remembers it', async () => {
+    english.mockResolvedValue(null);
+    const song = track();
+    expect(await fetchCanvas(song)).toBeNull();
+    expect(await fetchCanvas(song)).toBeNull();
+    expect(spotifyQueries).toHaveLength(1);
+  });
+
+  it.each(FAILURES)('looks again at the next play when the name was lost to %s', async (_, error) => {
+    spotify = answering(row('Lemon', 'Kenshi Yonezu'));
+    english.mockRejectedValueOnce(error);
+    const song = track();
+    await expect(fetchCanvas(song)).rejects.toThrow();
+    expect(await fetchCanvas(song)).toBe('https://clips.test/canvas.mp4');
+  });
+
+  it('stops at a cancelled lookup, and remembers nothing of it', async () => {
+    spotify = answering(row('Lemon', 'Kenshi Yonezu'));
+    const abort = new AbortController();
+    const started = pendingName();
+    const song = track();
+    const left = fetchCanvas(song, abort.signal);
+    const signal = await started;
+    abort.abort();
+    await expect(left).rejects.toThrow(/abort/i);
+    expect(signal.aborted).toBe(true);
+    expect(await fetchCanvas(song)).toBe('https://clips.test/canvas.mp4');
+  });
+
+  it('drops the name lookup once the player has left the song', async () => {
+    const { videoId, title, artist, durationSec } = track();
+    usePlayer.setState({ nowPlaying: { videoId, title, artist, durationSec } as unknown as Track as never });
+    const started = pendingName();
+    const unmount = await mount(new QueryClient(), useCanvas, () => {});
+    const signal = await started;
+    expect(signal.aborted).toBe(false);
+    await unmount();
+    expect(signal.aborted).toBe(true);
+    usePlayer.setState({ nowPlaying: null });
   });
 });

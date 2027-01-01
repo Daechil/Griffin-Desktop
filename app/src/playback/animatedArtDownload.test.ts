@@ -127,4 +127,15 @@ describe('animatedArtDownload', () => {
 
     vi.unstubAllGlobals();
   });
+
+  // GRIFFIN
+  it('hands its cancel signal to both lookups', async () => {
+    mockFetchTrackMotion.mockResolvedValue(null);
+    mockFetchAlbumMotion.mockResolvedValue(null);
+    mockFetchCanvas.mockResolvedValue(null);
+    const { signal } = new AbortController();
+    expect(await downloadAnimatedSongArt(track, signal)).toBeNull();
+    expect(mockFetchTrackMotion.mock.lastCall![4]).toBe(signal);
+    expect(mockFetchCanvas.mock.lastCall![1]).toBe(signal);
+  });
 });

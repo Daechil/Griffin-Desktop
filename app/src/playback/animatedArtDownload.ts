@@ -220,12 +220,15 @@ export async function downloadAnimatedSongArt(
   }
 
   if (!signal?.aborted && track.title.trim()) {
-    const canvasUrl = await fetchCanvas({
-      videoId: track.videoId,
-      title: track.title,
-      artist,
-      durationSec: track.durationSec ?? 0,
-    }).catch(() => null);
+    const canvasUrl = await fetchCanvas(
+      {
+        videoId: track.videoId,
+        title: track.title,
+        artist,
+        durationSec: track.durationSec ?? 0,
+      },
+      signal, // GRIFFIN
+    ).catch(() => null);
     if (canvasUrl && !signal?.aborted) {
       try {
         const bytes = await fetchUrlBytes(canvasUrl, signal);

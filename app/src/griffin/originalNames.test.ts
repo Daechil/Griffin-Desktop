@@ -36,6 +36,10 @@ describe('OriginalNames', () => {
       });
       // Returns null when it adds nothing new
       expect(englishName('Through the Night', 'IU', 'Through the Night', 'IU')).toBeNull();
+      // Several artists are compared whole, before only the first of them is kept.
+      expect(englishName('사라지네', '가수A, 가수B', '사라지네', '가수A, 가수B')).toBeNull();
+      expect(englishName('사라지네', '가수A & 가수B', '사라지네', '가수A, 가수B')).toBeNull();
+      expect(englishName('사라지네', 'Singer A, Singer B', '사라지네', '가수A, 가수B')?.artist).toBe('Singer A');
       // Does not split FTISLAND as feat.
       expect(englishName('Severely', 'FTISLAND', '지독하게', 'FT아일랜드')).toEqual({
         title: 'Severely',

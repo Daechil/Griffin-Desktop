@@ -133,6 +133,7 @@ async function searchTrackMotion(title: string, artist: string, album: string | 
 /**
  * GRIFFIN: [searchTrackMotion], and once more under the video's English name when a name written
  * in another script found nothing. An album in that script can't be compared with the English one.
+ * Throws when that name couldn't be looked up, so "no clip" is not kept for the song.
  */
 export async function fetchTrackMotion(
   title: string,
@@ -184,7 +185,7 @@ export function useTrackMotion(
   const songPath = useDownloads((s) => (videoId ? (s.downloaded[videoId] ?? null) : null));
   const query = useQuery({
     queryKey: ['apple', 'motion', 'track', videoId ?? '', songPath ?? '', title ?? '', artist ?? '', album ?? ''],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => { // GRIFFIN: signal
       const local = await desktop?.downloads
         ?.findAnimatedArt?.({
           songPath,
@@ -194,7 +195,7 @@ export function useTrackMotion(
         })
         .catch(() => null);
       if (local?.url) return { url: local.url, fallbackUrl: null } satisfies AppleMotion;
-      if (title?.trim() && artist?.trim()) return fetchTrackMotion(title, artist, album ?? null, videoId); // GRIFFIN: videoId
+      if (title?.trim() && artist?.trim()) return fetchTrackMotion(title, artist, album ?? null, videoId, signal); // GRIFFIN: videoId, signal
       return null;
     },
     enabled: allowed && (!!songPath || (!!title?.trim() && !!artist?.trim())),
