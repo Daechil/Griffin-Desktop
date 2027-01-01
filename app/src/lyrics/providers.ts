@@ -3,6 +3,7 @@ import { decodeEntities, parseEnhancedLrc, parseLrc, parseProvider, parseTtml, p
 import { findLyricsBrowseId, plainYoutubeLyrics, timedYoutubeLyrics } from './youtube';
 import { lyricsGet, urlWith } from './http';
 import * as match from '@/griffin/lyrics/providerMatch'; // GRIFFIN: search hits held to the song
+import { geniusScore } from '@/griffin/lyrics/geniusMatch'; // GRIFFIN
 
 /**
  * Every provider, ported from shared/…/data/lyrics/<Name>.kt. Each takes the
@@ -453,18 +454,13 @@ export async function genius(q: LyricsQuery): Promise<Parsed | null> {
       await lyricsGet(urlWith('https://genius.com/api/search/multi', { q: query }), { route: 'extension' }),
     );
     const hits = body?.response?.sections?.find((s) => s.type === 'song')?.hits?.map((h) => h.result).filter((r): r is Obj => !!r) ?? [];
-    const t = (bare || title).toLowerCase();
-    const a = artist.toLowerCase();
     const scored = hits
       .map((hit) => {
-        const ht = String(hit.title ?? '').toLowerCase();
-        const ha = String(hit.artist_names ?? '').toLowerCase();
-        const titleMatch = !!t && (ht === t || ht.includes(t) || t.includes(ht));
-        const artistMatch = !!a && (ha === a || ha.includes(a) || a.includes(ha));
-        if (!titleMatch && !artistMatch) return null;
-        let score = (ht === t ? 50 : titleMatch ? 25 : 0) + (artistMatch ? (ha === a ? 40 : 20) : 0);
+        // GRIFFIN: upstream #2727, the title and the artist both, not either
+        let score = geniusScore({ title, artist }, { title: String(hit.title ?? ''), artist: String(hit.artist_names ?? '') });
+        if (score === null) return null;
         const path = String(hit.path ?? '');
-        if (/translation/i.test(path) && !t.includes('translation')) score -= 30;
+        if (/translation/i.test(path) && !/translation/i.test(title)) score -= 30;
         if (/tracklist|album-art/i.test(path)) score -= 50;
         return score > 0 ? { hit, score } : null;
       })
