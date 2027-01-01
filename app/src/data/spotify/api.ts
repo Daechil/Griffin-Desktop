@@ -3,6 +3,7 @@ import { best, type MatchCandidate } from '@/data/match/trackMatcher';
 import { searchSongs } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { getBridge } from '@/extension/bridge';
+import { nameForArtwork } from '@/griffin/originalNames'; // GRIFFIN
 
 /**
  * Spotify through the extension (prompt §7.1): the library, a playlist's
@@ -122,15 +123,10 @@ export async function matchToYouTube(track: SpotifyTrack, signal?: AbortSignal):
 
 const canvases = new Map<string, string | null>();
 
-/**
- * The looping clip Spotify shows behind [track], or null. The Spotify
- * counterpart is found with the same matcher, so a cover or a remix never
- * lends its canvas to the original.
- */
-export async function fetchCanvas(track: { videoId: string; title: string; artist: string; durationSec: number }): Promise<string | null> {
-  if (canvases.has(track.videoId)) return canvases.get(track.videoId)!;
-  const hits = await bridge().call('spotify.searchTracks', { query: `${track.title} ${track.artist}` }, { timeoutMs: 20_000 });
-  const pick = best(
+/** GRIFFIN: [fetchCanvas]'s search, which it makes for a second name too. */
+async function findOnSpotify(title: string, artist: string, durationSec: number) {
+  const hits = await bridge().call('spotify.searchTracks', { query: `${title} ${artist}` }, { timeoutMs: 20_000 });
+  return best(
     hits.map((h) => ({
       title: h.title,
       artist: h.artist,
@@ -138,8 +134,23 @@ export async function fetchCanvas(track: { videoId: string; title: string; artis
       album: h.album,
       id: h.id,
     })),
-    { title: track.title, artist: track.artist, durationSec: track.durationSec > 0 ? Math.round(track.durationSec) : null },
+    { title, artist, durationSec: durationSec > 0 ? Math.round(durationSec) : null },
   );
+}
+
+/**
+ * The looping clip Spotify shows behind [track], or null. The Spotify
+ * counterpart is found with the same matcher, so a cover or a remix never
+ * lends its canvas to the original.
+ * GRIFFIN: a name written in another script that finds no song is tried once more in English.
+ */
+export async function fetchCanvas(track: { videoId: string; title: string; artist: string; durationSec: number }): Promise<string | null> {
+  if (canvases.has(track.videoId)) return canvases.get(track.videoId)!;
+  let pick = await findOnSpotify(track.title, track.artist, track.durationSec);
+  if (!pick) {
+    const name = await nameForArtwork(track.videoId, track.title, track.artist);
+    pick = name && (await findOnSpotify(name.title, name.artist, track.durationSec));
+  }
   const url = pick ? (await bridge().call('spotify.canvas', { trackId: pick.id }, { timeoutMs: 20_000 })).url : null;
   canvases.set(track.videoId, url);
   if (canvases.size > 200) canvases.delete(canvases.keys().next().value!);

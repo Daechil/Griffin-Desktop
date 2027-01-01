@@ -205,7 +205,7 @@ export async function downloadAnimatedSongArt(
   const artist = track.artists.map((a) => a.name).join(', ');
   if (track.title.trim() && artist.trim()) {
     const motion =
-      (await fetchTrackMotion(track.title, artist, track.album?.name ?? null).catch(() => null)) ??
+      (await fetchTrackMotion(track.title, artist, track.album?.name ?? null, track.videoId, signal).catch(() => null)) ?? // GRIFFIN: videoId
       (track.album?.name ? await fetchAlbumMotion(track.album.name, artist).catch(() => null) : null);
     if (motion && !signal?.aborted) {
       for (const candidate of [motion.url, motion.fallbackUrl]) {

@@ -136,6 +136,7 @@ export const FALLBACK_LENGTH_SEC = 3;
 const TOP_YT_ROWS = 2;
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const HANGUL_RE = /\p{Script=Hangul}/u;
+const BEYOND_LATIN_RE = /(?!\p{Script=Latin})\p{L}/u;
 const CJK_RE = /[぀-ゟ゠-ヿ一-鿿가-힯]/;
 const ANY_ASIDE = /[([（【].*?[)\]）】]/g;
 const BRACKET_ASIDE = /\s*[([（【]([^)\]）】]*)[)\]）】]/g;
@@ -151,6 +152,11 @@ export function hasHangul(text: string): boolean {
 
 export function hasCjk(text: string): boolean {
   return CJK_RE.test(text);
+}
+
+/** Whether a name has a letter outside the Latin script. */
+export function beyondLatin(text: string): boolean {
+  return BEYOND_LATIN_RE.test(text);
 }
 
 /** Whether a track name is localized/CJK and worth looking up in another language. */
@@ -641,6 +647,23 @@ export async function fromYouTubeMusicInEnglish(
     }));
     return found;
   });
+}
+
+/**
+ * The name to look an animated cover up by once [title] and [artist] found none: the same
+ * video's own name in English, so never another recording's. Only for names not all in Latin
+ * letters, and never another take. This asks no AI, and no search either: for a cover version
+ * those can name the original, whose clip would be the wrong one.
+ */
+export async function nameForArtwork(
+  videoId: string,
+  title: string,
+  artist: string,
+  signal?: AbortSignal,
+): Promise<OriginalName | null> {
+  if (!beyondLatin(title) && !beyondLatin(artist)) return null;
+  const name = await fromYouTubeMusicInEnglish(videoId, title, artist, signal);
+  return name && sameSet(takes(name.title, name.artist), takes(title, artist)) ? name : null;
 }
 
 interface ResolvedOriginalCandidate {

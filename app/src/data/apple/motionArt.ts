@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { metered, useReducedMotion } from '@/data/spotify/canvas';
 import { desktop } from '@/desktop';
+import { beyondLatin, nameForArtwork } from '@/griffin/originalNames'; // GRIFFIN
 import { lyricsGet, onGranted, urlWith } from '@/lyrics/http';
 import { queryClient } from '@/lib/queryClient';
 import { useDownloads } from '@/playback/downloadedStore';
@@ -102,7 +103,7 @@ const hitsOf = (root: Json | null, type: string): Json[] =>
  * search, then the clip inline on the hit or on its album. Null when Apple has
  * none that clears the bar.
  */
-export async function fetchTrackMotion(title: string, artist: string, album: string | null): Promise<AppleMotion | null> {
+async function searchTrackMotion(title: string, artist: string, album: string | null): Promise<AppleMotion | null> {
   const root = await catalog('search', {
     term: songTerm(title, artist, album),
     types: 'songs',
@@ -127,6 +128,23 @@ export async function fetchTrackMotion(title: string, artist: string, album: str
     if (motion && matches({ ...found, album: albumName || found.album }, title, artist, album)) return motion;
   }
   return null;
+}
+
+/**
+ * GRIFFIN: [searchTrackMotion], and once more under the video's English name when a name written
+ * in another script found nothing. An album in that script can't be compared with the English one.
+ */
+export async function fetchTrackMotion(
+  title: string,
+  artist: string,
+  album: string | null,
+  videoId?: string | null,
+  signal?: AbortSignal,
+): Promise<AppleMotion | null> {
+  const found = await searchTrackMotion(title, artist, album);
+  if (found || !videoId) return found;
+  const name = await nameForArtwork(videoId, title, artist, signal);
+  return name && searchTrackMotion(name.title, name.artist, album && beyondLatin(album) ? null : album);
 }
 
 /** The motion artwork for a release (AppleMusicCanvas.searchAlbum): albums carry it inline. */
@@ -176,7 +194,7 @@ export function useTrackMotion(
         })
         .catch(() => null);
       if (local?.url) return { url: local.url, fallbackUrl: null } satisfies AppleMotion;
-      if (title?.trim() && artist?.trim()) return fetchTrackMotion(title, artist, album ?? null);
+      if (title?.trim() && artist?.trim()) return fetchTrackMotion(title, artist, album ?? null, videoId); // GRIFFIN: videoId
       return null;
     },
     enabled: allowed && (!!songPath || (!!title?.trim() && !!artist?.trim())),

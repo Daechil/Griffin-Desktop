@@ -122,6 +122,8 @@ describe('animatedArtDownload', () => {
     expect(art!.ext).toBe('mp4');
     expect(art!.bytes).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6, 7]));
     expect(mockFetchCanvas).not.toHaveBeenCalled();
+    // GRIFFIN: the video is what the song's English name is asked by
+    expect(mockFetchTrackMotion).toHaveBeenLastCalledWith('Blinding Lights', 'The Weeknd', 'After Hours', 'v1', undefined);
 
     vi.unstubAllGlobals();
   });
