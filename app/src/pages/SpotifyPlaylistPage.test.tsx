@@ -117,7 +117,7 @@ async function open(id: string) {
 
 it('holds the menu and Import back until every page is in, and reads a list whose page failed again from the start', async () => {
   const { button, menuItem, rows, answer, fail, retry, close } = await open('s1');
-  const locked = () => menuItem('모두 다운로드').disabled && menuItem('대기열에 추가').disabled;
+  const locked = () => menuItem('모두 다운로드').disabled && menuItem('다음 곡 목록에 추가').disabled;
   await answer('one', 'slow');
 
   // One of the first page is matched; the second page is still on its way.

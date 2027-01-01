@@ -104,7 +104,7 @@ describe('app i18n dictionaries and runtime locale', () => {
   });
 
   it('interpolates placeholders cleanly with tFor', () => {
-    expect(tFor('ko', 'player.videoQualityLabel', { value: '1080p' })).toBe('영상 화질: 1080p');
+    expect(tFor('ko', 'player.videoQualityLabel', { value: '1080p' })).toBe('동영상 화질: 1080p');
     expect(tFor('en', 'player.videoQualityLabel', { value: '1080p' })).toBe('Video quality: 1080p');
   });
 });

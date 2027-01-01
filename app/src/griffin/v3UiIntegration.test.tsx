@@ -219,7 +219,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
 
     // Starts in Korean 해요체
-    expect(host.textContent).toContain('화면 및 모양');
+    expect(host.textContent).toContain('화면과 모양');
     expect(host.textContent).toContain('언어');
     expect(host.textContent).toContain('화면, 트레이, 작업 표시줄에 바로 적용돼요.');
     expect(host.textContent).toContain('다크');
@@ -248,7 +248,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       koRadio.click();
     });
 
-    expect(host.textContent).toContain('화면 및 모양');
+    expect(host.textContent).toContain('화면과 모양');
     expect(host.textContent).toContain('화면, 트레이, 작업 표시줄에 바로 적용돼요.');
     expect(document.documentElement.lang).toBe('ko');
     expect(mocks.settingsSet).toHaveBeenCalledWith({ language: 'ko' });
@@ -277,7 +277,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
 
     // Verified expiry timestamp, unverified provider status, localized persistError, and buttons
-    expect(host.textContent).toContain('내장 무손실 음원');
+    expect(host.textContent).toContain('내장 음원 소스 (무손실)');
     expect(host.textContent).toContain('Tidal');
     expect(host.textContent).toContain('인증됨 · ');
     expect(host.textContent).toContain('까지');
@@ -450,7 +450,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
 
     // Security invariant: raw stored API key is NEVER rendered in DOM or input value
-    const keyInput = host.querySelector('input[aria-label="Anthropic API 키"]') as HTMLInputElement;
+    const keyInput = host.querySelector('input[aria-label="Claude API 키"]') as HTMLInputElement;
     expect(keyInput.type).toBe('password');
     expect(keyInput.value).toBe('');
     expect(host.innerHTML).not.toContain(STORED_SECRET_SENTINEL);
@@ -473,13 +473,13 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
 
     // Clear key -> calls griffinClaude.clearApiKey and updates status label
     await act(async () => {
-      findButton(host, '지우기').click();
+      findButton(host, '삭제').click();
     });
     expect(mocks.griffinClaude.clearApiKey).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain('설정 안 됨');
 
     // Monthly USD budget save & reset
-    const limitInput = host.querySelector('input[aria-label="월간 USD 예산 한도"]') as HTMLInputElement;
+    const limitInput = host.querySelector('input[aria-label="월 한도 (USD)"]') as HTMLInputElement;
     await act(async () => {
       setInputValue(limitInput, '8');
     });
@@ -549,14 +549,14 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       });
 
       const koDialog = document.body.querySelector('[role="dialog"]')!;
-      expect(koDialog.textContent).toContain('곡 해설');
+      expect(koDialog.textContent).toContain('노래 해석');
       expect(koDialog.textContent).toContain('한 줄 요약 텍스트');
       expect(koDialog.textContent).toContain('첫 번째 문단 해석이에요.');
       expect(koDialog.textContent).toContain('주요 구절');
       expect(koDialog.textContent).toContain('抜錨を見て');
       expect(koDialog.textContent).toContain('출항의 결의를 담은 표현이에요.');
       expect(koDialog.textContent).toContain('웹 배경 정보');
-      expect(koDialog.textContent).toContain('표현 해설');
+      expect(koDialog.textContent).toContain('표현 풀이');
       expect(koDialog.textContent).toContain('namu.wiki');
       expect(koDialog.textContent).toContain('uta-net.com');
 
@@ -571,8 +571,8 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       });
 
       const enDialog = document.body.querySelector('[role="dialog"]')!;
-      expect(enDialog.textContent).toContain('Song Meaning');
-      expect(enDialog.textContent).toContain('Meaning');
+      expect(enDialog.textContent).toContain('Song meaning');
+      expect(enDialog.textContent).toContain('Song meaning');
       expect(enDialog.textContent).toContain('Key Lines');
       expect(enDialog.textContent).toContain('Web Background');
       expect(enDialog.textContent).toContain('Expression Notes');
@@ -633,7 +633,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
 
     // Failed save must still clear raw typed key from input state
-    const keyInput = host.querySelector('input[aria-label="Anthropic API 키"]') as HTMLInputElement;
+    const keyInput = host.querySelector('input[aria-label="Claude API 키"]') as HTMLInputElement;
     await act(async () => {
       setInputValue(keyInput, 'sk-ant-failed-save-secret');
     });
@@ -644,12 +644,12 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
 
     // Failed delete must preserve Clear button + display localized delete error & Retry action
     await act(async () => {
-      findButton(host, '지우기').click();
+      findButton(host, '삭제').click();
     });
     await vi.waitFor(() => {
       expect(host.textContent).toContain('디스크에서 Claude API 키를 삭제하지 못했어요. 다시 시도해 주세요.');
     });
-    expect(findButton(host, '지우기')).toBeTruthy();
+    expect(findButton(host, '삭제')).toBeTruthy();
     expect(findButton(host, '다시 시도')).toBeTruthy();
   });
 
@@ -671,7 +671,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
 
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('Claude 가사 기능이 꺼져 있어요');
+      expect(document.body.textContent).toContain('AI 번역이 꺼져 있어요');
     });
     expect(mocks.griffinClaude.explainSong).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -835,7 +835,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     await act(async () => {
       useGriffinTranslationSettings.getState().setSongBackground(true);
     });
-    const refreshBtn = document.body.querySelector('button[aria-label="곡 해설 새로고침"]') as HTMLButtonElement | null;
+    const refreshBtn = document.body.querySelector('button[aria-label="노래 해석 새로고침"]') as HTMLButtonElement | null;
     expect(refreshBtn?.disabled).toBe(true);
     await act(async () => {
       refreshBtn?.click();
@@ -1137,7 +1137,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
 
     // 1. Pasting a new Gemini AQ.... key while Claude is selected shows cross-provider Korean 해요체 guidance
-    const claudeInput = host.querySelector('input[aria-label="Anthropic API 키"]') as HTMLInputElement;
+    const claudeInput = host.querySelector('input[aria-label="Claude API 키"]') as HTMLInputElement;
     await act(async () => {
       setInputValue(claudeInput, GEMINI_AQ_KEY);
     });
@@ -1155,8 +1155,8 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     });
     await vi.waitFor(() => {
       expect(host.querySelector('input[aria-label="Gemini API 키"]')).not.toBeNull();
-      expect(host.textContent).toContain('무료 티어 · $0 · 오늘 7회 요청');
-      expect(host.textContent).toContain('Gemini 3.5 Flash-Lite 무료 티어에서는 새 웹 배경 조사를 건너뛰어요.');
+      expect(host.textContent).toContain('무료 등급 · $0 · 오늘 7회 요청');
+      expect(host.textContent).toContain('Gemini 3.5 Flash-Lite 무료 등급에서는 새 웹 배경 조사를 건너뛰어요.');
       expect(host.textContent).toContain('모델 지원 종료 · 앱을 업데이트해 주세요');
     });
 
@@ -1202,7 +1202,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
 
     // 5. Toggling Gemini free tier OFF switches usage card to estimated USD display
     const freeTierLabel = Array.from(host.querySelectorAll('div')).find(
-      (el) => el.textContent === 'Gemini 무료 티어 사용 중',
+      (el) => el.textContent === 'Gemini 무료 등급 사용 중',
     )!.parentElement!.parentElement!;
     const freeTierSwitch = freeTierLabel.querySelector('input[type="checkbox"], [role="switch"]') as HTMLElement;
     await act(async () => {
@@ -1238,7 +1238,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
     await act(async () => {
       root.render(<ClaudeSettingsSection />);
     });
-    await vi.waitFor(() => expect(host.textContent).toContain('무료 티어 · $0'));
+    await vi.waitFor(() => expect(host.textContent).toContain('무료 등급 · $0'));
 
     const select = host.querySelector('select[aria-label="Gemini 모델"]') as HTMLSelectElement;
     const pick = (value: string) =>
@@ -1248,7 +1248,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
       });
     const toggleFree = () =>
       act(async () => {
-        const row = Array.from(host.querySelectorAll('div')).find((el) => el.textContent === 'Gemini 무료 티어 사용 중')!
+        const row = Array.from(host.querySelectorAll('div')).find((el) => el.textContent === 'Gemini 무료 등급 사용 중')!
           .parentElement!.parentElement!;
         (row.querySelector('input[type="checkbox"], [role="switch"]') as HTMLElement).click();
       });
@@ -1261,7 +1261,7 @@ describe('Griffin v3 cross-feature Korean/English UI integration', () => {
 
     await pick('gemini-helium');
     expect(settings().geminiModel).toBe('gemini-helium');
-    expect(host.textContent).toContain('Gemini Helium 무료 티어에서는 새 웹 배경 조사를 건너뛰어요.');
+    expect(host.textContent).toContain('Gemini Helium 무료 등급에서는 새 웹 배경 조사를 건너뛰어요.');
 
     await toggleFree();
     await vi.waitFor(() => expect(neon().disabled).toBe(false));

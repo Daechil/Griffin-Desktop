@@ -62,8 +62,8 @@ const click = (el: Element | null | undefined) => {
 const press = (label: string, times = 1) => {
   for (let i = 0; i < times; i++) click(document.body.querySelector(`button[aria-label="${label}"]`));
 };
-const plus = (times = 1) => press('가사 싱크 늘리기', times);
-const minus = (times = 1) => press('가사 싱크 줄이기', times);
+const plus = (times = 1) => press('가사를 더 늦게 보이기', times);
+const minus = (times = 1) => press('가사를 더 빨리 보이기', times);
 const byId = (id: string) => document.body.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
 const readout = () => byId('lyrics-offset-readout');
 const tab = () => document.body.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
@@ -72,7 +72,7 @@ const slider = () => document.body.querySelector('[role="slider"]')!;
 const openMenu = () => click(host.querySelector('button[aria-haspopup="menu"]'));
 const openSheet = () => {
   openMenu();
-  click(button('가사 싱크 조절'));
+  click(button('가사 시간 맞추기'));
 };
 const manual = (id = 'song-a') => songRecord(id)?.manual;
 
@@ -190,7 +190,7 @@ describe('lyrics sync sheet', () => {
     plus(8);
     click(button('뒤로'));
     expect(useLyricsSettings.getState().offsetMs).toBe(500);
-    expect(button('가사 싱크 조절')?.textContent).toBe('가사 싱크 조절+1.3 s');
+    expect(button('가사 시간 맞추기')?.textContent).toBe('가사 시간 맞추기+1.3 s');
   });
 
   it('offers only the global value while a phone plays', () => {
@@ -200,8 +200,8 @@ describe('lyrics sync sheet', () => {
     remote.on = true;
     play('song-a');
     openMenu();
-    expect(button('가사 싱크 조절')?.textContent).toBe('가사 싱크 조절+0.5 s');
-    click(button('가사 싱크 조절'));
+    expect(button('가사 시간 맞추기')?.textContent).toBe('가사 시간 맞추기+0.5 s');
+    click(button('가사 시간 맞추기'));
     expect(tab()).toBe('전체');
     expect(button('이 곡')?.disabled).toBe(true);
     expect(byId('lyrics-sync-notice')).toBe('폰에서 재생하는 동안은 전체 값만 써요');
@@ -212,8 +212,8 @@ describe('lyrics sync sheet', () => {
     setLocale('en');
     play('song-a');
     openMenu();
-    click(button('Lyrics offset'));
-    press('Decrease lyrics offset', 7);
+    click(button('Adjust lyrics timing'));
+    press('Show lyrics earlier', 7);
     expect(tab()).toBe('This song');
     expect(byId('lyrics-sync-applied')).toBe('In use: -0.7 s (this song -0.7 s)');
     expect(button('Clear my value')?.textContent).toBe('Clear my value · back to 0.0 s');

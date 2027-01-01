@@ -407,7 +407,7 @@ export function ClaudeSettingsSection() {
                   disabled={keyBusy}
                   onClick={() => void clearApiKey()}
                 >
-                  {t('common.clear')}
+                  {t('common.delete')}
                 </button>
               )}
             </div>

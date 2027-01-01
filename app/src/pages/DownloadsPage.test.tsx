@@ -253,7 +253,7 @@ describe('DownloadsPage', () => {
     expect(host.textContent).not.toContain('Total duration:');
     expect(host.textContent).toContain('Music/Griffin 폴더에 로컬 저장됨');
     expect(host.querySelector('button[title="Toggle Download Lyrics with Songs"]')).toBeNull();
-    expect(host.textContent).toContain('다운로드 대기열');
+    expect(host.textContent).toContain('다운로드 중인 곡');
     expect(host.textContent).toContain('Starboy');
     expect(host.textContent).toContain('60%');
     expect(host.textContent).not.toContain('flac');
@@ -331,7 +331,7 @@ describe('DownloadsPage', () => {
     const menuBtn = grid.querySelector('button[aria-label="After Hours 추가 옵션"]') as HTMLButtonElement;
     expect(menuBtn).not.toBeNull();
     act(() => menuBtn.click());
-    expect(document.body.querySelector('[role="menu"]')?.textContent).toContain('제거');
+    expect(document.body.querySelector('[role="menu"]')?.textContent).toContain('삭제');
   });
 
   it('stores unknown disk durations as null rather than 0 and renders nothing instead of 0:00', async () => {

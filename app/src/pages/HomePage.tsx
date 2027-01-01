@@ -73,11 +73,13 @@ export default function HomePage() {
   const recentSource = { title: recentTitle, type: 'home' as const };
 
   // YouTube's feed can carry its own, older Recently Played; the history wins, as on the phone.
+  // GRIFFIN: matched by what YouTube calls its shelf, not by our name for ours.
+  const youtubeRecent = ['recently played', '최근 재생', recentTitle.toLowerCase()]; // GRIFFIN: old words
   const shelves = home.data.pages
     .flatMap((page) => page.data)
     .filter((shelf) => {
       const normalized = shelf.title.trim().toLowerCase();
-      return !(recent.length > 0 && (normalized === 'recently played' || normalized === recentTitle.toLowerCase()));
+      return !(recent.length > 0 && youtubeRecent.includes(normalized));
     });
   // GRIFFIN: an empty page with a continuation isn't final; the sentinel below asks for the next one.
   const empty = shelves.length === 0;

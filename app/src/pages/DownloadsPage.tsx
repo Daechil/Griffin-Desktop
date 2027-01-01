@@ -806,7 +806,7 @@ export default function DownloadsPage() {
                   className="inline-flex items-center gap-1 rounded-pill bg-red/20 px-2.5 py-0.5 type-caption-1 font-semibold text-red hover:bg-red/30"
                 >
                   <Trash2 size={12} />
-                  <span>{t('common.remove')}</span>
+                  <span>{t('common.delete')}</span>
                 </button>
               </>
             )}

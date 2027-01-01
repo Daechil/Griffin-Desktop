@@ -1540,7 +1540,7 @@ describe('the playing song’s other source', () => {
   });
 });
 
-describe('Convert to Audio', () => {
+describe('Switch to audio', () => {
   const stream = { sourceName: 'Tidal', format: { codec: 'flac' } };
   /** Plays the video a, with b next; its song is a-song. */
   async function playVideo() {

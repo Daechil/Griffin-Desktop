@@ -516,7 +516,7 @@ function DownloadMenuRow({ track, onClose }: { track: Track; onClose: () => void
             <DownloadedIcon size={17} />
           </span>
         }
-        trailing={<span className="type-caption-1 font-medium text-primary">{t('common.remove')}</span>}
+        trailing={<span className="type-caption-1 font-medium text-primary">{t('common.delete')}</span>}
         onSelect={() => {
           onClose();
           void removeDownloadedTrack(track.videoId);

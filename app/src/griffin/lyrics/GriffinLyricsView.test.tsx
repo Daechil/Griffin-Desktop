@@ -321,7 +321,7 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
         />,
       );
     });
-    const meaningBtn = host.querySelector('button[aria-label="곡 해설"]') as HTMLButtonElement;
+    const meaningBtn = host.querySelector('button[aria-label="노래 해석"]') as HTMLButtonElement;
     await act(async () => {
       meaningBtn.click();
     });
@@ -562,7 +562,7 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     });
 
     // Open SongMeaningModal on Song A
-    const meaningBtn = host.querySelector('button[aria-label="곡 해설"]') as HTMLButtonElement;
+    const meaningBtn = host.querySelector('button[aria-label="노래 해석"]') as HTMLButtonElement;
     await act(async () => {
       meaningBtn.click();
     });
@@ -945,7 +945,7 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
     });
 
     // Open SongMeaningModal with Gemini -> verifies provider arg & Gemini badge/attribution
-    const meaningBtn = host.querySelector('button[aria-label="곡 해설"]') as HTMLButtonElement;
+    const meaningBtn = host.querySelector('button[aria-label="노래 해석"]') as HTMLButtonElement;
     await act(async () => {
       meaningBtn.click();
     });
@@ -957,7 +957,7 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
       provider: 'gemini',
       model: 'gemini-3.5-flash-lite',
     });
-    expect(document.body.textContent).toContain('Gemini가 가사를 바탕으로 작성한 해설이에요.');
+    expect(document.body.textContent).toContain('Gemini가 가사를 바탕으로 쓴 해석이에요.');
   });
 
   it('scopes overlays & engine badges by (provider, model) and clears engine on same-language responses while preserving toggles (P2-06)', async () => {

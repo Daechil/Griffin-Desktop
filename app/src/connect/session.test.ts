@@ -390,7 +390,7 @@ describe('used while the phone plays, this computer', () => {
     useToast.setState({ current: null });
     expect(change()).toBeFalsy();
     expect(usePlayer.getState().queue).toBe(before);
-    expect(useToast.getState().current?.message).toBe('휴대폰에서 재생하는 동안에는 대기열을 바꿀 수 없어요');
+    expect(useToast.getState().current?.message).toBe('휴대폰에서 재생하는 동안에는 다음 곡 목록을 바꿀 수 없어요');
     expect(told()).toEqual([]);
   });
 
@@ -964,7 +964,7 @@ describe('what is said about a phone', () => {
 
   it.each([
     ['ko', 'Phone에서 재생 중', '이 컴퓨터에서 재생할 수 없는 곡이에요', 'Phone에서 재생하지 못했고, 보이던 곡은 이 컴퓨터에서도 재생할 수 없어요', 'Phone에서 재생할 수 없는 곡이에요', 'Phone에 연결하지 못했어요', 'Phone에서 듣던 음악을 여기에서 재생해요', 'Local은(는) 휴대폰에서만 쓸 수 있어요'],
-    ['en', 'Playing from Phone', 'That track can’t play on this computer', 'That track can’t play on Phone, and the one shown can’t play here', 'That track can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
+    ['en', 'Playing from Phone', 'That song can’t play on this computer', 'That song can’t play on Phone, and the one shown can’t play here', 'That song can’t play on Phone', 'Couldn’t reach Phone', 'Playing here, from Phone', 'Local only runs on the phone'],
   ] as const)('is in the app’s language (%s)', async (locale, from, notHere, neither, notThere, unreachable, here, phoneOnly) => {
     setLocale(locale);
     await transferTo('phone');

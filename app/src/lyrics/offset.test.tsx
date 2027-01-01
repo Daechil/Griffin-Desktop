@@ -134,15 +134,15 @@ describe('lyrics offset', () => {
     const trigger = host.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement;
     act(() => trigger.click());
 
-    const row = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.includes('가사 싱크 조절'));
+    const row = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.includes('가사 시간 맞추기'));
     expect(row).toBeTruthy();
     act(() => row!.click());
 
     const readout = () => document.body.querySelector('[data-testid="lyrics-offset-readout"]')?.textContent;
     expect(readout()).toBe('+0.0 s');
 
-    const plusBtn = document.body.querySelector('button[aria-label="가사 싱크 늘리기"]') as HTMLButtonElement;
-    const minusBtn = document.body.querySelector('button[aria-label="가사 싱크 줄이기"]') as HTMLButtonElement;
+    const plusBtn = document.body.querySelector('button[aria-label="가사를 더 늦게 보이기"]') as HTMLButtonElement;
+    const minusBtn = document.body.querySelector('button[aria-label="가사를 더 빨리 보이기"]') as HTMLButtonElement;
     const resetBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === '초기화') as HTMLButtonElement;
 
     expect(resetBtn.disabled).toBe(true);

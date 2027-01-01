@@ -159,7 +159,7 @@ describe('UpNext fullscreen pill scrollbar', () => {
     setRemoteHooks({ active: () => false } as never);
     off();
     expect(usePlayer.getState().queue).toBe(before);
-    expect(shown).toEqual(['휴대폰에서 재생하는 동안에는 대기열을 바꿀 수 없어요']);
+    expect(shown).toEqual(['휴대폰에서 재생하는 동안에는 다음 곡 목록을 바꿀 수 없어요']);
   });
 
   it('moves the dragged song, not its old position, when a page arrives mid-drag', () => {

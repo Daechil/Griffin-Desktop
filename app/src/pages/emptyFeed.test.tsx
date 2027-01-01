@@ -177,6 +177,14 @@ describe('/home specifics', () => {
     state.recent = [{ videoId: 'a' }];
     const text = show(<HomePage />);
     expect(host.querySelector('[data-testid="recent"]')).not.toBeNull();
-    expect(text.indexOf(FAILED)).toBeGreaterThan(text.indexOf('최근'));
+    expect(text.indexOf(FAILED)).toBeGreaterThan(text.indexOf('재생 기록'));
+  });
+
+  it('leaves out YouTube’s own recently played shelf when ours is there, whatever we call ours', () => {
+    state.auth = signedIn;
+    state.recent = [{ videoId: 'a' }];
+    state.home = feed({ data: { pages: [{ data: [{ title: '최근 재생' }, { title: 'Recently played' }, { title: '추천' }] }] } });
+    show(<HomePage />);
+    expect([...host.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['재생 기록', '추천']);
   });
 });

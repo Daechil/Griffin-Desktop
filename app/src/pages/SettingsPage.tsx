@@ -81,19 +81,46 @@ export default function SettingsPage() {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const match = (...terms: string[]) => !q || terms.some((term) => term.toLowerCase().includes(q));
-  const accountMatch = match('Accounts', 'Account & Integrations', '계정', '계정 및 연동', 'YouTube Music', 'Spotify', 'Discord');
-  const listenTogetherMatch = match('Listen Together', '함께 듣기');
-  const addonsMatch = config.desktop && match('Addons', 'Sources', '애드온', '무손실', 'Tidal', 'Qobuz');
-  const desktopMatch = config.desktop && match('Desktop', 'Tray', 'Menu Bar', '데스크톱', '트레이', '메뉴 막대', '베타');
+  // GRIFFIN: the names on screen, then the ones they replaced, so a setting is found by either.
+  // The second list is kept in step with shared/src/griffin/terminologyMap.json by SettingsPage.search.test.tsx.
+  const accountMatch =
+    match('Accounts', 'Account & Integrations', '계정', '계정 및 연동', '로그인', 'Sign in', 'YouTube Music', 'Spotify', 'Discord') ||
+    match('보관함', 'Library', '재생목록', 'Playlist', '재생 기록', 'History', '좋아요', 'Like', '아티스트 사진') ||
+    match('라이브러리', '플레이리스트', '최근 재생', 'Recently played', '즐겨찾기', 'Favorite'); // GRIFFIN: old words
+  const listenTogetherMatch =
+    match('Listen Together', '함께 듣기', '방', '방 코드', '방장', 'Party code', 'Host', '초대 링크', 'Invite') ||
+    match('파티', '파티 코드', '호스트'); // GRIFFIN: old words
+  const addonsMatch =
+    config.desktop &&
+    (match('Music sources', '음원 소스', 'Addons', 'Sources', '애드온', '무손실', 'Lossless', 'Tidal', 'Qobuz') ||
+      match('음질 업그레이드', 'Upgrade quality', '처음부터 고음질로 시작하기', 'Start in best quality') ||
+      match('내장 무손실 음원', '품질 향상', '소스 직접 스트리밍', 'Direct Source Stream')); // GRIFFIN: old words
+  const desktopMatch =
+    config.desktop &&
+    (match('Desktop', 'Tray', 'Menu Bar', '데스크톱', '트레이', '메뉴 막대', '베타', '업데이트', 'Updates', '새 기능', 'What’s new') ||
+      match('단축키', '키보드', 'Shortcuts', 'Keyboard', '도움말', 'Help') ||
+      match('새로 바뀐 점')); // GRIFFIN: old words
   const playbackMatch =
     match('Playback', '재생', 'AutoPlay', '자동 재생', 'Crossfade', '크로스페이드', 'AutoMix') ||
-    (config.desktop && match('Bit-Perfect', 'Bit Perfect', 'DAC', 'WASAPI'));
-  const downloadsMatch = match('Downloads', '다운로드', '오프라인');
-  const contentMatch = match('Content Preference', '콘텐츠 환경설정', '음악 전용');
-  const appearanceMatch = match('Appearance', '화면 및 모양', '테마', 'Theme', '언어', 'Language', '가사', 'Lyrics', '아트워크');
+    match('다음 곡 목록', 'Up Next', '볼륨', 'Volume', '음량 고르게', '취침 타이머', 'Sleep timer', '가사 시간 맞추기', '가사 싱크 정보 표시') ||
+    match('대기열', 'Queue', '다음 재생', '음량 정규화', '수면 타이머', '가사 오프셋') || // GRIFFIN: old words
+    (config.desktop && match('Bit-Perfect', 'Bit Perfect', 'DAC', 'WASAPI', '출력 기기', '출력 장치')); // GRIFFIN: old words
+  const downloadsMatch = match('Downloads', '다운로드', '오프라인', '음질', 'Audio quality', '오디오 품질'); // GRIFFIN: old words
+  const contentMatch =
+    match('Content Preference', '콘텐츠 환경설정', '음악 전용', '곡', 'Song', '동영상으로 전환', '뮤직비디오', 'Video') ||
+    match('비디오로 변환', '트랙', '영상'); // GRIFFIN: old words
+  const appearanceMatch =
+    match('Appearance', '화면과 모양', '테마', 'Theme', '언어', 'Language', '커버', '움직이는 커버', 'Animated cover art', '화질', '아티스트 사인', 'Artist signatures') ||
+    match('가사', 'Lyrics', '가사와 AI 번역', 'Lyrics & AI translation', '가사 소스', 'Lyrics sources', '글자마다 따라가는 가사 먼저 찾기', '발음', '후리가나') ||
+    match('AI 번역', 'AI translation', 'AI 제공자', 'Claude', 'Gemini', 'Anthropic', 'API 키', 'API key', '가사 자동 번역', '무료 등급', 'Free tier', '월 한도', 'Monthly limit') ||
+    match('노래 해석', 'Song meaning', '노래방', '보컬 소리 줄이기', 'Karaoke') ||
+    match('화면 및 모양', '아트워크', '움직이는 앨범 아트', '아티스트 서명', '가사 제공처', '음절 단위 타이밍 우선') || // GRIFFIN: old words
+    match('가사에 AI 사용', '외국어 곡 자동 번역', '무료 티어', '월간', '예산', '곡 해설', '따라 부르기', '노래방 모드'); // GRIFFIN: old words
   const generalMatch =
     addonsMatch || desktopMatch || playbackMatch || downloadsMatch || contentMatch || appearanceMatch;
-  const connectMatch = config.desktop && match('Connect to Phone', '휴대폰 연결');
+  const connectMatch =
+    config.desktop &&
+    (match('Connect to Phone', '휴대폰 연결', '휴대폰과 PC 연결', 'PC 연결', '기기', 'Devices', '페어링', 'Pair') || match('장치')); // GRIFFIN: old words
   const anyMatch = accountMatch || listenTogetherMatch || connectMatch || generalMatch;
   const desktopDetail = desktop?.platform === 'darwin' ? t('settings.desktopMenuBar') : t('settings.desktopSystemTray');
 

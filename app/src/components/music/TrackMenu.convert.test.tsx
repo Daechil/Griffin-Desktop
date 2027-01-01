@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// GRIFFIN: "Convert to Audio" pressed while another change had the spare deck did nothing, and said nothing.
+// GRIFFIN: "Switch to audio" pressed while another change had the spare deck did nothing, and said nothing.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -23,8 +23,8 @@ const { TrackMenu } = await import('./TrackMenu');
 it.each([
   ['busy', 'ko', '오디오로 전환', ['다른 전환이 아직 끝나지 않았어요. 잠시 뒤 다시 시도해 주세요']],
   ['failed', 'ko', '오디오로 전환', ['전환하지 못했어요. 잠시 뒤 다시 시도해 주세요']],
-  ['busy', 'en', 'Convert to Audio', ['Another switch is still running. Try again shortly']],
-  ['failed', 'en', 'Convert to Audio', ['Couldn’t switch. Try again shortly']],
+  ['busy', 'en', 'Switch to audio', ['Another switch is still running. Try again shortly']],
+  ['failed', 'en', 'Switch to audio', ['Couldn’t switch. Try again shortly']],
   ['converted', 'ko', '오디오로 전환', []],
   ['missing', 'ko', '오디오로 전환', []],
   ['cancelled', 'ko', '오디오로 전환', []],

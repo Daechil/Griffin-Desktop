@@ -11,6 +11,7 @@
     "./griffin/aiKey": "./src/griffin/aiKey.ts",
     "./griffin/claudeKey": "./src/griffin/claudeKey.ts",
     "./griffin/muzo": "./src/griffin/muzo.ts",
+    "./griffin/terminology": "./src/griffin/terminology.ts",
     "./i18n": "./src/i18n/index.ts"
   },
   "scripts": {

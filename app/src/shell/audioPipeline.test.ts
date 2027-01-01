@@ -243,7 +243,7 @@ describe('buildAudioPipeline', () => {
       value: '예 — WASAPI Exclusive (24-bit · 96.0 kHz)',
       accent: 'good',
     });
-    expect(output.rows.find((r) => r.label === '장치')?.value).toBe('Speakers (Topping DX3 Pro+)');
+    expect(output.rows.find((r) => r.label === '기기')?.value).toBe('Speakers (Topping DX3 Pro+)');
     expect(output.rows.find((r) => r.label === '전송 경로')?.value).toBe('Windows WASAPI Exclusive · 직접 하드웨어');
   });
 });

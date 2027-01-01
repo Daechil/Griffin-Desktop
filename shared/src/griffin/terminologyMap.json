@@ -1,0 +1,1579 @@
+{
+  "version": 1,
+  "source": "reports/20270101-tutorial-design/tutorial-sec1-design.md (7장)",
+  "howToUse": [
+    "old의 낱말이 문구에 있으면 실패예요. 먼저 allow의 표현을 지운 다음 찾아요.",
+    "영어 old는 대소문자를 가리지 않고 낱말 단위로 찾아요.",
+    "allowKeys의 문구는 적힌 번호의 통일안만 건너뛰어요.",
+    "names는 그 이름을 쓰는 문구의 글자가 정확히 같은지 보는 목록이에요. 안드로이드는 names.android에 문구 이름을 채워요.",
+    "settingsSearch는 설정 검색에서 꼭 찾아져야 하는 새 낱말과 옛 낱말이에요.",
+    "낱말을 바꿀 때는 이 파일과 두 앱의 문구를 함께 고쳐요. PC 저장소의 사본은 shared/src/griffin/terminologyMap.json이에요."
+  ],
+  "terms": [
+    {
+      "id": "1",
+      "feature": "함께 듣기의 모임",
+      "ko": [
+        "방",
+        "방 코드",
+        "방장"
+      ],
+      "en": [
+        "Party",
+        "Party code",
+        "Host"
+      ],
+      "old": {
+        "ko": [
+          "파티",
+          "호스트"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "party.codeAria": {
+            "ko": "방 코드",
+            "en": "Party code"
+          },
+          "party.hostAria": {
+            "ko": "방장",
+            "en": "Host"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "방",
+          "방 코드",
+          "방장",
+          "파티",
+          "호스트"
+        ]
+      },
+      "note": "분위기 이름 \"파티\"와 프록시 설정의 \"호스트\"는 다른 뜻이라 그대로 둬요. 안드로이드는 allowKeys.android에 그 문구 이름을 적어요."
+    },
+    {
+      "id": "2",
+      "feature": "내 음악 모음",
+      "ko": [
+        "보관함"
+      ],
+      "en": [
+        "Library"
+      ],
+      "old": {
+        "ko": [
+          "라이브러리"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "nav.library": {
+            "ko": "보관함",
+            "en": "Library"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "보관함",
+          "라이브러리"
+        ]
+      }
+    },
+    {
+      "id": "3",
+      "feature": "다음에 나올 곡",
+      "ko": [
+        "다음 곡 목록",
+        "다음 곡 목록에 추가"
+      ],
+      "en": [
+        "Up Next",
+        "Add to Up Next"
+      ],
+      "old": {
+        "ko": [
+          "대기열",
+          "다음 재생"
+        ],
+        "en": [
+          "queue"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "player.upNext": {
+            "ko": "다음 곡 목록",
+            "en": "Up Next"
+          },
+          "upNext.title": {
+            "ko": "다음 곡 목록",
+            "en": "Up Next"
+          },
+          "albumActions.addToQueue": {
+            "ko": "다음 곡 목록에 추가",
+            "en": "Add to Up Next"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "다음 곡 목록",
+          "대기열",
+          "다음 재생"
+        ]
+      },
+      "note": "\"다음에 재생\"(바로 다음에 넣기)은 그대로예요."
+    },
+    {
+      "id": "4",
+      "feature": "가사 시간 맞추기",
+      "ko": [
+        "가사 시간 맞추기"
+      ],
+      "en": [
+        "Adjust lyrics timing"
+      ],
+      "old": {
+        "ko": [
+          "가사 오프셋",
+          "가사 싱크 조절",
+          "가사 싱크 줄이기",
+          "가사 싱크 늘리기"
+        ],
+        "en": [
+          "lyrics offset"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "trackMenu.lyricsOffset": {
+            "ko": "가사 시간 맞추기",
+            "en": "Adjust lyrics timing"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "가사 시간 맞추기",
+          "가사 오프셋",
+          "가사 싱크"
+        ]
+      },
+      "note": "\"가사 싱크 정보 표시\"는 다른 기능이라 그대로예요."
+    },
+    {
+      "id": "5",
+      "feature": "잠들 때 끄기",
+      "ko": [
+        "취침 타이머"
+      ],
+      "en": [
+        "Sleep timer"
+      ],
+      "old": {
+        "ko": [
+          "수면 타이머"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "trackMenu.sleepHeader": {
+            "ko": "취침 타이머",
+            "en": "Sleep timer"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "취침 타이머",
+          "수면 타이머"
+        ]
+      }
+    },
+    {
+      "id": "6",
+      "feature": "가사를 가져오는 곳",
+      "ko": [
+        "가사 소스"
+      ],
+      "en": [
+        "Lyrics sources"
+      ],
+      "old": {
+        "ko": [
+          "제공처"
+        ],
+        "en": [
+          "lyric sources",
+          "lyric provider",
+          "lyrics provider"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "lyrics.providersHeader": {
+            "ko": "가사 소스",
+            "en": "Lyrics sources"
+          },
+          "lyrics.providerMenuLabel": {
+            "ko": "가사 소스",
+            "en": "Lyrics sources"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "가사 소스",
+          "가사 제공처"
+        ]
+      },
+      "note": "AI \"제공자\"는 그대로예요."
+    },
+    {
+      "id": "7",
+      "feature": "음원을 가져오는 곳",
+      "ko": [
+        "음원 소스",
+        "애드온"
+      ],
+      "en": [
+        "Music sources",
+        "Addons"
+      ],
+      "old": {
+        "ko": [
+          "내장 무손실 음원",
+          "내장 무손실 소스"
+        ],
+        "en": [
+          "built-in lossless"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settings.addonsTitle": {
+            "ko": "음원 소스",
+            "en": "Music sources"
+          },
+          "settingsAddons.addTitle": {
+            "ko": "애드온 추가",
+            "en": "Add an Addon"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "음원 소스",
+          "애드온",
+          "내장 무손실 음원"
+        ]
+      },
+      "note": "화면 이름은 음원 소스예요. 직접 추가하는 서버만 애드온이라고 불러요."
+    },
+    {
+      "id": "8",
+      "feature": "더 좋은 음질로 바꾸기",
+      "ko": [
+        "음질 업그레이드"
+      ],
+      "en": [
+        "Upgrade quality"
+      ],
+      "old": {
+        "ko": [
+          "품질 향상"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "trackMenu.upgradeQuality": {
+            "ko": "음질 업그레이드",
+            "en": "Upgrade quality"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "음질 업그레이드",
+          "품질 향상"
+        ]
+      }
+    },
+    {
+      "id": "9",
+      "feature": "영상으로 바꾸기",
+      "ko": [
+        "동영상으로 전환",
+        "오디오로 전환"
+      ],
+      "en": [
+        "Switch to video",
+        "Switch to audio"
+      ],
+      "old": {
+        "ko": [
+          "비디오로 변환",
+          "동영상으로 변환",
+          "오디오로 변환"
+        ],
+        "en": [
+          "convert to video",
+          "convert to audio"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "trackMenu.convertToVideo": {
+            "ko": "동영상으로 전환",
+            "en": "Switch to video"
+          },
+          "trackMenu.convertToAudio": {
+            "ko": "오디오로 전환",
+            "en": "Switch to audio"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "동영상으로 전환",
+          "비디오로 변환"
+        ]
+      }
+    },
+    {
+      "id": "10",
+      "feature": "움직이는 커버",
+      "ko": [
+        "움직이는 커버"
+      ],
+      "en": [
+        "Animated cover art"
+      ],
+      "old": {
+        "ko": [
+          "움직이는 앨범 아트",
+          "움직이는 커버 아트",
+          "모션 커버"
+        ],
+        "en": [
+          "animated artwork",
+          "animated song art",
+          "animated art",
+          "motion artwork",
+          "moving cover"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settingsIntegration.animatedArtLabel": {
+            "ko": "움직이는 커버",
+            "en": "Animated cover art"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "움직이는 커버",
+          "움직이는 앨범 아트"
+        ]
+      },
+      "note": "Spotify Canvas는 이름 그대로예요."
+    },
+    {
+      "id": "11",
+      "feature": "아티스트 손글씨",
+      "ko": [
+        "아티스트 사인"
+      ],
+      "en": [
+        "Artist signatures"
+      ],
+      "old": {
+        "ko": [
+          "아티스트 서명",
+          "서명 API"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settingsAppearance.signatureLabel": {
+            "ko": "아티스트 사인",
+            "en": "Artist signatures"
+          },
+          "settingsAppearance.signatureUrlAria": {
+            "ko": "사인 API URL",
+            "en": "Signature API URL"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "아티스트 사인",
+          "아티스트 서명"
+        ]
+      }
+    },
+    {
+      "id": "12",
+      "feature": "노래 풀이",
+      "ko": [
+        "노래 해석"
+      ],
+      "en": [
+        "Song meaning"
+      ],
+      "old": {
+        "ko": [
+          "해설"
+        ],
+        "en": [
+          "song explanation",
+          "explanation"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "lyrics.songMeaning": {
+            "ko": "노래 해석",
+            "en": "Song meaning"
+          },
+          "meaning.heading": {
+            "ko": "노래 해석",
+            "en": "Song meaning"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "노래 해석",
+          "해설"
+        ]
+      }
+    },
+    {
+      "id": "13",
+      "feature": "노래방",
+      "ko": [
+        "노래방",
+        "보컬 소리 줄이기"
+      ],
+      "en": [
+        "Karaoke",
+        "Turn the vocals down"
+      ],
+      "old": {
+        "ko": [
+          "노래방 모드",
+          "보컬 줄이기",
+          "따라 부르기"
+        ],
+        "en": [
+          "sing along",
+          "singing along"
+        ]
+      },
+      "allow": {
+        "ko": [
+          "Claude (따라 부르기)",
+          "Gemini (따라 부르기)"
+        ],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "player.karaokeStart": {
+            "ko": "노래방: 보컬 소리 줄이기",
+            "en": "Karaoke: turn the vocals down"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "노래방",
+          "보컬 소리 줄이기",
+          "따라 부르기"
+        ]
+      },
+      "note": "AI 발음 방식의 \"따라 부르기\"는 그대로예요. 노래방은 설정이 아니라 가사 화면의 버튼이에요."
+    },
+    {
+      "id": "14",
+      "feature": "서로 연결하기",
+      "ko": [
+        "휴대폰과 PC 연결",
+        "PC 연결",
+        "휴대폰 연결"
+      ],
+      "en": [
+        "Connect phone and PC",
+        "Connect to PC",
+        "Connect to Phone"
+      ],
+      "old": {
+        "ko": [
+          "PC에 연결",
+          "Devices → Pair a phone"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settings.connectTitle": {
+            "ko": "휴대폰 연결",
+            "en": "Connect to Phone"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "휴대폰 연결",
+          "PC 연결"
+        ]
+      }
+    },
+    {
+      "id": "15",
+      "feature": "곡 모음",
+      "ko": [
+        "재생목록"
+      ],
+      "en": [
+        "Playlist"
+      ],
+      "old": {
+        "ko": [
+          "플레이리스트"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "nav.playlists": {
+            "ko": "재생목록",
+            "en": "Playlists"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "재생목록",
+          "플레이리스트"
+        ]
+      }
+    },
+    {
+      "id": "16",
+      "feature": "곡 그림",
+      "ko": [
+        "커버",
+        "아티스트 사진"
+      ],
+      "en": [
+        "Cover art",
+        "Artist photo"
+      ],
+      "old": {
+        "ko": [
+          "앨범 아트",
+          "아트워크",
+          "커버 아트"
+        ],
+        "en": [
+          "artwork",
+          "album art",
+          "artist art"
+        ]
+      },
+      "allow": {
+        "ko": [
+          "앨범 아티스트"
+        ],
+        "en": [
+          "album artist"
+        ]
+      },
+      "names": {
+        "pc": {
+          "settingsIntegration.artistArtLabel": {
+            "ko": "아티스트 사진",
+            "en": "Artist photos"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "커버",
+          "앨범 아트",
+          "아트워크",
+          "아티스트 사진"
+        ]
+      },
+      "note": "\"아티스트 아트워크\"는 커버가 아니라 아티스트 사진이에요."
+    },
+    {
+      "id": "17",
+      "feature": "소리 품질",
+      "ko": [
+        "음질",
+        "화질"
+      ],
+      "en": [
+        "Audio quality",
+        "Video quality"
+      ],
+      "old": {
+        "ko": [
+          "오디오 품질",
+          "사운드 품질"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "player.videoQuality": {
+            "ko": "동영상 화질",
+            "en": "Video quality"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "음질",
+          "화질",
+          "오디오 품질"
+        ]
+      },
+      "note": "신호 처리 상세(리샘플러의 품질)와 AI 번역의 품질은 소리 품질이 아니라 그대로예요."
+    },
+    {
+      "id": "18",
+      "feature": "영상",
+      "ko": [
+        "동영상",
+        "뮤직비디오"
+      ],
+      "en": [
+        "Video",
+        "Music video"
+      ],
+      "old": {
+        "ko": [
+          "비디오",
+          "영상"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [
+          "뮤직비디오",
+          "뮤직 비디오",
+          "동영상"
+        ],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "kind.video": {
+            "ko": "동영상",
+            "en": "Video"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "동영상",
+          "뮤직비디오",
+          "비디오",
+          "영상"
+        ]
+      }
+    },
+    {
+      "id": "19",
+      "feature": "듣는 기계",
+      "ko": [
+        "기기"
+      ],
+      "en": [
+        "Device"
+      ],
+      "old": {
+        "ko": [
+          "장치",
+          "디바이스"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "devices.label": {
+            "ko": "기기",
+            "en": "Devices"
+          },
+          "pipeline.rowDevice": {
+            "ko": "기기",
+            "en": "Device"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "기기",
+          "장치"
+        ]
+      }
+    },
+    {
+      "id": "20",
+      "feature": "노래 한 곡",
+      "ko": [
+        "곡"
+      ],
+      "en": [
+        "Song"
+      ],
+      "old": {
+        "ko": [
+          "트랙"
+        ],
+        "en": [
+          "track",
+          "tracks"
+        ]
+      },
+      "allow": {
+        "ko": [
+          "트랙 번호",
+          "사운드트랙"
+        ],
+        "en": [
+          "track number",
+          "soundtrack",
+          "tracks daily requests"
+        ]
+      },
+      "names": {
+        "pc": {
+          "pipeline.stageTrack": {
+            "ko": "곡 정보",
+            "en": "Song info"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "곡",
+          "트랙"
+        ]
+      },
+      "note": "트랙 번호, 사운드트랙, 개발자 화면은 그대로예요. 곡을 뜻하는 일상어 \"노래\"도 그대로 쓸 수 있어요."
+    },
+    {
+      "id": "21",
+      "feature": "마음에 드는 곡 표시",
+      "ko": [
+        "좋아요"
+      ],
+      "en": [
+        "Like"
+      ],
+      "old": {
+        "ko": [
+          "즐겨찾기"
+        ],
+        "en": [
+          "favorite",
+          "unfavorite",
+          "favourite"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "favorite.add": {
+            "ko": "좋아요",
+            "en": "Like"
+          },
+          "favorite.remove": {
+            "ko": "좋아요 취소",
+            "en": "Unlike"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "좋아요",
+          "즐겨찾기"
+        ]
+      }
+    },
+    {
+      "id": "22",
+      "feature": "다시 해 보기",
+      "ko": [
+        "다시 시도"
+      ],
+      "en": [
+        "Try again"
+      ],
+      "old": {
+        "ko": [
+          "재시도"
+        ],
+        "en": [
+          "retry"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "common.retry": {
+            "ko": "다시 시도",
+            "en": "Try again"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [],
+        "why": "설정에서 찾는 이름이 아니에요 (버튼 글자이거나 PC에 없는 기능)."
+      }
+    },
+    {
+      "id": "23",
+      "feature": "지우기와 빼기",
+      "ko": [
+        "삭제",
+        "제거"
+      ],
+      "en": [
+        "Delete",
+        "Remove"
+      ],
+      "old": {
+        "ko": [
+          "기록에서 삭제"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "common.delete": {
+            "ko": "삭제",
+            "en": "Delete"
+          },
+          "common.remove": {
+            "ko": "제거",
+            "en": "Remove"
+          },
+          "trackMenu.removeFromHistory": {
+            "ko": "재생 기록에서 제거",
+            "en": "Remove from history"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [],
+        "why": "설정에서 찾는 이름이 아니에요 (버튼 글자이거나 PC에 없는 기능)."
+      },
+      "note": "삭제는 없어지는 것, 제거는 목록에서만 빠지는 것이에요."
+    },
+    {
+      "id": "24",
+      "feature": "들은 곡 목록",
+      "ko": [
+        "재생 기록"
+      ],
+      "en": [
+        "History"
+      ],
+      "old": {
+        "ko": [
+          "최근 재생"
+        ],
+        "en": [
+          "recently played"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "nav.recent": {
+            "ko": "재생 기록",
+            "en": "History"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "재생 기록",
+          "최근 재생"
+        ]
+      }
+    },
+    {
+      "id": "25",
+      "feature": "소리 크기",
+      "ko": [
+        "볼륨",
+        "음량 고르게"
+      ],
+      "en": [
+        "Volume",
+        "Even out loudness"
+      ],
+      "old": {
+        "ko": [
+          "음량 정규화",
+          "음량 평준화",
+          "음량 막대"
+        ],
+        "en": [
+          "loudness normalization",
+          "normalize loudness"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "player.volume": {
+            "ko": "볼륨",
+            "en": "Volume"
+          },
+          "pipeline.rowLoudness": {
+            "ko": "음량 고르게",
+            "en": "Even out loudness"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "볼륨",
+          "음량 고르게",
+          "음량 정규화"
+        ]
+      },
+      "note": "곡 정보의 측정값 \"음량\"은 그대로예요."
+    },
+    {
+      "id": "26",
+      "feature": "AI 켜는 스위치",
+      "ko": [
+        "AI 번역"
+      ],
+      "en": [
+        "AI translation"
+      ],
+      "old": {
+        "ko": [
+          "가사에 AI 사용",
+          "AI 가사 번역"
+        ],
+        "en": [
+          "use ai for lyrics",
+          "claude for lyrics",
+          "gemini for lyrics"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "aiLyrics.useClaudeTitle": {
+            "ko": "AI 번역",
+            "en": "AI translation"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "AI 번역",
+          "가사에 AI 사용"
+        ]
+      }
+    },
+    {
+      "id": "27",
+      "feature": "AI 고르기",
+      "ko": [
+        "AI 제공자"
+      ],
+      "en": [
+        "AI provider"
+      ],
+      "old": {
+        "ko": [],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "aiLyrics.providerTitle": {
+            "ko": "AI 제공자",
+            "en": "AI provider"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "AI 제공자",
+          "Claude",
+          "Gemini"
+        ]
+      },
+      "note": "안내에서는 \"어떤 AI를 쓸까요? / Which AI would you like?\"라고 물어요."
+    },
+    {
+      "id": "28",
+      "feature": "Gemini를 무료로 쓰기",
+      "ko": [
+        "무료 등급",
+        "유료 등급"
+      ],
+      "en": [
+        "Free tier",
+        "Paid tier"
+      ],
+      "old": {
+        "ko": [
+          "티어"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "aiLyrics.geminiFreeTierTitle": {
+            "ko": "Gemini 무료 등급 사용 중",
+            "en": "Using the Gemini free tier"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "무료 등급",
+          "무료 티어"
+        ]
+      },
+      "note": "안내에서는 \"무료로 쓰기\"라고 해요."
+    },
+    {
+      "id": "29",
+      "feature": "AI에 쓰는 한 달 한도",
+      "ko": [
+        "월 한도"
+      ],
+      "en": [
+        "Monthly limit"
+      ],
+      "old": {
+        "ko": [
+          "월간",
+          "예산"
+        ],
+        "en": [
+          "budget"
+        ]
+      },
+      "allow": {
+        "ko": [
+          "월간 청취자",
+          "월간 리플레이"
+        ],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "aiLyrics.monthlyLimitTitle": {
+            "ko": "월 한도 (USD)",
+            "en": "Monthly limit (USD)"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "월 한도",
+          "월간",
+          "예산"
+        ]
+      },
+      "note": "\"월간 청취자\"와 리플레이의 \"월간\"은 그대로예요."
+    },
+    {
+      "id": "30",
+      "feature": "번역을 알아서 켜기",
+      "ko": [
+        "가사 자동 번역"
+      ],
+      "en": [
+        "Auto-translate lyrics"
+      ],
+      "old": {
+        "ko": [
+          "외국어 곡 자동 번역"
+        ],
+        "en": [
+          "auto-translate foreign"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "aiLyrics.autoTranslateTitle": {
+            "ko": "가사 자동 번역",
+            "en": "Auto-translate lyrics"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "가사 자동 번역",
+          "외국어 곡 자동 번역"
+        ]
+      }
+    },
+    {
+      "id": "31",
+      "feature": "업데이트 소식",
+      "ko": [
+        "새 기능"
+      ],
+      "en": [
+        "What’s new"
+      ],
+      "old": {
+        "ko": [
+          "새로 바뀐 점",
+          "새로워진 점"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "update.whatsNew": {
+            "ko": "새 기능",
+            "en": "What’s new"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "새 기능",
+          "새로 바뀐 점"
+        ]
+      }
+    },
+    {
+      "id": "32",
+      "feature": "보이는 모양 설정",
+      "ko": [
+        "화면과 모양"
+      ],
+      "en": [
+        "Appearance"
+      ],
+      "old": {
+        "ko": [
+          "화면 및 모양"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settings.appearanceTitle": {
+            "ko": "화면과 모양",
+            "en": "Appearance"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "화면과 모양",
+          "화면 및 모양"
+        ]
+      }
+    },
+    {
+      "id": "33",
+      "feature": "들은 곡을 다른 서비스에 남기기",
+      "ko": [
+        "들은 곡 기록 보내기 (스크로블)",
+        "기록 보내기"
+      ],
+      "en": [
+        "Scrobbling"
+      ],
+      "old": {
+        "ko": [
+          "스크로블"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [
+          "(스크로블)"
+        ],
+        "en": []
+      },
+      "names": {
+        "pc": {},
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [],
+        "why": "설정에서 찾는 이름이 아니에요 (버튼 글자이거나 PC에 없는 기능)."
+      },
+      "note": "PC에는 이 기능이 없어요."
+    },
+    {
+      "id": "34",
+      "feature": "안내 창의 버튼",
+      "ko": [
+        "다음",
+        "이전",
+        "건너뛰기",
+        "알겠어요",
+        "바로 가기"
+      ],
+      "en": [
+        "Next",
+        "Back",
+        "Skip",
+        "Got it",
+        "Take me there"
+      ],
+      "old": {
+        "ko": [],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {},
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [],
+        "why": "설정에서 찾는 이름이 아니에요 (버튼 글자이거나 PC에 없는 기능)."
+      },
+      "note": "새 안내에만 써요."
+    },
+    {
+      "id": "S1",
+      "feature": "글자마다 따라가는 가사 설정",
+      "ko": [
+        "글자마다 따라가는 가사 먼저 찾기"
+      ],
+      "en": [
+        "Prefer word-by-word lyrics"
+      ],
+      "old": {
+        "ko": [
+          "음절 단위"
+        ],
+        "en": [
+          "prefer syllable"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settingsAppearance.preferSyllablesLabel": {
+            "ko": "글자마다 따라가는 가사 먼저 찾기",
+            "en": "Prefer word-by-word lyrics"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "글자마다",
+          "음절"
+        ]
+      },
+      "note": "34가지와 함께 바꾸는 설정 이름이에요 (설계서 7-3)."
+    },
+    {
+      "id": "S2",
+      "feature": "처음부터 고음질 설정",
+      "ko": [
+        "처음부터 고음질로 시작하기"
+      ],
+      "en": [
+        "Start in best quality"
+      ],
+      "old": {
+        "ko": [
+          "소스에서 직접 스트리밍",
+          "소스 직접 스트리밍"
+        ],
+        "en": [
+          "direct source stream"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "settingsAddons.directStreamLabel": {
+            "ko": "처음부터 고음질로 시작하기",
+            "en": "Start in best quality"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "고음질",
+          "소스 직접 스트리밍"
+        ]
+      }
+    },
+    {
+      "id": "S3",
+      "feature": "PC의 가사 설정 줄",
+      "ko": [
+        "가사와 AI 번역"
+      ],
+      "en": [
+        "Lyrics & AI translation"
+      ],
+      "old": {
+        "ko": [
+          "가사 제공처"
+        ],
+        "en": []
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "lyrics.sourcesTitle": {
+            "ko": "가사와 AI 번역",
+            "en": "Lyrics & AI translation"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "가사와 AI 번역",
+          "가사"
+        ]
+      }
+    },
+    {
+      "id": "S4",
+      "feature": "PC의 Claude 키 칸",
+      "ko": [
+        "Claude API 키"
+      ],
+      "en": [
+        "Claude API key"
+      ],
+      "old": {
+        "ko": [
+          "Anthropic API 키"
+        ],
+        "en": [
+          "anthropic api key"
+        ]
+      },
+      "allow": {
+        "ko": [],
+        "en": []
+      },
+      "names": {
+        "pc": {
+          "aiLyrics.apiKeyTitle": {
+            "ko": "Claude API 키",
+            "en": "Claude API key"
+          }
+        },
+        "android": {}
+      },
+      "settingsSearch": {
+        "ko": [
+          "API 키"
+        ]
+      }
+    }
+  ],
+  "allowKeys": {
+    "pc": {
+      "debug.testTracks": {
+        "ids": [
+          "20"
+        ],
+        "why": "개발자 화면"
+      },
+      "debug.trackLog": {
+        "ids": [
+          "20"
+        ],
+        "why": "개발자 화면"
+      },
+      "debug.showCurrent": {
+        "ids": [
+          "20"
+        ],
+        "why": "개발자 화면"
+      }
+    },
+    "android": {}
+  },
+  "settingsSearchExtra": [
+    "AI",
+    "번역",
+    "Claude",
+    "Gemini",
+    "단축키",
+    "도움말"
+  ]
+}

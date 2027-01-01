@@ -808,7 +808,7 @@ describe('downloadTrack', () => {
 
       mockToast.mockClear();
       await removeDownloadedTrack(track.videoId);
-      expect(mockToast).toHaveBeenCalledWith('다운로드를 제거했어요');
+      expect(mockToast).toHaveBeenCalledWith('다운로드를 삭제했어요');
 
       // Failure toast + failure status label
       mockToast.mockClear();
@@ -833,7 +833,7 @@ describe('downloadTrack', () => {
 
       mockToast.mockClear();
       await removeAlbumDownloads('Whenever You Need Somebody', albumTracks);
-      expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 다운로드를 제거했어요');
+      expect(mockToast).toHaveBeenCalledWith('“Whenever You Need Somebody” 다운로드를 삭제했어요');
 
       // Partial album completion
       mockToast.mockClear();
@@ -847,7 +847,7 @@ describe('downloadTrack', () => {
       mockToast.mockClear();
       setLocale('en');
       await removeDownloadedTrack('ko-alb-1');
-      expect(mockToast).toHaveBeenCalledWith('Removed download');
+      expect(mockToast).toHaveBeenCalledWith('Deleted the download');
     } finally {
       setLocale('ko');
     }
@@ -926,8 +926,8 @@ describe('TrackMenu download UI lifecycle', () => {
     });
     const completedMenu = document.body.querySelector('[role="menu"]');
     expect(completedMenu?.textContent).toContain('다운로드됨');
-    expect(completedMenu?.textContent).toContain('제거');
-    expect(completedMenu?.textContent).not.toContain('삭제');
+    expect(completedMenu?.textContent).toContain('삭제');
+    expect(completedMenu?.textContent).not.toContain('제거');
     expect(completedMenu?.querySelector('.text-key')).toBeNull();
 
     act(() => {
@@ -1009,7 +1009,7 @@ describe('TrackMenu download UI lifecycle', () => {
 
     expect(host.textContent).toContain('다운로드 음질');
     expect(host.textContent).toContain('가사 함께 다운로드');
-    expect(host.textContent).toContain('움직이는 앨범 아트 다운로드');
+    expect(host.textContent).toContain('움직이는 커버 다운로드');
 
     const switches = Array.from(host.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
     expect(switches).toHaveLength(2);

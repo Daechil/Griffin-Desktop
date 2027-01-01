@@ -140,11 +140,11 @@ describe('playlist page controls', () => {
   it('offers the album menu, holding Download all until every page is in', async () => {
     await click(button('내 목록 추가 옵션'));
     expect(menuItem('모두 다운로드').disabled).toBe(true);
-    expect(menuItem('대기열에 추가').disabled).toBe(true);
+    expect(menuItem('다음 곡 목록에 추가').disabled).toBe(true);
     expect(menuItem('공유')).toBeTruthy();
     await arrive();
     expect(menuItem('모두 다운로드').disabled).toBe(false);
-    expect(menuItem('대기열에 추가').disabled).toBe(false);
+    expect(menuItem('다음 곡 목록에 추가').disabled).toBe(false);
   });
 
   it('keeps whole-list actions off after a failed page, until a retry brings it in', async () => {
@@ -153,11 +153,11 @@ describe('playlist page controls', () => {
     expect(menuItem('모두 다운로드').disabled).toBe(true);
     expect(menuItem('모두 다운로드').textContent).toContain('더 불러오지 못했어요.');
     expect(menuItem('바로 다음에 재생').disabled).toBe(true);
-    expect(menuItem('대기열에 추가').disabled).toBe(true);
+    expect(menuItem('다음 곡 목록에 추가').disabled).toBe(true);
     await click(menuItem('다시 시도'));
     await arrive();
     expect(menuItem('모두 다운로드').disabled).toBe(false);
-    expect(menuItem('대기열에 추가').disabled).toBe(false);
+    expect(menuItem('다음 곡 목록에 추가').disabled).toBe(false);
   });
 
   it('neither shows nor plays a sorted part when a page fails', async () => {
@@ -183,7 +183,7 @@ describe('playlist page controls', () => {
     });
     await click(button('내 목록 추가 옵션'));
     expect(menuItem('모두 다운로드').disabled).toBe(true);
-    expect(menuItem('대기열에 추가').disabled).toBe(true);
+    expect(menuItem('다음 곡 목록에 추가').disabled).toBe(true);
     expect(host.textContent).toContain('일부만 불러왔어요');
     expect(next).not.toHaveBeenCalled();
   });

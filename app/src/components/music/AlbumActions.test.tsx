@@ -358,7 +358,7 @@ describe('AlbumActions', () => {
     expect(menu).not.toBeNull();
 
     const items = Array.from(menu!.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(['재생목록에 추가', '바로 다음에 재생', '대기열에 추가', '모두 다운로드', '공유']);
+    expect(items).toEqual(['재생목록에 추가', '바로 다음에 재생', '다음 곡 목록에 추가', '모두 다운로드', '공유']);
 
     act(() => (menu!.querySelectorAll('[role="menuitem"]')[1] as HTMLButtonElement).click());
     expect(mockPlayNext).toHaveBeenCalledTimes(1);
@@ -372,7 +372,7 @@ describe('AlbumActions', () => {
     openMenu();
     act(() => (document.body.querySelectorAll('[role="menuitem"]')[2] as HTMLButtonElement).click());
     expect(mockAddToQueue).toHaveBeenCalledTimes(1);
-    expect(mockToast).toHaveBeenCalledWith('대기열에 추가했어요');
+    expect(mockToast).toHaveBeenCalledWith('다음 곡 목록에 추가했어요');
 
     // Refused, as while a phone plays: the player has said so, and nothing was added.
     mockToast.mockClear();
@@ -485,7 +485,7 @@ describe('AlbumActions', () => {
     expect(host.querySelector('button[aria-label="Test Album 다운로드 취소"]')).toBeNull();
     const downloadedMenu = document.body.querySelector('[role="menu"]')!;
     expect(downloadedMenu.textContent).toContain('다운로드됨');
-    expect(downloadedMenu.textContent).toContain('제거');
+    expect(downloadedMenu.textContent).toContain('삭제');
     const removeRow = Array.from(downloadedMenu.querySelectorAll('[role="menuitem"]')).find((el) =>
       el.textContent?.includes('다운로드됨'),
     ) as HTMLButtonElement;
@@ -551,7 +551,7 @@ describe('AlbumActions', () => {
     });
     act(() => (host.querySelector('button[aria-label="Test Album 추가 옵션"]') as HTMLButtonElement).click());
     const items = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(['바로 다음에 재생', '대기열에 추가', '모두 다운로드', '공유']);
+    expect(items).toEqual(['바로 다음에 재생', '다음 곡 목록에 추가', '모두 다운로드', '공유']);
   });
 });
 

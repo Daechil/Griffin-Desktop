@@ -343,14 +343,14 @@ describe('Desktop v3 Laya optional items 1, 3, and 4', () => {
       });
 
       const missEl = host.querySelector('[data-testid="nerd-stats-lossless-miss"]');
-      expect(missEl?.textContent).toBe('무손실 미적용: 15분 초과 트랙은 자동 무손실에서 제외해요');
+      expect(missEl?.textContent).toBe('무손실 미적용: 15분이 넘는 곡은 자동 무손실에서 제외해요');
 
       // Switch to English
       await act(async () => {
         setLocale('en');
       });
       expect(host.querySelector('[data-testid="nerd-stats-lossless-miss"]')?.textContent).toBe(
-        'Lossless skipped: Tracks over 15 minutes skip automatic lossless',
+        'Lossless skipped: Songs over 15 minutes skip automatic lossless',
       );
 
       // Secret/URL passed in sourceName must be masked before rendering
