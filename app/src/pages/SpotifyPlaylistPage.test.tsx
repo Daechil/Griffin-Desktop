@@ -9,6 +9,7 @@ import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
 import { usePlayer } from '@/state/player';
 import { deferred, type Deferred } from '@/testing/deferred';
+import PlaylistPage from './PlaylistPage';
 import SpotifyPlaylistPage from './SpotifyPlaylistPage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,9 +36,13 @@ vi.mock('@/data/music/queries', async (original) => ({ ...(await original<typeof
 const searched: string[] = [];
 const slow = deferred<void>();
 const createPlaylist = vi.hoisted(() => vi.fn(async (_title: string, _videoIds: string[], _description: string) => 'made'));
+/** What YouTube lists of the playlist just made, one answer a read; the last one stays. */
+const listings: Track[][] = [];
+const fetchPlaylist = vi.hoisted(() => vi.fn(async (_id: string): Promise<unknown> => Promise.reject(new Error('offline'))));
 vi.mock('@/data/music/api', async (original) => ({
   ...(await original<typeof import('@/data/music/api')>()),
   createPlaylist,
+  fetchPlaylist,
   searchSongs: async (query: string) => {
     searched.push(query);
     if (query === 'slow') await slow.promise;
@@ -75,6 +80,7 @@ async function open(id: string) {
         <MemoryRouter initialEntries={[`/spotify/${id}`]}>
           <Routes>
             <Route path="/spotify/:id" element={<SpotifyPlaylistPage />} />
+            <Route path="/playlist/:id" element={<PlaylistPage />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -232,4 +238,63 @@ it.each(['이어서 찾기', '찾은 곡만 저장'])('asks to keep looking firs
   }
   expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   close();
+});
+
+// ---- The playlist just made, opened while YouTube does not list its songs yet ----
+
+const listed = (videoId: string) => ({ videoId, title: `listed ${videoId}`, artists: [], album: null, durationSec: 1, explicit: null, thumbnail: null, index: null, plays: null }) as Track;
+
+/** Saves the two songs of playlist [id] as the YouTube Music playlist [made], which YouTube then answers with [answers]. */
+async function save(id: string, made: string, answers: Track[][]) {
+  listings.splice(0, listings.length, ...answers);
+  fetchPlaylist.mockClear();
+  fetchPlaylist.mockImplementation(async (of: string) => {
+    const tracks = listings.length > 1 ? listings.shift()! : listings[0]!;
+    return { page: { id: of, title: '스포티파이 목록', subtitle: '', meta: '', description: null, thumbnail: null, artists: [], explicit: false, library: null, tracks }, more: null };
+  });
+  createPlaylist.mockResolvedValueOnce(made);
+  const page = await open(id);
+  await page.answer(`a-${id}`, `b-${id}`, `none-${id}`);
+  await act(async () => page.button('YouTube Music으로 가져오기').click());
+  await act(async () => [...document.body.querySelectorAll('button')].find((b) => b.textContent === '재생목록 만들기')!.click());
+  await pass(200);
+  await pass(200);
+  return page;
+}
+const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+it('shows the saved songs at once, and YouTube’s own rows once it lists them', async () => {
+  const { host, rows, close } = await save('s9', 'made-9', [[], [], [listed('yt-a-s9'), listed('yt-b-s9')]]);
+  expect(host.textContent).toContain('스포티파이 목록');
+  expect(rows()).toEqual(['yt-a-s9', 'yt-b-s9']);
+  await pass(20_000);
+  expect(rows()).toEqual(['yt-a-s9', 'yt-b-s9']);
+  const { playlistCachedTracks } = await import('@/data/music/queries');
+  expect(playlistCachedTracks('VLmade-9').map((t) => t.title)).toEqual(['listed yt-a-s9', 'listed yt-b-s9']);
+  expect(fetchPlaylist).toHaveBeenCalledTimes(3);
+  close();
+});
+
+it('keeps the saved songs while YouTube lists none, and takes its word on the next visit', async () => {
+  const { rows, close } = await save('s10', 'made-10', [[]]);
+  await pass(20_000);
+  expect(rows()).toEqual(['yt-a-s10', 'yt-b-s10']);
+  close();
+
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/playlist/VLmade-10']}>
+          <Routes>
+            <Route path="/playlist/:id" element={<PlaylistPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  );
+  await pass(1_000);
+  expect(host.querySelectorAll('li')).toHaveLength(0);
+  act(() => root.unmount());
 });

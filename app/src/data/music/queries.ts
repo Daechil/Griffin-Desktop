@@ -145,6 +145,35 @@ export function playlistCachedTracks(id: string): Track[] {
   return data?.pages.flatMap((page) => page.tracks) ?? [];
 }
 
+/** GRIFFIN: waits before each read of a playlist just made. */
+const SAVED_LISTING_WAITS_MS = [1_000, 2_000, 5_000];
+
+/**
+ * GRIFFIN: puts up a playlist just made on YouTube Music with the songs it was made from, [page]. YouTube
+ * answers one opened right away with nothing in it, and that answer would be kept for STALE. Its own
+ * listing (whose rows can be taken out again) replaces them once it has them all, or is the last one
+ * read with any songs; if it never has any, the next visit reads the playlist again.
+ */
+export async function showSavedPlaylist(page: PlaylistPage): Promise<void> {
+  const { queryKey } = playlistQuery(page.id);
+  const show = (chunk: PlaylistChunk) => queryClient.setQueryData(queryKey, { pages: [chunk], pageParams: [null] });
+  const expected = new Set(page.tracks.map((t) => t.videoId)).size;
+  const epoch = musicCacheEpoch();
+  show({ header: page, tracks: page.tracks, next: null });
+  let listing: PlaylistChunk | null = null;
+  for (const wait of SAVED_LISTING_WAITS_MS) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    if (epoch !== musicCacheEpoch()) return;
+    const read = await fetchPlaylist(page.id).catch(() => null);
+    if (epoch !== musicCacheEpoch()) return;
+    if (!read?.page.tracks.length) continue;
+    listing = { header: read.page, tracks: read.page.tracks, next: read.more };
+    if (listing.tracks.length >= expected || listing.next) break;
+  }
+  if (listing) show(listing);
+  else void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
+}
+
 interface PlaylistLoad {
   epoch: number;
   wanted: Set<() => boolean>;

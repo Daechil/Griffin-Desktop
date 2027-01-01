@@ -97,8 +97,8 @@ export function isSearchRefused(error: unknown): boolean {
 
 /**
  * The YouTube Music song that is [track], or null if there is none:
- * the best candidate by title, artist, length and album, and failing that
- * the search's first hit (SpotifyImporter.matchTrack).
+ * the best candidate by title, artist, length and album (SpotifyImporter.matchTrack).
+ * GRIFFIN: never the search's first hit in its place, which is another song.
  * GRIFFIN: throws when the search failed, which says nothing about the song.
  */
 export async function matchToYouTube(track: SpotifyTrack, signal?: AbortSignal): Promise<Track | null> {
@@ -112,7 +112,7 @@ export async function matchToYouTube(track: SpotifyTrack, signal?: AbortSignal):
     album: track.album,
   };
   const scored = best(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
-  const found = scored?.track ?? candidates[0] ?? null;
+  const found = scored?.track ?? null;
   const result = found && { ...found, thumbnail: found.thumbnail ?? track.imageUrl };
   if (result) matched.set(track.id, result);
   return result;

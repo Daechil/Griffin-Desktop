@@ -9,8 +9,8 @@ import { playList, shuffleList } from '@/components/music/play';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { createPlaylist } from '@/data/music/api';
-import { useSignedIn } from '@/data/music/queries';
-import type { HeaderInfo } from '@/data/music/types';
+import { showSavedPlaylist, useSignedIn } from '@/data/music/queries';
+import type { HeaderInfo, Track } from '@/data/music/types';
 import { useSpotifyPlaylistInfo, useSpotifyRows } from '@/data/spotify/queries';
 import { useExtension } from '@/extension/useExtension';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
@@ -86,7 +86,8 @@ function SpotifyPlaylist({ id }: { id: string }) {
         extra={
           <ImportButton
             title={info.data.name}
-            videoIds={playable.map((t) => t.videoId)}
+            tracks={playable}
+            thumbnail={info.data.imageUrl}
             missing={missing}
             unsettled={rows.unsettled}
             onResume={rows.retry}
@@ -151,14 +152,16 @@ function SpotifyPlaylist({ id }: { id: string }) {
 /** Keeps the matched songs as a private YouTube Music playlist; asks once before writing to the account. */
 function ImportButton({
   title,
-  videoIds,
+  tracks,
+  thumbnail,
   missing,
   unsettled,
   onResume,
   waiting,
 }: {
   title: string;
-  videoIds: string[];
+  tracks: Track[];
+  thumbnail: string | null;
   missing: number;
   unsettled: number;
   onResume: () => void;
@@ -169,8 +172,26 @@ function ImportButton({
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
   const create = useMutation({
-    mutationFn: () => createPlaylist(title, videoIds, t('spotify.importDesc')),
-    onSuccess: (playlistId) => navigate(`/playlist/${encodeURIComponent(`VL${playlistId}`)}`),
+    // GRIFFIN: the songs saved go with it: the page opens on them, not on YouTube's first, empty answer.
+    mutationFn: async (saved: Track[]) => ({
+      saved,
+      id: `VL${await createPlaylist(title, saved.map((track) => track.videoId), t('spotify.importDesc'))}`,
+    }),
+    onSuccess: ({ saved, id }) => {
+      void showSavedPlaylist({
+        id,
+        title,
+        subtitle: t('kind.playlist'),
+        meta: saved.length === 1 ? t('count.songOne', { count: 1 }) : t('count.songs', { count: saved.length }),
+        description: t('spotify.importDesc'),
+        thumbnail,
+        artists: [],
+        explicit: false,
+        library: null,
+        tracks: saved,
+      });
+      navigate(`/playlist/${encodeURIComponent(id)}`);
+    },
   });
   if (!ytSignedIn) return null;
   const label = waiting
@@ -183,7 +204,7 @@ function ImportButton({
   const close = () => setConfirming(false);
   const save = () => {
     close();
-    create.mutate();
+    create.mutate(tracks);
   };
   // GRIFFIN: a dialog in place of upstream's second click, whose question was only a tooltip: it says what
   // is left out, and offers to keep looking first while songs are unchecked.
@@ -193,7 +214,7 @@ function ImportButton({
         className={detailButton.circle}
         aria-label={label}
         title={label}
-        disabled={!!waiting || !videoIds.length || create.isPending}
+        disabled={!!waiting || !tracks.length || create.isPending}
         onClick={() => setConfirming(true)}
       >
         <ListPlus size={18} strokeWidth={2.2} />
@@ -201,7 +222,7 @@ function ImportButton({
       {confirming && (
         <Dialog
           role="alertdialog"
-          title={t('spotify.importConfirm', { count: videoIds.length })}
+          title={t('spotify.importConfirm', { count: tracks.length })}
           description={
             <>
               {missing === 0 && unsettled === 0 && <p>{t('spotify.importAll')}</p>}

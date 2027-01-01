@@ -31,7 +31,7 @@ vi.mock('@/extension/bridge', async (original) => ({
 }));
 
 /** What YouTube Music answers a search with; anything not listed is found. */
-type Answer = 'found' | 'empty' | Error;
+type Answer = 'found' | 'empty' | 'other' | 'below' | Error;
 const answers = new Map<string, Answer>();
 const searches: { query: string; at: number; signal?: AbortSignal }[] = [];
 let running = 0;
@@ -53,7 +53,10 @@ vi.mock('@/data/music/api', async (original) => ({
     }
     const answer = answers.get(query) ?? 'found';
     if (answer instanceof Error) throw answer;
-    return answer === 'empty' ? [] : [{ videoId: `yt-${query}`, title: query, artists: [], album: null, durationSec: null, explicit: null, thumbnail: null, index: null, plays: null }];
+    const row = (videoId: string, title: string) => ({ videoId, title, artists: [], album: null, durationSec: null, explicit: null, thumbnail: null, index: null, plays: null });
+    const other = row('yt-other', 'Gravity');
+    if (answer === 'other') return [other];
+    return answer === 'empty' ? [] : [...(answer === 'below' ? [other] : []), row(`yt-${query}`, query)];
   },
 }));
 
@@ -101,6 +104,15 @@ it.each([
   await wait(5_000);
   expect(page.rows()).toEqual(['missing', 'unsettled']);
   expect(page.state().matching).toBe(0);
+  await page.close();
+});
+
+it('takes a search that brought back only another song for missing, and finds the song below one', async () => {
+  pages.set('others', [['Now or Never', 'Rockstar']]);
+  answers.set('Now or Never', 'other').set('Rockstar', 'below');
+  const page = await open('others');
+  await wait(5_000);
+  expect(page.rows()).toEqual(['missing', 'yt-Rockstar']);
   await page.close();
 });
 
