@@ -18,6 +18,12 @@ import {
   type OriginalNameCacheEntry,
 } from './originalNames';
 
+const { getInnertube } = vi.hoisted(() => ({ getInnertube: vi.fn() }));
+vi.mock('@/playback/youtube/innertube', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/playback/youtube/innertube')>()),
+  getInnertube,
+}));
+
 describe('OriginalNames', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -98,6 +104,29 @@ describe('OriginalNames', () => {
   });
 
   describe('Tier 1: YouTube Music hl=en lookup', () => {
+    it('asks as WEB_REMIX with a YouTube Music version, not the session\'s plain YouTube one', async () => {
+      // The session is YouTube.js's WEB client; music.youtube.com answers WEB_REMIX with a 2.x version 404.
+      getInnertube.mockResolvedValue({
+        session: {
+          api_key: 'test-key',
+          context: { client: { clientName: 'WEB', clientVersion: '2.20260708.00.00', hl: 'ko', gl: 'KR' } },
+        },
+      });
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+      try {
+        configureOriginalNames({ transport: { currentLanguage: () => 'ko-KR' } });
+        await fromYouTubeMusicInEnglish('BzYnNdJhZQw', '밤편지', '아이유');
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
+        expect(body.videoId).toBe('BzYnNdJhZQw');
+        expect(body.context.client).toMatchObject({ clientName: 'WEB_REMIX', hl: 'en', gl: 'US' });
+        expect(body.context.client.clientVersion).toMatch(/^1\./);
+      } finally {
+        fetchMock.mockRestore();
+      }
+    });
+
     it('fetches English name by videoId and caches both hits and misses locally', async () => {
       const fetchYouTubeEnglish = vi.fn().mockResolvedValue({ title: 'Through the Night (밤편지)', artist: 'IU' });
       configureOriginalNames({ transport: { fetchYouTubeEnglish, currentLanguage: () => 'ko-KR' } });

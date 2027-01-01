@@ -550,6 +550,7 @@ const defaultTransport: OriginalNamesTransport = {
   async fetchYouTubeEnglish(videoId: string, signal?: AbortSignal): Promise<OriginalName | null> {
     if (signal?.aborted) throw abortOrTimeoutError(signal.reason);
     const yt = await getInnertube();
+    const { Constants } = await import('youtubei.js/web');
     const combined = combineSignal(signal, 5_000);
     if (combined.aborted) throw abortOrTimeoutError(combined.reason);
     const session = yt.session;
@@ -557,7 +558,9 @@ const defaultTransport: OriginalNamesTransport = {
       ...session.context,
       client: {
         ...session.context.client,
-        clientName: 'WEB_REMIX',
+        // The session's own version is plain YouTube's (2.x), which YouTube Music answers with 404.
+        clientName: Constants.CLIENTS.YTMUSIC.NAME,
+        clientVersion: Constants.CLIENTS.YTMUSIC.VERSION,
         hl: 'en',
         gl: 'US',
       },
