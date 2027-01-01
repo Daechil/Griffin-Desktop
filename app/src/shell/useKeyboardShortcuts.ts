@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+// GRIFFIN: the first-run guide and its windows take every key
+import { guideTakesKeys } from '@/griffin/guide/guideStore';
 import { useNavigate } from 'react-router';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
@@ -47,7 +49,7 @@ export function useKeyboardShortcuts() {
   const navigate = useNavigate();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey) return;
+      if (event.defaultPrevented || event.altKey || guideTakesKeys()) return;
       const player = usePlayer.getState();
       const command = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
@@ -125,7 +127,7 @@ export function useKeyboardShortcuts() {
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
       if (event.key !== ' ' && event.code !== 'Space') return;
-      if (typing(event.target) || inBlockingControl(event.target)) return;
+      if (typing(event.target) || inBlockingControl(event.target) || guideTakesKeys()) return;
       if (closestMatch(event.target, 'button, a, [role="button"], [role="slider"]')) {
         event.preventDefault();
       }

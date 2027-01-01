@@ -1,5 +1,6 @@
-import { useEffect, useId, type ButtonHTMLAttributes, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { trapTab, useModalLayer } from './modalLayer'; // GRIFFIN
 
 /**
  * The app's popup: a scrim, a 14px card that fades in with a slight zoom, a
@@ -27,11 +28,21 @@ export interface DialogProps {
 export function Dialog({ title, description, children, actions, onClose, onSubmit, role = 'dialog' }: DialogProps) {
   const id = useId();
 
+  // GRIFFIN: with one popup over another, Escape and Tab belong to the one on top.
+  const isTop = useModalLayer();
+  const scrim = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTop()) return;
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        onClose();
+      } else trapTab(e, scrim.current);
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, isTop]);
 
   const card = 'flex w-[min(420px,calc(100vw-32px))] animate-zoom flex-col gap-3 rounded-[14px] bg-page p-5 shadow-glass';
   const body = (
@@ -57,6 +68,7 @@ export function Dialog({ title, description, children, actions, onClose, onSubmi
 
   return createPortal(
     <div
+      ref={scrim}
       className="fixed inset-0 z-(--z-modal) grid animate-fade place-items-center bg-scrim"
       onPointerDown={(e) => e.target === e.currentTarget && onClose()}
     >
@@ -93,7 +105,7 @@ export function DialogButton({
   className = '',
   type = 'button',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: keyof typeof BUTTON_TONES }) {
+}: ComponentProps<'button'> & { tone?: keyof typeof BUTTON_TONES }) {
   return (
     <button
       type={type}

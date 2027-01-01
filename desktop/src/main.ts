@@ -18,7 +18,7 @@ import { attachTrayWindow, closeToTray, flushDesktopSettings, onDesktopLanguageC
 import { setUpThumbar, type ThumbarController } from './thumbar';
 import { assertValidMusicDirAtStartup, ensureAppFolders } from './appPaths';
 import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
-import { configFlush, configGet, configSet } from './configStore';
+import { configFlush, configGet, configHadFile, configSet } from './configStore';
 import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './playbackStore';
 // GRIFFIN: upstream BitChord-PC a555124f + P2-5/P3-9 (forget & verify per-service cookies on sign-out)
 import { createSignOutBridgeHandler } from './signOut';
@@ -496,6 +496,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('bitchord-downloads:remove', (event, path: unknown) => (fromPage(event) ? deleteDownload(path) : false));
   ipcMain.handle('bitchord-downloads:reveal', (event, path: unknown) => (fromPage(event) ? revealDownload(path) : false));
   ipcMain.handle('bitchord-config:get', (event) => (fromPage(event) ? configGet() : null));
+  // GRIFFIN: for the first-run guide; an unknown page is told yes, which shows nothing.
+  ipcMain.handle('bitchord-config:had-file', (event) => (fromPage(event) ? configHadFile() : true));
   ipcMain.handle('bitchord-config:set', (event, patch: unknown) => {
     if (!fromPage(event)) return null;
     if (patch && typeof patch === 'object' && !Array.isArray(patch)) configSet(patch as Record<string, unknown>);

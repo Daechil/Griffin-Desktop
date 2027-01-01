@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { config } from '@/config';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
+import { useModalLayer } from '@/components/modalLayer'; // GRIFFIN
 import { getBridge } from '@/extension/bridge';
 import { LYRIC_EXTENSION_ORIGINS as EXTENSION_ORIGINS } from '@/lyrics/http';
 import { useLyricsSettings } from '@/lyrics/settings';
@@ -23,7 +24,7 @@ const moveButton =
  * Lyric providers, as the desktop's settings have them: toggle each on or off,
  * put them in order, and prefer syllable timing.
  */
-export function LyricsSettings({ onClose }: { onClose: () => void }) {
+export function LyricsSettings({ onClose, startAtAi = false }: { onClose: () => void; startAtAi?: boolean }) {
   const t = useT();
   const { order, disabled, setEnabled, move, reset } = useLyricsSettings();
   const [granted, setGranted] = useState<string[] | null>(null);
@@ -32,6 +33,13 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
   const backdropRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // GRIFFIN: opened from the guide or the help page, at its AI section.
+  const ai = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (startAtAi) ai.current?.scrollIntoView?.({ block: 'start' });
+  }, [startAtAi]);
+  const isTop = useModalLayer(); // GRIFFIN: the key guide opens over this
 
   const requestClose = useCallback(() => {
     if (closingRef.current) return;
@@ -98,7 +106,7 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
     check();
     window.addEventListener('focus', check);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && isTop()) {
         e.stopImmediatePropagation();
         requestClose();
       }
@@ -108,7 +116,7 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
       window.removeEventListener('focus', check);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [requestClose]);
+  }, [requestClose, isTop]);
 
   const missing = granted ? EXTENSION_ORIGINS.filter((o) => !granted.includes(o)) : [];
 
@@ -205,7 +213,9 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
             </>
           )}
           {/* GRIFFIN: AI lyrics translation, pronunciation, furigana & Claude usage settings */}
-          <ClaudeSettingsSection />
+          <div ref={ai}>
+            <ClaudeSettingsSection />
+          </div>
 
           <div className="mt-4 flex justify-end">
             <button

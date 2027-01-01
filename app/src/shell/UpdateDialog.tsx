@@ -4,6 +4,7 @@ import { Dialog, DialogButton } from '@/components/Dialog';
 import { desktop, type UpdateSnapshot } from '@/desktop';
 // GRIFFIN: i18n
 import { useT, type I18nKey } from '@/i18n';
+import { useGuide } from '@/griffin/guide/guideStore';
 import { ReleaseNotes } from './ReleaseNotes';
 import { closeUpdateDialog, useSoftwareUpdate, useUpdateDialog } from './softwareUpdate';
 
@@ -29,7 +30,9 @@ export function SoftwareUpdateHost() {
     }
   }, [version]);
 
-  if (!open || !snapshot?.available) return null;
+  // GRIFFIN: an update found during the first-run guide is offered once the guide closes.
+  const guideOpen = useGuide((s) => s.phase === 'open');
+  if (!open || guideOpen || !snapshot?.available) return null;
   return <UpdateDialog snapshot={snapshot} onClose={closeUpdateDialog} />;
 }
 

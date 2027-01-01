@@ -1,5 +1,6 @@
 ﻿import { lazy, Suspense, useEffect, useState } from 'react';
 import { AudioLines, ChevronRight, Gauge, Globe, Layers, Link2, Palette, PenTool, Quote, ShieldCheck } from 'lucide-react';
+import { useSearchParams } from 'react-router';
 import { config } from '@/config';
 import { PageHeader } from '@/components/PageHeader';
 import { useAppleSettings, type MotionQuality } from '@/data/apple/motionArt';
@@ -173,7 +174,10 @@ export default function AppearanceSettingsPage() {
   const setLocale = useLocale((s) => s.setLocale);
   const extension = useExtension();
   const present = extension.state === 'present';
-  const [lyrics, setLyrics] = useState(false);
+  // GRIFFIN: `?lyrics=ai` opens the lyrics window at its AI section (guide, help page).
+  const [params, setParams] = useSearchParams();
+  const toAi = params.get('lyrics') === 'ai';
+  const [lyrics, setLyrics] = useState(toAi);
   const theme = useUi((s) => s.theme);
   const setTheme = useUi((s) => s.setTheme);
   const fullScreenTheme = useUi((s) => s.fullScreenTheme);
@@ -298,7 +302,13 @@ export default function AppearanceSettingsPage() {
       </div>
       {lyrics && (
         <Suspense fallback={null}>
-          <LyricsSettings onClose={() => setLyrics(false)} />
+          <LyricsSettings
+            startAtAi={toAi}
+            onClose={() => {
+              setLyrics(false);
+              if (toAi) setParams({}, { replace: true });
+            }}
+          />
         </Suspense>
       )}
     </div>

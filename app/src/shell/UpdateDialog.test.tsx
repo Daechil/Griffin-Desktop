@@ -29,6 +29,7 @@ vi.mock('@/desktop', () => ({ desktop: { platform: 'win32', updates, openExterna
 
 const { SoftwareUpdateHost } = await import('./UpdateDialog');
 const { parseBlocks } = await import('./ReleaseNotes');
+const { useGuide } = await import('@/griffin/guide/guideStore');
 const { openUpdateDialog, resetSoftwareUpdateForTests } = await import('./softwareUpdate');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -79,6 +80,15 @@ describe('SoftwareUpdateHost', () => {
     expect(dialog()?.querySelector('strong')?.textContent).toBe('Bit-Perfect');
     click(button('지금 다운로드'));
     expect(updates.download).toHaveBeenCalledOnce();
+  });
+
+  // GRIFFIN: whichever of the two came first stays; the other waits.
+  it('waits for the first-run guide to close', () => {
+    act(() => useGuide.setState({ phase: 'open' }));
+    push(snapshot());
+    expect(dialog()).toBeNull();
+    act(() => useGuide.getState().finish(false));
+    expect(dialog()?.textContent).toContain('소프트웨어 업데이트');
   });
 
   it('shows progress while downloading, and Cancel stops it', () => {

@@ -1,3 +1,5 @@
+// GRIFFIN: decides who sees the first-run guide, so it must run before anything here writes to storage. Keep it first.
+import { firstRun } from '@/griffin/guide/boot';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -7,6 +9,7 @@ import { desktop } from '@/desktop';
 import { registerTier3Resolver } from '@/griffin/originalNames';
 import { activeAiModel, useGriffinTranslationSettings } from '@/griffin/lyrics/translationSettings';
 import type { AiModelId } from '@/griffin/lyrics/types';
+import { adoptFirstRun } from '@/griffin/guide/guideStore';
 // GRIFFIN: sync UI locale with Electron Main for tray and dialogs
 import { initDesktopLocaleSync } from '@/i18n';
 import { queryClient } from '@/lib/queryClient';
@@ -15,6 +18,9 @@ import '@/styles/global.css';
 
 // GRIFFIN: sync initial language between renderer and Electron Main
 void initDesktopLocaleSync();
+
+// GRIFFIN: the first-run guide opens in AppShell once this is settled.
+void firstRun.then(() => adoptFirstRun());
 
 // GRIFFIN: Tier 3 resolver only runs on non-realtime/download opt-in (`allowTier3: true`), never blocking playback.
 // P2-05: Snapshot (provider, model, settingsGeneration) at call start via contextProvider so upper caches & dedupe stay scoped.

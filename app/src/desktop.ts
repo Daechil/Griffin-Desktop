@@ -229,6 +229,8 @@ interface DesktopApi {
   };
   config?: {
     get(): Promise<Record<string, unknown>>;
+    /** GRIFFIN: whether settings.json was there when the app started (first-run guide). */
+    hadFile?(): Promise<boolean>;
     set(patch: Record<string, unknown>): Promise<Record<string, unknown>>;
   };
   playback?: {

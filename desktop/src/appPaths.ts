@@ -1,5 +1,5 @@
 import { app } from 'electron';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { GRIFFIN_BRAND } from '@bitchord/shared/griffin';
 // GRIFFIN: reuse packaged dev-mode guard so --dev cannot redirect paths in packaged builds (B3).
@@ -111,6 +111,12 @@ function configPaths(fileName: string): string[] {
   const primary = join(appRoot(), 'config', fileName);
   const fallback = join(app.getPath('userData'), 'config', fileName);
   return primary === fallback ? [primary] : [primary, fallback];
+}
+
+// GRIFFIN: tells a missing config file from a damaged one, which readConfigJson cannot.
+/** Whether [fileName] is in either config folder, readable or not. */
+export function configJsonExists(fileName: string): boolean {
+  return configPaths(fileName).some((file) => existsSync(file));
 }
 
 /** Reads [fileName] from `Music/Griffin/config` or the `userData/config` fallback, picking the newer copy. */

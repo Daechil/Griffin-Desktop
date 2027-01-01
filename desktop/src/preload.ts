@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
   },
   config: {
     get: () => ipcRenderer.invoke('bitchord-config:get'),
+    hadFile: () => ipcRenderer.invoke('bitchord-config:had-file'), // GRIFFIN: first-run guide
     set: (patch: unknown) => ipcRenderer.invoke('bitchord-config:set', patch),
   },
   playback: {

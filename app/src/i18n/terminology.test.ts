@@ -6,7 +6,7 @@ import { en, ko } from './index';
 const DICTIONARIES: Record<TermLocale, Record<string, string>> = { ko, en };
 
 /** Words these files match in other people's data: titles, feeds, prompts. None of it is shown as ours. */
-const DATA_FILES = /\.test\.tsx?$|\/i18n\/|\/testing\/|griffin\/(originalNames|trackMatcherRules)\.ts$|griffin\/guide\//;
+const DATA_FILES = /\.test\.tsx?$|\/i18n\/|\/testing\/|griffin\/(originalNames|trackMatcherRules)\.ts$/;
 const SOURCES = import.meta.glob<string>('/src/**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true });
 
 describe('one word for one thing', () => {

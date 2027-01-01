@@ -26,6 +26,8 @@ import { SongInfoDialog } from './SongInfoDialog';
 import { SoftwareUpdateHost } from './UpdateDialog';
 // GRIFFIN: global built-in lossless verification modal, focus auto-verify & expiry toasts
 import { LosslessVerifyHost } from '@/griffin/lossless/LosslessVerifyHost';
+// GRIFFIN: first-run guide and key guides
+import { GuideHost } from '@/griffin/guide/GuideHost';
 import { Toaster } from '@/components/Toaster';
 import { FullScreenPlayer } from './fullScreenLoader';
 import { useRouteMemoryAndScroll } from './navigationMemory';
@@ -188,6 +190,8 @@ export function AppShell() {
       {config.desktop && <SoftwareUpdateHost />}
       {/* GRIFFIN: built-in Tidal/Qobuz verification host */}
       {config.desktop && <LosslessVerifyHost />}
+      {/* GRIFFIN: first-run guide */}
+      {config.desktop && <GuideHost />}
       <Toaster />
     </div>
   );

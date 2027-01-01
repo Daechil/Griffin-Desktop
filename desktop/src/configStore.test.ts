@@ -113,4 +113,21 @@ describe('configStore', () => {
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();
   });
+
+  // GRIFFIN: the first-run guide asks whether this PC has ever had a settings file.
+  it('says there was no settings file on a first launch, even after this launch writes one', async () => {
+    const { configFlush, configHadFile, configSet } = await import('./configStore');
+    expect(configHadFile()).toBe(false);
+    configSet({ player: {} });
+    configFlush();
+    expect(configHadFile()).toBe(false);
+  });
+
+  it('says there was one when it is there, readable or not', async () => {
+    mkdirSync(join(musicDir, 'Griffin', 'config'), { recursive: true });
+    writeFileSync(join(musicDir, 'Griffin', 'config', 'settings.json'), '{ broken');
+    const { configGet, configHadFile } = await import('./configStore');
+    expect(configGet()).toEqual({});
+    expect(configHadFile()).toBe(true);
+  });
 });
