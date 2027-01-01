@@ -491,6 +491,38 @@ describe('downloadTrack', () => {
     expect(text).toContain('covr');
   });
 
+  // GRIFFIN: a downloaded song's artwork points into its own file, which may be gone or damaged by the next download.
+  it.each([
+    ['there', [0xff, 0xd8, 0xff, 0xe0, 0x01], 'saved'],
+    ['gone', null, 'youtube'],
+    ['damaged', [1, 2, 3, 4, 5], 'youtube'],
+  ] as const)('downloads a song again with its saved cover, or YouTube’s when that is %s', async (_state, savedBytes, from) => {
+    const saved = 'bitchord-cover://track/Rick%20Astley%20-%20Never%20Gonna%20Give%20You%20Up.flac';
+    const online = 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg';
+    const onlineBytes = [0xff, 0xd8, 0xff, 0xe0, 0x02];
+    const requested: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      requested.push(url);
+      const bytes = url === online ? onlineBytes : url === saved ? savedBytes : null;
+      return bytes ? new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/jpeg' } }) : new Response(null, { status: 404 });
+    }));
+    mockAddonStreamFor.mockResolvedValue(null);
+    mockLookupLyrics.mockResolvedValue(null);
+    mockFetchTrackLinks.mockResolvedValue({ ...track, thumbnail: online });
+    const flac = new Uint8Array(4 + 4 + 34 + 2);
+    flac.set([0x66, 0x4c, 0x61, 0x43, 0x80, 0, 0, 34]);
+    mockFetchTrackAudio.mockResolvedValue({ bytes: flac.buffer, musicVideo: false, mime: 'audio/flac' });
+
+    expect(await downloadTrack({ ...track, thumbnail: saved })).toBe(true);
+
+    const written = [...(mockDesktopSave.mock.calls[0]![2] as Uint8Array)].join();
+    expect(written.includes(onlineBytes.join())).toBe(from === 'youtube');
+    expect(written.includes([0xff, 0xd8, 0xff, 0xe0, 0x01].join())).toBe(from === 'saved');
+    expect(written.includes('1,2,3,4,5')).toBe(false);
+    expect(requested.includes(online)).toBe(from === 'youtube');
+    expect(mockFetchTrackLinks).toHaveBeenCalledTimes(from === 'youtube' ? 1 : 0);
+  });
+
   it('downloads remaining album tracks cleanly and lets cancelAlbumDownload abort in-flight & queued tracks', async () => {
     const albumTracks: Track[] = [
       { ...track, videoId: 'alb1', title: 'Track One', index: 1 },

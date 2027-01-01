@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { tagAudioFile } from './mediaTagger';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fetchTrackCover, tagAudioFile } from './mediaTagger';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -221,5 +221,39 @@ describe('mediaTagger', () => {
     const covrData = parseMp4Children(tagged, ilstItems.find((b) => b.type === 'covr')!.content, ilstItems.find((b) => b.type === 'covr')!.end)[0]!;
     expect(readU32Be(tagged, covrData.content)).toBe(14); // PNG indicator
     expect(tagged.subarray(covrData.content + 8, covrData.end)).toEqual(coverPng);
+  });
+});
+
+// GRIFFIN: a downloaded song's artwork is the cover inside its own file, served by the app (desktop/src/main.ts).
+describe('a saved cover (bitchord-cover://)', () => {
+  const saved = 'bitchord-cover://track/imase%20-%20Night%20Dancer.flac';
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x12, 0x34]);
+  const serve = (response: () => Response) => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => response());
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+  afterEach(() => void vi.unstubAllGlobals());
+
+  it('is read from its own address and embedded in the new file', async () => {
+    const fetchMock = serve(() => new Response(jpeg, { headers: { 'Content-Type': 'image/jpeg' } }));
+    const cover = await fetchTrackCover(saved);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([saved]);
+    expect(cover).toEqual({ bytes: jpeg, isPng: false });
+
+    const flac = concat(encoder.encode('fLaC'), new Uint8Array([0x80, 0, 0, 34]), new Uint8Array(34), new Uint8Array([0xff, 0xf8]));
+    const { blocks, audio } = parseFlacBlocks(tagAudioFile(flac, 'flac', { title: 'Night Dancer', artist: 'imase', cover: cover!.bytes, coverIsPng: cover!.isPng }));
+    const picture = blocks.find((b) => b.type === 6)!.payload;
+    expect(picture.subarray(picture.byteLength - jpeg.byteLength)).toEqual(jpeg);
+    expect(audio).toEqual(new Uint8Array([0xff, 0xf8]));
+  });
+
+  it.each([
+    ['gone', () => new Response(null, { status: 404 })],
+    ['empty', () => new Response(new Uint8Array(0), { headers: { 'Content-Type': 'image/jpeg' } })],
+    ['damaged', () => new Response(new Uint8Array([1, 2, 3, 4, 5, 6]), { headers: { 'Content-Type': 'image/jpeg' } })],
+  ])('is no cover at all when it is %s', async (_state, response) => {
+    serve(response);
+    expect(await fetchTrackCover(saved)).toBeNull();
   });
 });

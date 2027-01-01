@@ -111,6 +111,16 @@ function isWebpBytes(bytes: Uint8Array): boolean {
   );
 }
 
+/** GRIFFIN: [url] is the cover inside a downloaded file, which the app serves (desktop/src/main.ts). */
+export function isSavedCover(url: string | null | undefined): boolean {
+  return url?.startsWith('bitchord-cover://') ?? false;
+}
+
+/** GRIFFIN: the two kinds a tag can hold, by how their files begin. */
+function isJpegOrPng(bytes: Uint8Array): boolean {
+  return (bytes[0] === 0xff && bytes[1] === 0xd8) || isPngBytes(bytes, null);
+}
+
 async function fetchImageUrl(url: string): Promise<FetchedCover | null> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), COVER_FETCH_TIMEOUT_MS) : null;
@@ -123,6 +133,8 @@ async function fetchImageUrl(url: string): Promise<FetchedCover | null> {
     if (!res.ok) return null;
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (!bytes.byteLength || isWebpBytes(bytes)) return null;
+    // GRIFFIN: a damaged file can hand over bytes that are no picture; they aren't copied into the next one.
+    if (isSavedCover(url) && !isJpegOrPng(bytes)) return null;
     return { bytes, isPng: isPngBytes(bytes, res.headers.get('content-type')) };
   } catch {
     return null;

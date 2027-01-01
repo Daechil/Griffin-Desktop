@@ -14,7 +14,7 @@ import { useLyricsUi } from '@/lyrics/useLyrics';
 import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
 import { fetchManifestAudio } from '@/playback/manifestFile';
 import { downloadAnimatedSongArt, type DownloadedAnimatedArt } from '@/playback/animatedArtDownload';
-import { fetchTrackCover, tagAudioFile } from '@/playback/mediaTagger';
+import { fetchTrackCover, isSavedCover, tagAudioFile, type FetchedCover } from '@/playback/mediaTagger';
 import { premiumRouteActive } from '@/playback/youtube/premium';
 import { trackLog } from '@/playback/trackLog';
 import {
@@ -450,6 +450,17 @@ async function enrichTrackMetadata(track: Track): Promise<Track> {
   return resolved;
 }
 
+/**
+ * GRIFFIN: [track]'s cover. One downloaded before points at the cover inside its own file; when that is gone
+ * or damaged, YouTube's is asked for.
+ */
+async function resolveCover(track: Track): Promise<FetchedCover | null> {
+  const cover = await fetchTrackCover(track.thumbnail);
+  if (cover || !isSavedCover(track.thumbnail) || isAddonKey(track.videoId)) return cover;
+  const linked = await withTimeout(fetchTrackLinks(track.videoId).catch(() => null), METADATA_TIMEOUT_MS, null);
+  return fetchTrackCover(linked?.thumbnail);
+}
+
 async function resolveActiveLyrics(track: Track): Promise<LyricsResult | null> {
   const np = usePlayer.getState().nowPlaying;
   const pickedMap = useLyricsUi.getState().picked;
@@ -691,7 +702,7 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
 
   // Fetch metadata, cover art, optional lyrics, and optional animated art alongside audio transfer.
   const enrichedPromise = enrichTrackMetadata(track).catch(() => track);
-  const coverPromise = enrichedPromise.then((t) => fetchTrackCover(t.thumbnail).catch(() => null));
+  const coverPromise = enrichedPromise.then((t) => resolveCover(t).catch(() => null));
   const lyricsPromise = downloadLyrics
     ? enrichedPromise.then((t) => resolveActiveLyrics(t).catch(() => null))
     : Promise.resolve(null);
