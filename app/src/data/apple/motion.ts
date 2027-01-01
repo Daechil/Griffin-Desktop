@@ -274,6 +274,34 @@ function sameName(a: string, b: string): boolean {
   return x === y || ta.includes(y) || tb.includes(x) || (ta.length > 0 && ta.length === tb.length && ta.every((v, i) => v === tb[i]));
 }
 
+const DASHES = '-\u2010\u2012\u2013\u2014\u2015\u2212';
+const RELEASE_KINDS = ['single', 'ep'];
+
+/**
+ * An album's name and the kind of release Apple prints after it ("lulu. - Single"), null when
+ * it prints none. Only the word after a spaced dash is one, and never when no name is left.
+ */
+function releaseOf(album: string): { name: string; kind: string | null } {
+  const text = normalizeMusicText(album).trim();
+  const kind = RELEASE_KINDS.find((word) => text.endsWith(word));
+  if (!kind) return { name: text, kind: null };
+  const dashed = text.slice(0, -kind.length).trimEnd();
+  const spaced = dashed.slice(0, -1);
+  const name = spaced.trimEnd();
+  return dashed && DASHES.includes(dashed.at(-1)!) && name && name !== spaced ? { name, kind } : { name: text, kind: null };
+}
+
+/**
+ * Whether two albums are the same, when one of them may not say that it is a single or an EP.
+ * A single is not the EP of its name, and "? - Single" is not "! - Single" (sameCanvasAlbum).
+ */
+function sameAlbum(a: string, b: string): boolean {
+  const x = releaseOf(a);
+  const y = releaseOf(b);
+  if (sameName(a, b) && normalizeForMatch(x.name) && normalizeForMatch(y.name)) return true;
+  return (!x.kind || !y.kind || x.kind === y.kind) && sameName(x.name, y.name);
+}
+
 /** Whether one name is part of the other. A name with no letters is part of nothing. */
 function overlaps(a: string, b: string): boolean {
   const x = normalizeForMatch(a);
@@ -293,7 +321,7 @@ export function matches(
 ): boolean {
   const titleOk = found.title === null || !wantTitle.trim() || sameName(found.title, wantTitle);
   const artistOk = found.artist === null || !wantArtist.trim() || artistsMatch(wantArtist, found.artist);
-  const albumOk = !found.album?.trim() || !wantAlbum?.trim() || sameName(found.album, wantAlbum);
+  const albumOk = !found.album?.trim() || !wantAlbum?.trim() || sameAlbum(found.album, wantAlbum);
   return titleOk && artistOk && albumOk;
 }
 
@@ -323,6 +351,8 @@ export function score(hit: Json, title: string, artist: string, album: string | 
 
   if (album && hitAlbum) {
     if (sameName(hitAlbum, album)) total += 20;
+    // GRIFFIN: "Lemon - Single" for "Lemon", behind the album printed the same
+    else if (sameAlbum(hitAlbum, album)) total += 15;
     else if (overlaps(hitAlbum, album)) total += 10;
   }
 

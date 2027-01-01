@@ -245,6 +245,216 @@
       "wanted": { "title": "사랑 (Love)", "artist": "아이유", "album": null },
       "found": { "title": "이별 (Love)", "artist": "아이유", "album": null },
       "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-symbol",
+      "name": "싱글 표기가 붙은 앨범 (마침표로 끝나는 이름)",
+      "wanted": { "title": "lulu.", "artist": "Mrs. GREEN APPLE", "album": "lulu." },
+      "found": { "title": "lulu.", "artist": "Mrs. GREEN APPLE", "album": "lulu. - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-found",
+      "name": "찾은 쪽에만 싱글 표기",
+      "wanted": { "title": "Lemon", "artist": "Kenshi Yonezu", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "Kenshi Yonezu", "album": "Lemon - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-wanted",
+      "name": "찾는 쪽에만 싱글 표기",
+      "wanted": { "title": "Lemon", "artist": "Kenshi Yonezu", "album": "Lemon - Single" },
+      "found": { "title": "Lemon", "artist": "Kenshi Yonezu", "album": "Lemon" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ep-suffix-en",
+      "name": "영문 EP 표기",
+      "wanted": { "title": "Blueming", "artist": "IU", "album": "Love poem" },
+      "found": { "title": "Blueming", "artist": "IU", "album": "Love poem - EP" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-ko",
+      "name": "한글 앨범의 싱글 표기",
+      "wanted": { "title": "밤편지", "artist": "아이유", "album": "밤편지" },
+      "found": { "title": "밤편지", "artist": "아이유", "album": "밤편지 - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ep-suffix-ko",
+      "name": "한글 앨범의 EP 표기",
+      "wanted": { "title": "첫눈", "artist": "아이유", "album": "겨울 이야기" },
+      "found": { "title": "첫눈", "artist": "아이유", "album": "겨울 이야기 - EP" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-ja",
+      "name": "일본어 앨범의 싱글 표기",
+      "wanted": { "title": "夜に駆ける", "artist": "YOASOBI", "album": "夜に駆ける" },
+      "found": { "title": "夜に駆ける", "artist": "YOASOBI", "album": "夜に駆ける - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "ep-suffix-ja",
+      "name": "일본어 앨범의 EP 표기",
+      "wanted": { "title": "花火", "artist": "米津玄師", "album": "夏の夜" },
+      "found": { "title": "花火", "artist": "米津玄師", "album": "夏の夜 - EP" },
+      "expectedMatch": true
+    },
+    {
+      "id": "release-suffix-case-spaces",
+      "name": "대소문자와 공백이 다른 싱글 표기",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "LEMON  -  single " },
+      "expectedMatch": true
+    },
+    {
+      "id": "release-suffix-en-dash",
+      "name": "긴 줄표로 쓴 EP 표기",
+      "wanted": { "title": "Blueming", "artist": "IU", "album": "Love poem" },
+      "found": { "title": "Blueming", "artist": "IU", "album": "Love poem – EP" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-translated-album",
+      "name": "번역 병기 앨범과 싱글 표기",
+      "wanted": { "title": "밤편지", "artist": "아이유", "album": "밤편지 (Through the Night)" },
+      "found": { "title": "밤편지", "artist": "아이유", "album": "밤편지 - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-album-named-single",
+      "name": "이름이 Single인 앨범의 싱글 표기",
+      "wanted": { "title": "Single", "artist": "X", "album": "Single" },
+      "found": { "title": "Single", "artist": "X", "album": "Single - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-symbol-album",
+      "name": "기호뿐인 앨범의 싱글 표기",
+      "wanted": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "?" },
+      "found": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "? - Single" },
+      "expectedMatch": true
+    },
+    {
+      "id": "single-suffix-symbol-album-different",
+      "name": "기호가 다른 두 싱글",
+      "wanted": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "! - Single" },
+      "found": { "title": "Moonlight", "artist": "XXXTENTACION", "album": "? - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-other-album",
+      "name": "정규 앨범과 다른 이름의 싱글",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "STRAY SHEEP" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-other-album-ko",
+      "name": "이름이 다른 한글 싱글",
+      "wanted": { "title": "밤", "artist": "뷔", "album": "봄" },
+      "found": { "title": "밤", "artist": "뷔", "album": "겨울 - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-two-names",
+      "name": "이름이 다른 두 싱글",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Album A - Single" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Album B - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-greatest-hits",
+      "name": "싱글과 히트곡 모음",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon - Single" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Greatest Hits" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-best-of",
+      "name": "싱글과 베스트 앨범",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Best of Lemon - EP" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-essentials",
+      "name": "싱글과 에센셜 모음",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon - Single" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Kenshi Yonezu Essentials" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-only-single",
+      "name": "이름이 Single뿐인 앨범",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-only-ep",
+      "name": "이름이 EP뿐인 앨범",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "EP" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon - EP" },
+      "expectedMatch": false
+    },
+    {
+      "id": "album-only-suffix",
+      "name": "표기만 있고 이름이 없는 앨범",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "- Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-against-ep",
+      "name": "이름이 같은 싱글과 EP",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon - Single" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon - EP" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-other-artist",
+      "name": "싱글 이름은 같고 가수가 다름",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "IU", "album": "Lemon - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-remix-album",
+      "name": "리믹스 싱글은 다른 앨범",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon (Remix) - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-live-title",
+      "name": "싱글 이름이 같아도 라이브는 다른 곡",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": "Lemon" },
+      "found": { "title": "Lemon (Live)", "artist": "米津玄師", "album": "Lemon - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-inst-title",
+      "name": "싱글 이름이 같아도 반주는 다른 곡",
+      "wanted": { "title": "밤편지", "artist": "아이유", "album": "밤편지" },
+      "found": { "title": "밤편지 (Inst.)", "artist": "아이유", "album": "밤편지 - Single" },
+      "expectedMatch": false
+    },
+    {
+      "id": "single-suffix-on-title",
+      "name": "제목에 붙은 싱글 표기는 지우지 않음",
+      "wanted": { "title": "Lemon", "artist": "米津玄師", "album": null },
+      "found": { "title": "Lemon - Single", "artist": "米津玄師", "album": null },
+      "expectedMatch": false
+    },
+    {
+      "id": "dash-word-not-suffix",
+      "name": "발매 표기가 아닌 줄표 뒤 낱말",
+      "wanted": { "title": "One", "artist": "X", "album": "One" },
+      "found": { "title": "One", "artist": "X", "album": "One - Step" },
+      "expectedMatch": false
     }
   ]
 }

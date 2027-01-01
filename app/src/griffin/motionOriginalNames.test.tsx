@@ -25,7 +25,7 @@ vi.mock('@/lyrics/http', async (original) => ({
     const data = apple(term).map((row) => ({
       attributes: { ...row, editorialVideo: { motionDetailSquare: { video: `https://clips.test/${row.name}.m3u8` } } },
     }));
-    return JSON.stringify({ results: { songs: { data } } });
+    return JSON.stringify({ results: { songs: { data }, albums: { data } } });
   },
 }));
 
@@ -51,7 +51,7 @@ vi.mock('@/extension/bridge', async (original) => ({
 
 vi.mock('@/extension/useSpotifyAuth', () => ({ useSpotifySignedIn: () => true }));
 
-import { fetchTrackMotion, useTrackMotion } from '@/data/apple/motionArt';
+import { fetchAlbumMotion, fetchTrackMotion, useTrackMotion } from '@/data/apple/motionArt';
 import type { Track } from '@/data/music/types';
 import { fetchCanvas } from '@/data/spotify/api';
 import { useCanvas } from '@/data/spotify/canvas';
@@ -125,6 +125,17 @@ describe('Apple motion artwork under the English name', () => {
     apple = onlyInEnglish(LEMON);
     expect(await fetchTrackMotion('Lemon', '요네즈 켄시', 'STRAY SHEEP', VIDEO)).not.toBeNull();
     expect(terms[1]).toBe('Kenshi Yonezu Lemon STRAY SHEEP');
+  });
+
+  it('finds the single of its name for an album page, whichever side names the kind', async () => {
+    apple = () => [{ name: 'Lemon - Single', artistName: 'Kenshi Yonezu' }];
+    expect(await fetchAlbumMotion('Lemon', 'Kenshi Yonezu')).not.toBeNull();
+    expect(await fetchAlbumMotion('STRAY SHEEP', 'Kenshi Yonezu')).toBeNull();
+    expect(await fetchAlbumMotion('Lemon - EP', 'Kenshi Yonezu')).toBeNull();
+    apple = () => [{ name: 'Lemon', artistName: 'Kenshi Yonezu' }];
+    expect(await fetchAlbumMotion('Lemon - Single', 'Kenshi Yonezu')).not.toBeNull();
+    expect(await fetchAlbumMotion('Flamingo - Single', 'Kenshi Yonezu')).toBeNull();
+    expect(await fetchAlbumMotion('Lemon - Single', 'Somebody Else')).toBeNull();
   });
 
   it('leaves out an album it cannot compare, and still holds the clip to one it can', async () => {

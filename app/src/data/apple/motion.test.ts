@@ -71,7 +71,7 @@ describe('Apple motion artwork matching', () => {
   });
 });
 
-// GRIFFIN: the same 35 answers are checked on Android
+// GRIFFIN: the same 65 answers are checked on Android
 describe('Griffin animated cover shared golden fixture (coverGolden.json)', () => {
   for (const tc of coverGolden.matches) {
     it(`[${tc.id}] ${tc.name}`, () => {
@@ -151,6 +151,46 @@ describe('Griffin multilingual cover matching', () => {
   it('scores a translated album as the same album', () => {
     const hit = song('내 손을 잡아', 'IU', '최고의 사랑');
     expect(score(hit, '내 손을 잡아', 'IU', '최고의 사랑 (The Greatest Love)')).toBe(score(hit, '내 손을 잡아', 'IU', '최고의 사랑'));
+  });
+
+  // The same pairs as Android's.
+  it.each([
+    ['Ｌｅｍｏｎ － Ｓｉｎｇｌｅ', 'Lemon'],
+    ['Lemon\u00A0-\u00A0EP', 'Lemon'],
+    ['Lemon \u2014 Single', 'Lemon'],
+    ['Lemon \u2212 EP', 'Lemon'],
+    ['Lemon -EP', 'Lemon'],
+    ['밤편지 (Through the Night) - Single', '밤편지 - Single'],
+    ['EP - EP', 'EP'],
+    ['Lemon (Deluxe) - EP', 'Lemon (Deluxe)'],
+    ['Lemon - Single', 'Lemon (Single)'],
+  ])('reads the album %s as %s', (a, b) => {
+    expect(matches({ title: 'Song', artist: 'IU', album: a }, 'Song', 'IU', b)).toBe(true);
+    expect(matches({ title: 'Song', artist: 'IU', album: b }, 'Song', 'IU', a)).toBe(true);
+  });
+
+  it.each([
+    ['Lemon-EP', 'Lemon'],
+    ['Lemon EP', 'Lemon'],
+    ['Lemon (Single)', 'Lemon'],
+    ['Lemon - Singles', 'Lemon'],
+    ['Lemon - EP 2', 'Lemon'],
+    ['Lemon - Single - EP', 'Lemon'],
+    ['Lemon (Deluxe) - EP', 'Lemon'],
+    ['Lemon (Live) - Single', 'Lemon'],
+    ['? - Single', 'Single'],
+    ['? - EP', '! - EP'],
+    ['- EP', 'Lemon'],
+    ['-', '- Single'],
+    ['Single', 'EP'],
+  ])('does not read the album %s as %s', (a, b) => {
+    expect(matches({ title: 'Song', artist: 'IU', album: a }, 'Song', 'IU', b)).toBe(false);
+    expect(matches({ title: 'Song', artist: 'IU', album: b }, 'Song', 'IU', a)).toBe(false);
+  });
+
+  it("puts a single's own name behind the exact album and ahead of a partial one", () => {
+    const on = (album: string) => score(song('Lemon', 'Kenshi Yonezu', album), 'Lemon', 'Kenshi Yonezu', 'Lemon');
+    expect([on('Lemon'), on('Lemon - Single'), on('Lemon Tree - Single'), on('Lemon Essentials - EP')]).toEqual([45, 40, 35, null]);
   });
 
   it('gives a symbol-only title or album no credit for being part of another', () => {
