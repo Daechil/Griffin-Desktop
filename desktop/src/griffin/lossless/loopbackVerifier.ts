@@ -216,6 +216,22 @@ openCheck();
 </script></body></html>`;
 }
 
+/**
+ * Ports Chromium and fetch refuse to open, whatever listens there ("bad ports", https://fetch.spec.whatwg.org/#port-blocking).
+ * Windows can hand one out: where its range of free ports starts at 1024, about 25 of them are in it.
+ */
+const BROWSER_BLOCKED_PORTS: ReadonlySet<number> = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111,
+  113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554,
+  556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666,
+  6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+export const isBrowserBlockedPort = (port: number): boolean => BROWSER_BLOCKED_PORTS.has(port);
+
+/** How many more times a free port is asked for when the system hands out one no browser opens. */
+const MAX_REBINDS = 10;
+
 function listenOnPort(server: Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (err: NodeJS.ErrnoException) => {
@@ -310,20 +326,21 @@ async function takeOverPort(port: number): Promise<void> {
 
 /**
  * Creates a `127.0.0.1` HTTP server bound to [preferredPort] (2 attempts, 100ms apart),
- * falling back to an ephemeral port (`0`) when busy.
+ * falling back to an ephemeral port (`0`) when busy. Never a port the browser would refuse to open.
  */
 export async function createLoopbackServer(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
   preferredPort: number = PREFERRED_LOOPBACK_PORT,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  listen: (server: Server, port: number) => Promise<number> = listenOnPort,
 ): Promise<{ server: Server; port: number }> {
-  if (preferredPort > 0) {
+  if (preferredPort > 0 && !isBrowserBlockedPort(preferredPort)) {
     for (let attempt = 0; attempt < 2; attempt++) {
       await takeOverPort(preferredPort);
       const server = http.createServer(handler);
       configureServerTimeouts(server);
       try {
-        const port = await listenOnPort(server, preferredPort);
+        const port = await listen(server, preferredPort);
         return { server, port };
       } catch (err) {
         server.close();
@@ -333,10 +350,20 @@ export async function createLoopbackServer(
       }
     }
   }
-  const fallback = http.createServer(handler);
-  configureServerTimeouts(fallback);
-  const port = await listenOnPort(fallback, 0);
-  return { server: fallback, port };
+  // Held until the end, so the system can't hand the same one out again.
+  const blocked: Server[] = [];
+  try {
+    for (let rebinds = 0; rebinds <= MAX_REBINDS; rebinds++) {
+      const server = http.createServer(handler);
+      configureServerTimeouts(server);
+      const port = await listen(server, 0);
+      if (!isBrowserBlockedPort(port)) return { server, port };
+      blocked.push(server);
+    }
+    throw new Error('No loopback port that a browser can open');
+  } finally {
+    await Promise.all(blocked.map(closeServer));
+  }
 }
 
 function drainBoundedBody(

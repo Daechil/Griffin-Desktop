@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PREFERRED_LOOPBACK_PORT,
   VerificationCancelledError,
   VerificationShutdownError,
   VerificationTimeoutError,
   closeFinishedAttempts,
   createLoopbackServer,
   isAllowedVerifyUrl,
+  isBrowserBlockedPort,
   runLoopbackVerification,
   type InAppWindowOptions,
   type LoopbackVerificationOptions,
@@ -186,6 +188,71 @@ describe('loopbackVerifier', () => {
       await new Promise<void>((r) => second?.server.close(() => r()) ?? r());
       await new Promise<void>((r) => first.server.close(() => r()));
     }
+  });
+
+  describe('ports no browser opens', () => {
+    const noop = (_req: http.IncomingMessage, res: http.ServerResponse) => res.end('ok');
+    /** Binds for real, but says the system handed out [ports] first. */
+    function handingOut(...ports: number[]) {
+      const servers: http.Server[] = [];
+      const asked: number[] = [];
+      const listen = async (server: http.Server, port: number) => {
+        servers.push(server);
+        asked.push(port);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        return ports[servers.length - 1] ?? 50_000;
+      };
+      return { servers, asked, listen };
+    }
+    const noSleep = async () => {};
+
+    it('knows them', () => {
+      for (const port of [1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6669, 6679, 6697, 10080]) {
+        expect(isBrowserBlockedPort(port), `${port}`).toBe(true);
+      }
+      for (const port of [1024, 6664, 6670, 8080, PREFERRED_LOOPBACK_PORT, 50_000]) expect(isBrowserBlockedPort(port), `${port}`).toBe(false);
+    });
+
+    it('agrees with fetch, which refuses them before it connects', async () => {
+      for (const port of [6000, 6667, 10080]) {
+        const refused = await fetch(`http://127.0.0.1:${port}/`).catch((e: Error) => (e.cause as Error).message);
+        expect(refused).toBe('bad port');
+      }
+    });
+
+    it('binds again until it has another, then lets go of the blocked ones', async () => {
+      const system = handingOut(6000, 10080, 50_123);
+      const { server, port } = await createLoopbackServer(noop, 0, noSleep, system.listen);
+      try {
+        expect(port).toBe(50_123);
+        expect(server).toBe(system.servers[2]);
+        expect(system.servers.map((s) => s.listening)).toEqual([false, false, true]);
+      } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    });
+
+    it('never asks for a blocked port by name', async () => {
+      const system = handingOut(50_123);
+      const { server } = await createLoopbackServer(noop, 6667, noSleep, system.listen);
+      await new Promise<void>((r) => server.close(() => r()));
+      expect(system.asked).toEqual([0]);
+    });
+
+    it('gives up after binding 10 more times, with nothing left open', async () => {
+      const system = handingOut(...Array.from({ length: 30 }, () => 6000));
+      await expect(createLoopbackServer(noop, 0, noSleep, system.listen)).rejects.toThrow(/port/i);
+      expect(system.servers).toHaveLength(11);
+      expect(system.servers.some((s) => s.listening)).toBe(false);
+    });
+
+    it('closes the blocked ones when a later bind fails', async () => {
+      const system = handingOut(6000);
+      const listen = (server: http.Server, port: number) =>
+        system.servers.length ? Promise.reject(new Error('no ports left')) : system.listen(server, port);
+      await expect(createLoopbackServer(noop, 0, noSleep, listen)).rejects.toThrow('no ports left');
+      expect(system.servers[0]!.listening).toBe(false);
+    });
   });
 
   it('strictly restricts verification URLs to HTTPS api.zarz.moe and Cloudflare Turnstile hosts', async () => {
