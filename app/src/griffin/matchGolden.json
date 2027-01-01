@@ -1388,6 +1388,72 @@
       "expectedWinnerId": "hi-bunka"
     }
   ],
+  "qualityCompareIsrc": [
+    {
+      "id": "same-number-other-credit",
+      "name": "One recording credited differently is compared",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "expected": true
+    },
+    {
+      "id": "same-number-other-spelling",
+      "name": "Lower case and hyphens spell the same number",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Random Access Memories", "explicit": false, "isrc": "us-aaa-13-00001" },
+      "expected": true
+    },
+    {
+      "id": "number-missing-on-one-side",
+      "name": "A missing number proves nothing",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Random Access Memories", "explicit": false, "isrc": null },
+      "expected": false
+    },
+    {
+      "id": "different-number",
+      "name": "Different numbers are different recordings",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300002" },
+      "expected": false
+    },
+    {
+      "id": "malformed-number",
+      "name": "The same malformed value on both sides is no number",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA13" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA13" },
+      "expected": false
+    },
+    {
+      "id": "same-number-explicit-differs",
+      "name": "The same number never joins a clean and an explicit version",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Random Access Memories", "explicit": true, "isrc": "USAAA1300001" },
+      "expected": false
+    },
+    {
+      "id": "same-number-length-differs",
+      "name": "The same number never joins rows of different length",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 392, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "expected": false
+    },
+    {
+      "id": "same-number-album-differs",
+      "name": "The same number never joins two releases",
+      "target": { "title": "Get Lucky", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 369 },
+      "a": { "id": "tidal", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk, Pharrell Williams, Nile Rodgers", "durationSec": 370, "album": "Random Access Memories", "explicit": false, "isrc": "USAAA1300001" },
+      "b": { "id": "qobuz", "title": "Get Lucky (feat. Pharrell Williams and Nile Rodgers)", "artist": "Daft Punk", "durationSec": 369, "album": "Discovery", "explicit": false, "isrc": "USAAA1300001" },
+      "expected": false
+    }
+  ],
   "unnamedGuard": [
     { "id": "empty", "artist": "", "expectedUnnamed": true },
     { "id": "whitespace", "artist": "   ", "expectedUnnamed": true },

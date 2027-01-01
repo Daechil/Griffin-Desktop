@@ -206,6 +206,21 @@ describe('Griffin TrackMatcher shared golden fixture (matchGolden.json)', () => 
     }
   });
 
+  describe('qualityCompareIsrc', () => {
+    it('holds 8 cases', () => expect(golden.qualityCompareIsrc).toHaveLength(8));
+    for (const tc of golden.qualityCompareIsrc) {
+      it(`[${tc.id}] ${tc.name}`, () => {
+        const [a, b] = [tc.a, tc.b].map((row) => {
+          const matched = rankedScored([row as MatchCandidate], tc.target as MatchTarget);
+          expect(matched).toHaveLength(1);
+          return matched[0]!;
+        });
+        expect(canCompareQualityWith(a!, b!)).toBe(tc.expected);
+        expect(canCompareQualityWith(b!, a!)).toBe(tc.expected);
+      });
+    }
+  });
+
   describe('unnamedGuard', () => {
     for (const tc of golden.unnamedGuard) {
       it(`[${tc.id}] "${tc.artist}" -> ${tc.expectedUnnamed}`, () => {

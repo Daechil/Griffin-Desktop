@@ -67,6 +67,8 @@ export interface LosslessTrack {
   maxBitDepth?: number | null;
   /** Advertised maximum sample rate in Hz from catalogue search metadata, when known. */
   maxSampleRateHz?: number | null;
+  /** The recording's ISRC as the catalogue states it, when it does. */
+  isrc?: string | null;
 }
 
 export interface LosslessStreamPayload {

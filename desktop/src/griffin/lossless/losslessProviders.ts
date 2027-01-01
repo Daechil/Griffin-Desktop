@@ -21,6 +21,8 @@ export interface LosslessTrack {
   maxBitDepth?: number | null;
   /** Advertised maximum sample rate in Hz from catalogue search metadata, when known. */
   maxSampleRateHz?: number | null;
+  /** The recording's ISRC as the catalogue states it, when it does. */
+  isrc?: string | null;
 }
 
 export interface LosslessStreamFormat {
@@ -715,6 +717,7 @@ export class TidalProvider extends BaseLosslessProvider {
       const albumObj = asObj(track.album);
       const album = str(albumObj, 'title').trim() || null;
       const cover = str(albumObj, 'cover').trim();
+      const isrc = str(track, 'isrc').trim();
       const coverUrl = cover ? `https://resources.tidal.com/images/${cover.replace(/-/g, '/')}/640x640.jpg` : null;
 
       tracks.push({
@@ -725,6 +728,7 @@ export class TidalProvider extends BaseLosslessProvider {
         durationSec: intOrNull(track.duration),
         coverUrl,
         explicit: boolOrNull(track.explicit),
+        ...(isrc ? { isrc } : {}),
       });
     }
     return tracks;
@@ -928,6 +932,7 @@ export class QobuzProvider extends BaseLosslessProvider {
       const rawBitDepth = intOrNull(track.maximum_bit_depth);
       const maxBitDepth = rawBitDepth !== null && rawBitDepth > 0 ? rawBitDepth : null;
       const maxSampleRateHz = hertzOrNull(track.maximum_sampling_rate);
+      const isrc = str(track, 'isrc').trim();
 
       tracks.push({
         id,
@@ -939,6 +944,7 @@ export class QobuzProvider extends BaseLosslessProvider {
         explicit: boolOrNull(track.parental_warning),
         ...(maxBitDepth !== null ? { maxBitDepth } : {}),
         ...(maxSampleRateHz !== null ? { maxSampleRateHz } : {}),
+        ...(isrc ? { isrc } : {}),
       });
     }
     tracks.forEach((track) => this.remember(track));

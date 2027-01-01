@@ -50,6 +50,8 @@ export interface MatchCandidate {
   durationSec: number | null;
   album: string | null;
   explicit?: boolean | null;
+  // GRIFFIN: the recording's ISRC as a catalogue states it, used only to compare quality
+  isrc?: string | null;
 }
 
 /** The recording being looked for, as much of it as is known. */
@@ -242,6 +244,12 @@ export function ranked<T extends MatchCandidate>(candidates: T[], target: MatchT
   return rankedScored(candidates, target).map((m) => m.candidate);
 }
 
+// GRIFFIN: [raw] as twelve plain characters, or null when it is not an ISRC
+export function normalizedIsrc(raw: string | null | undefined): string | null {
+  const isrc = raw?.replace(/[ -]/g, '').toUpperCase() ?? '';
+  return /^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(isrc) ? isrc : null;
+}
+
 // GRIFFIN: ScoredMatch, IdentityTier & same-recording Hi-Res peer guard (969924f3)
 export function canCompareQualityWith<T extends MatchCandidate, U extends MatchCandidate>(
   row: ScoredMatch<T>,
@@ -250,13 +258,18 @@ export function canCompareQualityWith<T extends MatchCandidate, U extends MatchC
   if ((row as unknown) === (top as unknown)) return true;
   const rowIdentity = row.score - row.metadataBonus;
   const topIdentity = top.score - top.metadataBonus;
-  if (row.identityTier !== top.identityTier || Math.abs(rowIdentity - topIdentity) > 10) return false;
+  // One ISRC is one recording, whoever each catalogue credits. Only the credit is taken on its word:
+  // a clean version, another length or another release is still not compared.
+  const isrc = normalizedIsrc(row.candidate.isrc);
+  const sameRecording = isrc !== null && isrc === normalizedIsrc(top.candidate.isrc);
+  if (!sameRecording && (row.identityTier !== top.identityTier || Math.abs(rowIdentity - topIdentity) > 10)) return false;
   if (explicitScore(row.candidate.explicit ?? null, top.candidate.explicit ?? null) === null) return false;
   if (!row.albumEligible || !top.albumEligible || row.closeDuration !== top.closeDuration) return false;
   const release = albumKey(row.candidate.album);
   const other = albumKey(top.candidate.album);
   if (release !== null && other !== null && release !== other) return false;
   return (
+    sameRecording ||
     IDENTITY_TIER_RANK[row.identityTier] >= IDENTITY_TIER_RANK.EXACT_CREDIT ||
     (row.identityTier === 'SHARED_CREDIT' &&
       artistNameSetKey(artistNames(row.candidate.artist)) === artistNameSetKey(artistNames(top.candidate.artist)))

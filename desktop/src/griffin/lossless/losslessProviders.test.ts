@@ -56,6 +56,7 @@ describe('TidalProvider', () => {
               duration: 238,
               streamReady: true,
               explicit: true,
+              isrc: 'JPAAA1700001',
               artists: [{ name: 'Eve' }, { name: 'Guest' }],
               album: { title: 'Bunka', cover: 'abcd-1234-ef56' },
             },
@@ -87,6 +88,7 @@ describe('TidalProvider', () => {
         durationSec: 238,
         coverUrl: 'https://resources.tidal.com/images/abcd/1234/ef56/640x640.jpg',
         explicit: true,
+        isrc: 'JPAAA1700001',
       },
     ]);
 
@@ -442,6 +444,7 @@ describe('QobuzProvider', () => {
                 streamable: true,
                 maximum_bit_depth: 24,
                 maximum_sampling_rate: 96,
+                isrc: 'USAAA1300001',
                 performer: { name: 'Artist' },
               },
               {
@@ -488,6 +491,7 @@ describe('QobuzProvider', () => {
       { id: '3', maxBitDepth: 24, maxSampleRateHz: 48000 },
       { id: '4', maxBitDepth: undefined, maxSampleRateHz: undefined },
     ]);
+    expect(rows.map((r) => r.isrc)).toEqual(['USAAA1300001', undefined, undefined, undefined]);
   });
 
   // The broker states a format id (`quality_label`) and no bit depth or sample rate. The same table is

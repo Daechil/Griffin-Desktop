@@ -928,6 +928,23 @@ describe('losslessResolve', () => {
       return { picked, opened, order };
     }
 
+    it.each(['tidal', 'qobuz'] as const)('takes the 24-bit copy of the same recording number whoever it is credited to (%s first)', async (first) => {
+      const asked = { ...target, artist: 'Artist, Guest' };
+      const pick = async (tidalIsrc: string | null, qobuzIsrc: string | null) =>
+        (
+          await run(
+            [{ ...row('q', 'Alpha', 24, 96000), isrc: qobuzIsrc }],
+            [{ ...row('t'), artist: asked.artist, isrc: tidalIsrc }],
+            first,
+            asked,
+          )
+        ).picked?.trackId;
+      expect(await pick('USAAA1300001', 'us-aaa-13-00001')).toBe('q');
+      expect(await pick(null, null)).toBe('t');
+      expect(await pick('USAAA1300001', null)).toBe('t');
+      expect(await pick('USAAA1300001', 'USAAA1300002')).toBe('t');
+    });
+
     it('keeps the title context bonus ahead of a higher-rate peer', async () => {
       const { picked } = await run([row('top', 'Beta', 24), row('peer', 'Beta', 24, 96000, 'Song')], [row('t')], 'qobuz');
       expect(picked?.trackId).toBe('top');

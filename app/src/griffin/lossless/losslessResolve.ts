@@ -410,6 +410,7 @@ const toCandidate = (row: LosslessTrack): MatchCandidate => ({
   durationSec: row.durationSec,
   album: row.album || null,
   explicit: row.explicit ?? null,
+  isrc: row.isrc ?? null,
 });
 
 function advertisedQualityRank(row: LosslessTrack): number {
