@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { SpotifyTrack } from '@bitchord/shared/bridge';
 import { useSpotifyRows, type SpotifyRows } from './queries';
 
@@ -30,6 +30,10 @@ vi.mock('./api', async (original) => ({
   },
 }));
 
+/** GRIFFIN: lookups start 500 ms apart, on the test's clock. */
+beforeAll(() => void vi.useFakeTimers());
+afterAll(() => void vi.useRealTimers());
+
 it.each(['one page', 'two pages'])('tells the two rows of a song that is in the list twice apart (%s)', async (id) => {
   let state!: SpotifyRows;
   const Rows = () => {
@@ -39,7 +43,7 @@ it.each(['one page', 'two pages'])('tells the two rows of a song that is in the 
   const root = createRoot(document.createElement('div'));
   await act(async () => root.render(<Rows />));
   await act(async () => {
-    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.advanceTimersByTimeAsync(3_000);
   });
   expect(state.rows.map((r) => r.videoId)).toEqual(['yt-a', 'yt-b', 'yt-a', 'yt-c']);
   expect(state.rows.map((r) => state.rows.indexOf(r))).toEqual([0, 1, 2, 3]);

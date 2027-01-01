@@ -3,7 +3,15 @@ import { useSyncExternalStore } from 'react';
 import type { SpotifyTrack } from '@bitchord/shared/bridge';
 import type { Track } from '@/data/music/types';
 import { useSpotifyAuth, useSpotifySignedIn } from '@/extension/useSpotifyAuth';
-import { fetchSpotifyPlaylistInfo, fetchSpotifyPlaylists, fetchSpotifyTracks, matchToYouTube, pendingTrack } from './api';
+import {
+  fetchSpotifyPlaylistInfo,
+  fetchSpotifyPlaylists,
+  fetchSpotifyTracks,
+  isSearchRefused,
+  knownMatch,
+  matchToYouTube,
+  pendingTrack,
+} from './api';
 
 export function useSpotifyPlaylists() {
   const signedIn = useSpotifySignedIn();
@@ -25,8 +33,15 @@ export function useSpotifyPlaylistInfo(playlistId: string) {
   });
 }
 
-/** How many tracks are looked up on YouTube Music at once (MainViewModel.SPOTIFY_MATCH_PARALLELISM). */
-const MATCH_PARALLELISM = 6;
+/**
+ * How many tracks are looked up on YouTube Music at once.
+ * GRIFFIN: 2, started half a second apart, where upstream runs 6 with no pause: YouTube refused (403) a
+ * burst of about twenty. Its limit isn't published; these are careful guesses.
+ */
+const MATCH_PARALLELISM = 2;
+const MATCH_SPACING_MS = 500;
+/** When the last lookup started, in whichever playlist. */
+let lastLookupAt = -Infinity;
 
 export interface SpotifyRows {
   status: 'loading' | 'ready' | 'error';
@@ -36,6 +51,8 @@ export interface SpotifyRows {
   total: number;
   /** How many rows still wait on a match. */
   matching: number;
+  /** GRIFFIN: how many rows couldn't be checked: not known to be missing, and looked up again by retry(). */
+  unsettled: number;
 }
 
 /**
@@ -47,35 +64,60 @@ export interface SpotifyRows {
  * looking and resumes where it stopped.
  */
 class PlaylistJob {
-  state: SpotifyRows = { status: 'loading', error: null, rows: [], total: 0, matching: 0 };
+  state: SpotifyRows = { status: 'loading', error: null, rows: [], total: 0, matching: 0, unsettled: 0 };
   private source: SpotifyTrack[] = [];
   /** GRIFFIN: the rows looked up so far, by Spotify id: an answer finds its song wherever that is by now. */
   private readonly found = new Map<string, Track>();
   private readonly listeners = new Set<() => void>();
   private fetching = false;
-  private readonly inFlight = new Set<string>();
+  private readonly inFlight = new Map<string, AbortController>();
+  /** GRIFFIN: YouTube refused a search: no more of them until retry(). */
+  private refused = false;
+  private nextLookup: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly playlistId: string) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     this.start();
-    return () => void this.listeners.delete(listener);
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) this.pause();
+    };
   };
+
+  /** GRIFFIN: nobody is looking: the searches still out are dropped, and their rows wait for the next visit. */
+  private pause() {
+    clearTimeout(this.nextLookup);
+    this.nextLookup = undefined;
+    for (const lookup of this.inFlight.values()) lookup.abort();
+    this.inFlight.clear();
+  }
 
   private emit(change: Partial<SpotifyRows>) {
     const rows = change.rows ?? this.state.rows;
-    this.state = { ...this.state, ...change, matching: rows.filter((r) => r.unavailable === 'matching').length };
+    const count = (kind: Track['unavailable']) => rows.filter((r) => r.unavailable === kind).length;
+    this.state = { ...this.state, ...change, matching: count('matching'), unsettled: count('unsettled') };
     this.listeners.forEach((l) => l());
   }
 
-  /** GRIFFIN: reads the list again from its first page: it may have changed since, so old and new pages don't add up. */
+  /**
+   * GRIFFIN: looks the unsettled songs up again, and only those. A list that failed is also read again from
+   * its first page (it may have changed since, so old and new pages don't add up), missing songs included.
+   */
   retry() {
-    if (this.state.status !== 'error') return;
-    // Songs that weren't found may just have failed to load; the ones that were are kept.
-    for (const [id, row] of this.found) if (row.unavailable) this.found.delete(id);
-    this.emit({ status: 'loading', error: null });
+    const reread = this.state.status === 'error';
+    for (const [id, row] of this.found) if (row.unavailable === 'unsettled' || (reread && row.unavailable)) this.found.delete(id);
+    this.refused = false;
+    const rows = this.state.rows.map((r) => (r.unavailable === 'unsettled' ? { ...r, unavailable: 'matching' as const } : r));
+    this.emit(reread ? { status: 'loading', error: null, rows } : { rows });
     this.start();
+  }
+
+  /** GRIFFIN: after a refusal, a row nobody is looking up is unsettled. */
+  private settle(row: Track, id: string): Track {
+    const waiting = row.unavailable === 'matching' && !this.inFlight.has(id);
+    return this.refused && waiting ? { ...row, unavailable: 'unsettled' } : row;
   }
 
   private start() {
@@ -85,7 +127,7 @@ class PlaylistJob {
         this.source = soFar;
         // Rows already matched keep their match; new ones join as pending. A copy each: a song that is
         // in the list twice is found by its own row.
-        const rows = soFar.map((t) => ({ ...(this.found.get(t.id) ?? pendingTrack(t)) }));
+        const rows = soFar.map((t) => this.settle({ ...(this.found.get(t.id) ?? knownMatch(t) ?? pendingTrack(t)) }, t.id));
         this.emit({ rows, total });
         this.pump();
       };
@@ -102,23 +144,45 @@ class PlaylistJob {
 
   /** Keeps up to MATCH_PARALLELISM lookups going, in order, while someone is looking. */
   private pump() {
-    while (this.inFlight.size < MATCH_PARALLELISM && this.listeners.size > 0) {
+    while (!this.refused && this.inFlight.size < MATCH_PARALLELISM && this.listeners.size > 0) {
       const index = this.state.rows.findIndex((r, i) => r.unavailable === 'matching' && !this.inFlight.has(this.source[i]!.id));
       if (index < 0) return;
-      const track = this.source[index]!;
-      this.inFlight.add(track.id);
-      void matchToYouTube(track)
-        .catch(() => null)
-        .then((found) => {
-          const row = found ?? pendingTrack(track, 'missing');
-          this.found.set(track.id, row);
-          this.emit({ rows: this.state.rows.map((r, i) => (this.source[i]!.id === track.id ? { ...row } : r)) });
-        })
-        .finally(() => {
-          this.inFlight.delete(track.id);
+      const wait = lastLookupAt + MATCH_SPACING_MS - performance.now();
+      if (wait > 0) {
+        this.nextLookup ??= setTimeout(() => {
+          this.nextLookup = undefined;
           this.pump();
-        });
+        }, wait);
+        return;
+      }
+      lastLookupAt = performance.now();
+      void this.lookUp(this.source[index]!);
     }
+  }
+
+  /** GRIFFIN: a search that failed leaves its song unsettled: only one that was answered says it is missing. */
+  private async lookUp(track: SpotifyTrack) {
+    const lookup = new AbortController();
+    this.inFlight.set(track.id, lookup);
+    let row: Track;
+    let refused = false;
+    try {
+      row = (await matchToYouTube(track, lookup.signal)) ?? pendingTrack(track, 'missing');
+    } catch (error) {
+      row = pendingTrack(track, 'unsettled');
+      refused = isSearchRefused(error);
+    }
+    if (this.inFlight.get(track.id) !== lookup) return; // pause() dropped it.
+    this.inFlight.delete(track.id);
+    if (refused) this.refused = true;
+    this.found.set(track.id, row);
+    this.emit({
+      rows: this.state.rows.map((r, i) => {
+        const id = this.source[i]!.id;
+        return id === track.id ? { ...row } : this.settle(r, id);
+      }),
+    });
+    this.pump();
   }
 }
 

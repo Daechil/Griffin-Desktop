@@ -134,7 +134,7 @@ function Row({ track, variant, position, list, row: at, fallbackArtwork, fallbac
       data-variant={variant}
       data-current={current || undefined}
       data-unavailable={unavailable}
-      title={unavailable === 'matching' ? t('trackList.matching') : unavailable === 'missing' ? t('trackList.missing') : undefined}
+      title={unavailable && t(`trackList.${unavailable}`)}
       onDoubleClick={onPlay}
     >
       <div className={`${cell} gap-3`}>

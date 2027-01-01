@@ -53,7 +53,7 @@ export async function fetchSpotifyTracks(
 }
 
 /** A Spotify row as a list row, before its YouTube Music version is known. */
-export function pendingTrack(track: SpotifyTrack, unavailable: 'matching' | 'missing' = 'matching'): Track {
+export function pendingTrack(track: SpotifyTrack, unavailable: NonNullable<Track['unavailable']> = 'matching'): Track {
   return {
     videoId: `spotify:${track.id}`,
     title: track.title,
@@ -81,15 +81,30 @@ export function candidateOf(track: Track): MatchCandidate {
 /** GRIFFIN: only the songs that were found: a search that came back empty is asked again on a retry. */
 const matched = new Map<string, Track>();
 
+/** GRIFFIN: [track]'s song if a search has found it already, which takes no lookup. */
+export function knownMatch(track: SpotifyTrack): Track | null {
+  return matched.get(track.id) ?? null;
+}
+
+/**
+ * GRIFFIN: YouTube turned the search away (403, 429), as it does after a burst of them: the next one would
+ * be too. The status is only in the message: YouTube.js's ("… failed with status code 403") or
+ * searchMusicSongsWithSignal's ("… search failed: 403").
+ */
+export function isSearchRefused(error: unknown): boolean {
+  return /failed(?: with status code|:) (?:403|429)\b/.test(error instanceof Error ? error.message : String(error));
+}
+
 /**
  * The YouTube Music song that is [track], or null if there is none:
  * the best candidate by title, artist, length and album, and failing that
  * the search's first hit (SpotifyImporter.matchTrack).
+ * GRIFFIN: throws when the search failed, which says nothing about the song.
  */
-export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null> {
+export async function matchToYouTube(track: SpotifyTrack, signal?: AbortSignal): Promise<Track | null> {
   if (matched.has(track.id)) return matched.get(track.id)!;
   const query = [track.title, track.artist].filter((s) => s.trim()).join(' ');
-  const candidates = await searchSongs(query);
+  const candidates = await searchSongs(query, signal);
   const target = {
     title: track.title,
     artist: track.artist,

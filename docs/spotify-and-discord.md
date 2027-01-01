@@ -41,9 +41,10 @@ All go through Pathfinder (`api-partner.spotify.com/pathfinder/v2/query`). Hashe
 - **Sidebar.** A Spotify section, once signed in: All Spotify Playlists (`/spotify`), then each playlist.
 - **A playlist** (`/spotify/playlist/:id`) is an ordinary playlist page, as `MainViewModel.openSpotifyPage` makes it.
   - Spotify's rows go up at once, marked as still matching.
-  - Six at a time, each is matched to YouTube Music (`SpotifyImporter.matchTrack`): the `TrackMatcher` best of a Songs search for "title artist", else the first hit.
+  - Two at a time, started at least half a second apart, each is matched to YouTube Music (`SpotifyImporter.matchTrack`): the `TrackMatcher` best of a Songs search for "title artist", else the first hit.
   - A row that finds nothing stays listed, dimmed, and can't be played; the queue skips it.
   - Rows are kept per account and playlist for the session. Matching pauses while the page is closed.
+  - A search that fails leaves its song unchecked, not missing. After a 403 or 429 no more searches go out until the user resumes, which looks up only the unchecked songs.
 - **Import to YouTube Music** makes a private playlist of the matched songs (InnerTube `playlist/create`, as `YtMusicRepository.createPlaylist`). It asks once before writing to the account, and only appears when signed in to YouTube Music.
 - **Canvas** plays behind the Lyrics panel, dimmed, muted and looping, and pauses with the music. It isn't looked up at all with reduced motion, on Save-Data or cellular connections, or with the Canvas setting off (Extension page → Spotify).
 - **`app/src/data/match/trackMatcher.ts`** is a port of `TrackMatcher.kt`, tested with the cases from `SourcesTest.kt`. The addons phase will use it too.
