@@ -711,9 +711,17 @@ useKaraoke.subscribe((state, before) => {
   stopKaraoke?.();
   stopKaraoke = null;
   if (!state.on) return;
-  void import('@/playback/karaoke/session').then(({ startKaraoke }) => {
-    if (useKaraoke.getState().on && !stopKaraoke) stopKaraoke = startKaraoke();
-  });
+  void import('@/playback/karaoke/session')
+    .then(({ startKaraoke }) => {
+      if (useKaraoke.getState().on && !stopKaraoke) stopKaraoke = startKaraoke();
+    })
+    .catch((error: unknown) => {
+      // GRIFFIN: say so in the panel, rather than leave the error to nobody
+      trackLog.w(`karaoke couldn't start: ${String(error)}`, karaokeSong);
+      if (!useKaraoke.getState().on || stopKaraoke) return;
+      useKaraoke.setState({ status: 'failed' });
+      stopKaraoke = () => useKaraoke.setState({ status: 'off' });
+    });
 });
 
 /** syncAutomix held the mix back until something plays. */

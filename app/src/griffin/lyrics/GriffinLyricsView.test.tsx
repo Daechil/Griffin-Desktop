@@ -55,6 +55,15 @@ vi.mock('@/desktop', () => ({
   desktop: mockDesktop,
 }));
 
+// Karaoke's session runs its model in a worker, which happy-dom has none of.
+const karaoke = vi.hoisted(() => ({ started: 0 }));
+vi.mock('@/playback/karaoke/session', () => ({
+  startKaraoke: () => {
+    karaoke.started++;
+    return () => {};
+  },
+}));
+
 vi.mock('@/lib/usePageTint', () => ({
   useIsDarkTheme: () => true,
 }));
@@ -698,7 +707,9 @@ describe('GriffinLyricsView & Option B Hybrid Switch', () => {
       automix: true,
       crossfadeSec: 0,
     });
+    karaoke.started = 0;
     useKaraoke.setState({ on: true, status: 'failed', singable: 'karaoke-1' });
+    await vi.waitFor(() => expect(karaoke.started).toBe(1));
 
     await act(async () => {
       root.render(
