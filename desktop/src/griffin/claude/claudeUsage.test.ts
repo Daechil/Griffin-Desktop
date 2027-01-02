@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -398,6 +398,37 @@ describe('ClaudeUsageTracker (port of DesktopClaudeUsageTest.kt)', () => {
     expect(afterNew.estimatedUsd).toBeCloseTo(2.7, 9);
     expect(afterNew.inputTokens).toBe(400_000);
     expect(afterNew.outputTokens).toBe(200_000);
+  });
+
+  it('writes Sonnet down under the name beta.10 and older price, so the month costs the same in one of those', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'griffin-sonnet-back-'));
+    dirs.push(dir);
+    const filePath = join(dir, 'usage.json');
+    const month = '2027-01';
+    const written = () => (JSON.parse(readFileSync(filePath, 'utf8')) as { usage: { inputByModel: Record<string, number>; outputByModel: Record<string, number> } }).usage;
+
+    // What beta.11 to beta.18 left, beside older tallies: put right as it is read.
+    writeFileSync(filePath, JSON.stringify({
+      version: 3,
+      monthlyLimitUsd: 5.0,
+      usage: {
+        month,
+        inputByModel: { 'claude-sonnet-5-5': 100_000, 'claude-sonnet-5-6': 200_000, 'claude-sonnet-5-6:cache_read:batch': 1_000_000, 'claude-haiku-5-5': 10 },
+        outputByModel: { 'claude-sonnet-5-6': 50_000 },
+        previousMonthUsd: 1.5,
+      },
+    }));
+    const tracker = new ClaudeUsageTracker({ filePath, monthProvider: () => month });
+    expect(tracker.snapshot().estimatedUsd).toBeCloseTo(1.150001, 9);
+    expect(written().inputByModel).toEqual({ 'claude-sonnet-5-5': 300_000, 'claude-sonnet-5-5:cache_read:batch': 1_000_000, 'claude-haiku-5-5': 10 });
+    expect(written().outputByModel).toEqual({ 'claude-sonnet-5-5': 50_000 });
+
+    tracker.record(CLAUDE_SONNET, 100_000, 50_000); // +$0.70
+    expect(written().inputByModel['claude-sonnet-5-5']).toBe(400_000);
+    expect(JSON.stringify(written())).not.toContain('claude-sonnet-5-6');
+    const again = new ClaudeUsageTracker({ filePath, monthProvider: () => month }).snapshot();
+    expect(again.estimatedUsd).toBeCloseTo(1.850001, 9);
+    expect(again.previousMonthUsd).toBe(1.5);
   });
 
   it('computes daily Gemini RPD date key at America/Los_Angeles PT midnight across PST and PDT (P2-01)', () => {

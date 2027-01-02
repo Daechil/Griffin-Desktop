@@ -68,7 +68,7 @@ vi.mock('@/playback/automix', () => ({
   },
 }));
 
-const { clearUnplayablePrefetch, connectPlayer, convertVersion, isCrossfading, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
+const { clearUnplayablePrefetch, connectPlayer, convertVersion, getPlayhead, isCrossfading, karaokeRoute, partyPlayer, prefetchRestoredTrack, restoreLastPlayback, setPartyHooks, setRemoteHooks, setStopAfterTrack, syncPartyMixing, usePlayer } = await import('./player');
 const { useVersionSwitch } = await import('@/playback/versionSwitch');
 
 const track = (videoId: string, over: Partial<Track> = {}): Track => ({
@@ -1264,6 +1264,59 @@ it('skips repeated prefetchRestoredTrack after UnplayableError, but allows Play,
   const pRaceRetry = prefetchRestoredTrack();
   (await loading('raceRestored')).answer();
   await pRaceRetry;
+});
+
+describe('a song to go on with that could not be loaded', () => {
+  const restored = async (videoId: string) => {
+    queryClient.setQueryData(extensionQueryKey, { info: { version: '1.0', capabilities: ['yt'] } });
+    restoreLastPlayback({ track: track(videoId), positionSec: 42, source, replace: true });
+    const buffering = prefetchRestoredTrack();
+    const load = await loading(videoId);
+    return { buffering, load };
+  };
+
+  it('still shows where it was left, and Play goes on from there', async () => {
+    const { buffering, load } = await restored('restoreFails1');
+    load.fail(new Error('offline'));
+    await buffering;
+    expect(getPlayhead()).toEqual({ sec: 42, paused: true });
+    usePlayer.getState().togglePlay();
+    expect((await loading('restoreFails1')).options).toMatchObject({ startSec: 42 });
+  });
+
+  it('can still be moved along, and starts from there', async () => {
+    const { buffering, load } = await restored('restoreFails2');
+    load.fail(new Error('offline'));
+    await buffering;
+    usePlayer.getState().seek(60);
+    expect(getPlayhead()).toEqual({ sec: 60, paused: true });
+    usePlayer.getState().togglePlay();
+    expect((await loading('restoreFails2')).options).toMatchObject({ startSec: 60 });
+  });
+
+  it('keeps the place when Play was pressed meanwhile, and when Play fails again', async () => {
+    const { buffering, load } = await restored('restoreFails3');
+    usePlayer.getState().togglePlay();
+    expect(getPlayhead()?.sec).toBe(42);
+    load.fail(new Error('offline'));
+    await buffering;
+    expect(usePlayer.getState().status).toBe('error');
+    expect(getPlayhead()?.sec).toBe(42);
+
+    usePlayer.getState().togglePlay();
+    (await loading('restoreFails3')).fail();
+    await settle();
+    expect(usePlayer.getState().status).toBe('error');
+    expect(getPlayhead()?.sec).toBe(42);
+
+    usePlayer.getState().togglePlay();
+    const last = await loading('restoreFails3');
+    expect(last.options).toMatchObject({ startSec: 42 });
+    last.answer();
+    await settle();
+    Object.defineProperty(last.audio, 'currentTime', { value: 43, writable: true, configurable: true });
+    expect(getPlayhead()?.sec).toBe(43);
+  });
 });
 
 it('C: surfaces error state when Play was pressed during an in-flight prefetch that fails, unless superseded or moved to another song', async () => {

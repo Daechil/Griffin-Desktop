@@ -353,6 +353,10 @@ export class ClaudeUsageTracker {
     this.gemini = emptyGeminiUsage(this.monthProvider(), this.dayProvider());
     this.loadFromDisk();
     this.rolloverIfNeeded();
+    // What beta.11 to beta.18 wrote, put right without waiting for the next request.
+    if ([this.usage.inputByModel, this.usage.outputByModel].some((tally) => Object.keys(tally).some((m) => baseModel(m) === CLAUDE_SONNET))) {
+      this.persist();
+    }
   }
 
   record(model: string, inputTokens: number, outputTokens: number): void {
@@ -705,7 +709,11 @@ export class ClaudeUsageTracker {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const payload: UsageStoreFile = {
         version: 3,
-        usage: this.usage,
+        usage: {
+          ...this.usage,
+          inputByModel: underOlderSonnet(this.usage.inputByModel),
+          outputByModel: underOlderSonnet(this.usage.outputByModel),
+        },
         monthlyLimitUsd: this.monthlyLimitUsd,
         geminiFreeTier: this.geminiFreeTier,
         gemini: this.gemini,
@@ -718,6 +726,19 @@ export class ClaudeUsageTracker {
       // Ignore disk errors so runtime usage tracking never throws.
     }
   }
+}
+
+/**
+ * Sonnet 5.6 is written down as 5.5, which costs exactly the same: beta.10 and older price a name
+ * they don't know as Haiku, and would show less than was spent after going back to one of them.
+ */
+function underOlderSonnet(tally: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [model, count] of Object.entries(tally)) {
+    const kept = baseModel(model) === CLAUDE_SONNET ? model.replace(CLAUDE_SONNET, CLAUDE_SONNET_LEGACY) : model;
+    out[kept] = (out[kept] ?? 0) + count;
+  }
+  return out;
 }
 
 function safeNonNegInt(v: unknown): number {

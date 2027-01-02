@@ -292,6 +292,8 @@ export function getPlayhead(): { sec: number; paused: boolean } | null {
     const sec = graph.dj.mixPlayhead(nowPlaying.videoId);
     if (sec !== null) return { sec, paused: false };
   }
+  // GRIFFIN: shown but not loaded (yet, or it failed): its own place, not that of a deck without it.
+  if (nowPlaying && restoredPositionSec !== null) return { sec: restoredPositionSec, paused: true };
   if (front?.engine.isExclusiveActive() && (!prefetching || prefetching.startPlay)) {
     return { sec: front.engine.currentTimeSec(), paused: front.engine.isPaused() };
   }
@@ -299,7 +301,6 @@ export function getPlayhead(): { sec: number; paused: boolean } | null {
   if (audio && (!prefetching || prefetching.startPlay)) {
     return { sec: Math.max(0, audio.currentTime - useKaraoke.getState().latencySec), paused: audio.paused };
   }
-  if (nowPlaying && restoredPositionSec !== null) return { sec: restoredPositionSec, paused: true };
   return null;
 }
 
@@ -1362,7 +1363,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const front = decks?.[active] ?? null;
     const audio = front?.audio ?? null;
     const { nowPlaying } = get();
-    if (!audio || !front || (prefetching && nowPlaying && prefetching.videoId === nowPlaying.videoId)) {
+    // GRIFFIN: a song that failed to load is moved like one still to be loaded: Play starts it from there.
+    if (!audio || !front || restoredPositionSec !== null || (prefetching && nowPlaying && prefetching.videoId === nowPlaying.videoId)) {
       if (!nowPlaying) return;
       const limit = nowPlaying.durationSec > 0 ? nowPlaying.durationSec : seconds;
       const clamped = Math.max(0, Math.min(seconds, limit));
@@ -1634,7 +1636,12 @@ function phoneQueueKept(): boolean {
 function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean): boolean {
   if (!tracks.length) return true;
   const { queue, index } = usePlayer.getState();
-  const entries = tracks.map((t) => asEntry(t, 'user', source));
+  // GRIFFIN: a row put here again from the queue still stands for the video Music Only swapped, or AutoPlay picks that.
+  const aliases = new Map(queue.filter((e) => e.aliasVideoIds).map((e) => [e.track.videoId, e.aliasVideoIds]));
+  const entries = tracks.map((t) => {
+    const aliasVideoIds = aliases.get(t.videoId);
+    return { ...asEntry(t, 'user', source), ...(aliasVideoIds && { aliasVideoIds }) };
+  });
   if (index < 0) {
     // GRIFFIN: a phone with nothing on plays them, as any other song picked here.
     if (remoteHooks?.playTracks(tracks, 0)) return true;
@@ -1730,6 +1737,7 @@ async function startAt(
   } catch (error) {
     if (token !== loadToken || (error instanceof Error && error.name === 'SupersededError')) return;
     const message = error instanceof Error ? error.message : String(error);
+    if (startSec > 0) restoredPositionSec = startSec; // GRIFFIN: for the next try, and the time shown until then
     usePlayer.setState({ status: 'error', error: message });
     // A track the player reached on its own that can't play is skipped, as on the phone.
     if (auto && planNext(true)) {

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/data/music/types';
-import type { QueueTier } from '@/playback/queue/timeline';
+import { extendStation, stationTracks } from '@/playback/queue/builder';
+import type { QueueEntry, QueueTier } from '@/playback/queue/timeline';
 import { metaOf, usePlayer } from '@/state/player';
 
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
@@ -98,6 +99,30 @@ describe('Prefer Music Only', () => {
         matchAs: { title: 'Song', artists: cut.artists },
       });
     });
+  });
+
+  it('put next from Up Next, the song still stands for the video it was, so AutoPlay does not bring that back', () => {
+    const row = (entryId: string, videoId: string, aliasVideoIds?: string[]): QueueEntry => ({
+      entryId, track: track({ videoId }), tier: 'context', source: null, ...(aliasVideoIds && { aliasVideoIds }),
+    });
+    usePlayer.setState({
+      queue: [row('a', 'front'), row('b', 'other'), row('c', 'song-cut', ['its-video'])],
+      index: 0,
+      status: 'paused',
+      autoplay: false,
+      preferMusicOnly: false,
+    });
+    // As the menu of the row in Up Next does it.
+    const { track: moved, source } = usePlayer.getState().queue[2]!;
+    expect(usePlayer.getState().playNext([moved], source)).toBe(true);
+    usePlayer.getState().removeAt(3);
+
+    const { queue } = usePlayer.getState();
+    expect(queue.map((e) => e.track.videoId)).toEqual(['front', 'song-cut', 'other']);
+    expect(queue[1]!.aliasVideoIds).toEqual(['its-video']);
+    const radio = [track({ videoId: 'its-video', title: 'Song (Official Video)' }), track({ videoId: 'new-song' })];
+    const added = extendStation(stationTracks(queue), radio.map((t) => ({ track: t, isVideo: false })), 5, false);
+    expect(added.map((t) => t.videoId)).toEqual(['new-song']);
   });
 
   it('leaves the length unknown rather than match the song by the video’s', async () => {

@@ -152,10 +152,10 @@ function loadSettings(): GriffinTranslationSettingsData {
     if (!raw) return DEFAULT_GRIFFIN_LYRICS_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Record<keyof GriffinTranslationSettingsData, unknown>>;
     const sanitized = sanitize(parsed);
-    // Persist migrated legacy model IDs and repaired free-tier Neon settings cleanly on load.
+    // Persist migrated legacy Gemini IDs, repaired free-tier Neon settings and Sonnet's kept name on load.
     if (
       parsed.geminiModel === GEMINI_LEGACY_25_FLASH ||
-      parsed.claudeModel === CLAUDE_SONNET_LEGACY ||
+      parsed.claudeModel === CLAUDE_SONNET ||
       (parsed.geminiModel === GEMINI_4_NEON && sanitized.geminiModel !== GEMINI_4_NEON)
     ) {
       persistSettings(sanitized);
@@ -166,10 +166,15 @@ function loadSettings(): GriffinTranslationSettingsData {
   }
 }
 
+/**
+ * Sonnet is kept under its older id, which [sanitizeClaudeModelSetting] reads as today's: beta.10
+ * and older know no other and would take it for Haiku when someone goes back to one of them.
+ */
 function persistSettings(data: GriffinTranslationSettingsData): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    const claudeModel = data.claudeModel === CLAUDE_SONNET ? CLAUDE_SONNET_LEGACY : data.claudeModel;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...data, claudeModel }));
   } catch {
     // Ignore storage quota or restricted-mode errors.
   }
