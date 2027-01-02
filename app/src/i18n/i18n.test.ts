@@ -103,6 +103,11 @@ describe('app i18n dictionaries and runtime locale', () => {
     expect(resolveTargetLanguage('')).toBe('ko');
   });
 
+  it('calls a party by its host as the phone does', () => {
+    expect(tFor('ko', 'party.hostParty', { name: 'Daechil' })).toBe('Daechil의 방');
+    expect(tFor('en', 'party.hostParty', { name: 'Daechil' })).toBe('Daechil’s party');
+  });
+
   it('interpolates placeholders cleanly with tFor', () => {
     expect(tFor('ko', 'player.videoQualityLabel', { value: '1080p' })).toBe('동영상 화질: 1080p');
     expect(tFor('en', 'player.videoQualityLabel', { value: '1080p' })).toBe('Video quality: 1080p');

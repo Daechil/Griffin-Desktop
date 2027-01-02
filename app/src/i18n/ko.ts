@@ -1120,7 +1120,7 @@ export const ko: Record<I18nKey, string> = {
   'party.serverPlaceholder': 'Griffin 기본 서버',
   'party.serverFooter': '비워 두면 Griffin 서버(griffin-music.party)를 써요. 방에 들어오는 사람 모두 같은 서버를 사용해요.',
   'party.lookingUp': '방 정보를 찾는 중…',
-  'party.hostParty': '{name}님의 함께 듣기 방',
+  'party.hostParty': '{name}의 방',
   'party.genericParty': '함께 듣기 방',
   'party.listeningOf': ' · {max}명 중 {count}명 듣는 중',
   'party.full': '방 정원이 가득 찼어요',
