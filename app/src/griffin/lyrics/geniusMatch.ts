@@ -6,7 +6,9 @@ import { foldLatin, normalize, sharesArtist } from '@/data/match/trackMatcher';
  * have to settle it: the title and the artist both, where either used to do.
  *
  * Upstream's rule alone would lose the songs Genius files under a name in
- * another script ("아이유" and "IU"), so those pass on exactly the same title.
+ * another script ("아이유" and "IU"). Those are told by the artist's English
+ * name; where no name can be compared, only exactly the same title in the
+ * song's own script will do. The phone goes by the same rule.
  */
 
 const BRACKETED = /[([（【「『]([^)\]）】」』]*)[)\]）】」』]/g;
@@ -21,14 +23,26 @@ function keyOf(text: string): string {
 }
 
 const SCRIPTS = [/\p{Script=Latin}/u, /\p{Script=Hangul}/u, /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u, /\p{Script=Cyrillic}/u];
-/** The scripts a name is written in, by index; any other one counts as the same. */
-const scriptsOf = (name: string) => new Set((name.match(/\p{L}/gu) ?? []).map((c) => SCRIPTS.findIndex((script) => script.test(c))));
+/** "(Ft. JAY-Z)": a guest is no spelling of the artist's own name. */
+const GUEST_CREDIT = /[([]\s*(?:ft|feat|featuring|with)\b[^)\]]*[)\]]/gi;
+/** The scripts a credit is written in, its guests aside, by index; any other one counts as the same. */
+const scriptsOf = (name: string) => new Set((name.replace(GUEST_CREDIT, ' ').match(/\p{L}/gu) ?? []).map((c) => SCRIPTS.findIndex((script) => script.test(c))));
 
 /** No letter of one could be a letter of the other: "아이유" and "IU", but not "아이유 (IU)" and "Adele". */
 function cannotCompare(a: string, b: string): boolean {
   const [left, right] = [scriptsOf(a), scriptsOf(b)];
   return left.size > 0 && right.size > 0 && ![...left].some((script) => right.has(script));
 }
+
+/** Whether an artist has no Latin letter to compare Genius's names with, so that the English name is worth asking for. */
+export const needsEnglishName = (artist: string): boolean => cannotCompare(artist, 'a');
+
+const MIN_TELLING_LETTERS = 3;
+/**
+ * Whether a title says which song it is without its artist: in a script of its own and not just a word
+ * or two, as "밤편지" and "打上花火" but not "안녕", or "Lemon", which anyone may have sung.
+ */
+const tellsItself = (title: string) => (title.match(/(?!\p{Script=Latin})\p{L}/gu) ?? []).length >= MIN_TELLING_LETTERS;
 
 function titleFit(asked: string, found: string): 'same' | 'part' | null {
   const whole = keyOf(found);
@@ -41,8 +55,11 @@ function titleFit(asked: string, found: string): 'same' | 'part' | null {
   return wanted.some(isPart) ? 'part' : null;
 }
 
-/** How well a page's names fit the song's, or null when it is another song. */
-export function geniusScore(asked: { title: string; artist: string }, found: { title: string; artist: string }): number | null {
+/**
+ * How well a page's names fit the song's, or null when it is another song.
+ * [asked.english] is the artist's name in English, where it is known.
+ */
+export function geniusScore(asked: { title: string; artist: string; english?: string | null }, found: { title: string; artist: string }): number | null {
   const channel = asked.artist.replace(/VEVO$/i, '').trim();
   // "Doja Cat - Woman" names its artist itself, whoever uploaded it.
   const [, head, tail] = ARTIST_DASH.exec(asked.title) ?? [];
@@ -52,6 +69,7 @@ export function geniusScore(asked: { title: string; artist: string }, found: { t
   const score = title === 'same' ? 50 : 25;
   if (!channel && !isNamed) return score;
   // Worth more than the exact title: a page by this artist comes before one whose artist can't be told.
-  if (isNamed || sharesArtist(channel, found.artist)) return score + (keyOf(channel) === keyOf(found.artist) ? 40 : 30);
-  return title === 'same' && cannotCompare(channel, found.artist) ? score : null;
+  const names = [channel, asked.english?.trim()].filter((name): name is string => !!name);
+  if (isNamed || names.some((name) => sharesArtist(name, found.artist))) return score + (keyOf(channel) === keyOf(found.artist) ? 40 : 30);
+  return title === 'same' && tellsItself(found.title) && names.every((name) => cannotCompare(name, found.artist)) ? score : null;
 }

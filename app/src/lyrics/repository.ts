@@ -8,7 +8,7 @@ import { writeLrc } from './lrc';
 import { writeTtml } from './ttml';
 import { desktop } from '@/desktop';
 // GRIFFIN: multilingual OriginalNames fallback when localized/CJK lyrics lookup misses
-import { forCrossCatalogue } from '@/griffin/originalNames';
+import { englishWorthTrying, forCrossCatalogue, fromYouTubeMusicInEnglish } from '@/griffin/originalNames';
 import { useDownloads } from '@/playback/downloadedStore';
 import { betterOf, heldToLength, isRight, judged } from '@/griffin/lyrics/lyricsFit'; // GRIFFIN: words timed to another cut
 import { vouchedIsrc } from '@/griffin/lyrics/providerMatch'; // GRIFFIN
@@ -166,7 +166,12 @@ export async function lookupLyrics(
   }
   if (!sequence.length) return null;
 
-  const runPass = async (title: string, artist: string): Promise<LyricsResult | null> => {
+  // GRIFFIN: [englishArtist] is for the track's own names alone: another one's artist can be the original's, not this video's
+  const englishName = async () =>
+    englishWorthTrying(track.videoId, track.title, track.artist)
+      ? ((await fromYouTubeMusicInEnglish(track.videoId, track.title, track.artist))?.artist ?? null)
+      : null;
+  const runPass = async (title: string, artist: string, englishArtist?: () => Promise<string | null>): Promise<LyricsResult | null> => {
     const query: providers.LyricsQuery = {
       videoId: track.videoId,
       title: forLyricsSearch(title),
@@ -223,7 +228,7 @@ export async function lookupLyrics(
         case 'lrclib':
           return providers.lrclib(query);
         case 'genius':
-          return providers.genius(query);
+          return providers.genius(query, englishArtist); // GRIFFIN
       }
     };
 
@@ -265,7 +270,7 @@ export async function lookupLyrics(
     return foundWinner ?? lineSynced ?? plain ?? doubtful; // GRIFFIN
   };
 
-  let winner = (await track.throughSong?.((song) => lookupLyrics(song, { only, ignoreLocal: true, onSource }))) ?? (await runPass(track.title, track.artist)); // GRIFFIN: the video's paired song first
+  let winner = (await track.throughSong?.((song) => lookupLyrics(song, { only, ignoreLocal: true, onSource }))) ?? (await runPass(track.title, track.artist, englishName)); // GRIFFIN: the video's paired song first
   // GRIFFIN: on a full miss, retry with resolved English/original names (free tiers only, never blocks on Tier 3)
   if (!isRight(winner) && !only) { // GRIFFIN: or only doubtful words
     await forCrossCatalogue({

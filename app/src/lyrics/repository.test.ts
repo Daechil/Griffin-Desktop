@@ -6,7 +6,12 @@ import { forgetLyrics, lookupLyrics } from './repository';
 import { useLyricsSettings } from './settings';
 
 vi.mock('./http', () => ({ lyricsGet: async () => null }));
+const geniusAsked = vi.hoisted(() => [] as { title: string; artist: string; english: string | null }[]);
 vi.mock('./providers', () => ({
+  genius: async (query: { title: string; artist: string }, englishArtist?: () => Promise<string | null>) => {
+    geniusAsked.push({ title: query.title, artist: query.artist, english: (await englishArtist?.()) ?? null });
+    return null;
+  },
   lrclib: async (query: { title: string }) =>
     query.title === '밤편지' ? null : { lines: [line(1000, 'line timed')], ttml: '<tt/>' },
   // QQ's stand-in for an instrumental: "this song has no lyrics, please enjoy".
@@ -54,6 +59,32 @@ describe('lookupLyrics', () => {
       useLyricsSettings.setState({ order: ['lrclib'], disabled: [], preferSyllables: false });
       const track = { videoId: 'BzYnNdJhZQw', title: '밤편지', artist: '아이유(IU)', durationMs: 253_000, album: null };
       expect((await lookupLyrics(track))?.source).toBe('lrclib');
+    } finally {
+      resetOriginalNamesForTest();
+    }
+  });
+
+  // GRIFFIN: 米津玄師's "Lemon" and N.E.R.D. & Rihanna's are told apart by it
+  it("gives Genius the video's own artist in English, and only with the video's own names", async () => {
+    forgetLyrics();
+    localStorage.clear();
+    resetOriginalNamesForTest();
+    geniusAsked.length = 0;
+    configureOriginalNames({
+      transport: {
+        fetchYouTubeEnglish: vi.fn().mockResolvedValue({ title: 'Lemon', artist: 'Kenshi Yonezu' }),
+        searchAppleMusic: vi.fn().mockResolvedValue([]),
+        searchYouTubeMusic: vi.fn().mockResolvedValue([]),
+        currentLanguage: () => 'ko-KR',
+      },
+    });
+    try {
+      useLyricsSettings.setState({ order: ['genius'], disabled: [], preferSyllables: false });
+      await lookupLyrics({ videoId: 'SX_ViT4Ra7k', title: 'Lemon', artist: '米津玄師', durationMs: 255_000, album: null });
+      expect(geniusAsked).toEqual([
+        { title: 'Lemon', artist: '米津玄師', english: 'Kenshi Yonezu' },
+        { title: 'Lemon', artist: 'Kenshi Yonezu', english: null },
+      ]);
     } finally {
       resetOriginalNamesForTest();
     }

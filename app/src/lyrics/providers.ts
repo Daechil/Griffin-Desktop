@@ -3,7 +3,7 @@ import { decodeEntities, parseEnhancedLrc, parseLrc, parseProvider, parseTtml, p
 import { findLyricsBrowseId, plainYoutubeLyrics, timedYoutubeLyrics } from './youtube';
 import { lyricsGet, urlWith } from './http';
 import * as match from '@/griffin/lyrics/providerMatch'; // GRIFFIN: search hits held to the song
-import { geniusScore } from '@/griffin/lyrics/geniusMatch'; // GRIFFIN
+import { geniusScore, needsEnglishName } from '@/griffin/lyrics/geniusMatch'; // GRIFFIN
 
 /**
  * Every provider, ported from shared/…/data/lyrics/<Name>.kt. Each takes the
@@ -444,9 +444,11 @@ export function parseGeniusHtml(html: string): LyricLine[] {
   return out;
 }
 
-export async function genius(q: LyricsQuery): Promise<Parsed | null> {
+// GRIFFIN: [englishArtist] is asked only for an artist with no Latin letter to compare Genius's names with
+export async function genius(q: LyricsQuery, englishArtist?: () => Promise<string | null>): Promise<Parsed | null> {
   const title = geniusClean(q.title);
   const artist = geniusClean(q.artist);
+  const english = englishArtist && needsEnglishName(artist) ? await englishArtist() : null; // GRIFFIN
   const bare = title.replace(/\s*[([].*?[)\]]/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
   const attempts = [...new Set([`${artist} ${title}`.trim(), `${artist} ${bare}`.trim(), bare || title])];
   for (const query of attempts) {
@@ -457,7 +459,7 @@ export async function genius(q: LyricsQuery): Promise<Parsed | null> {
     const scored = hits
       .map((hit) => {
         // GRIFFIN: upstream #2727, the title and the artist both, not either
-        let score = geniusScore({ title, artist }, { title: String(hit.title ?? ''), artist: String(hit.artist_names ?? '') });
+        let score = geniusScore({ title, artist, english }, { title: String(hit.title ?? ''), artist: String(hit.artist_names ?? '') });
         if (score === null) return null;
         const path = String(hit.path ?? '');
         if (/translation/i.test(path) && !/translation/i.test(title)) score -= 30;
