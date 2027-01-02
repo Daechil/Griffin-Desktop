@@ -71,6 +71,7 @@ import { useKeyboardShortcuts } from '@/shell/useKeyboardShortcuts';
 import { GUIDE_KEY } from './firstRun';
 import { GuideHost } from './GuideHost';
 import { adoptFirstRun, resetGuideForTests, useGuide } from './guideStore';
+import { resetTipsForTests, useLyricsTip } from './tips';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -193,6 +194,36 @@ describe('a guide window closed from the keyboard', () => {
     expect(document.querySelector(shown)!.contains(document.activeElement)).toBe(true);
     await key('Escape');
     expect(document.activeElement).toBe(button('여는 버튼'));
+  });
+
+  // As LyricsPanel has it: the tip sits among the lyrics buttons, and goes as its own button is pressed.
+  function LyricsButtons() {
+    const { tip } = useLyricsTip({ furigana: false, full: false });
+    return (
+      <div>
+        {tip}
+        <button>발음</button>
+        <button>번역</button>
+      </div>
+    );
+  }
+  it.each([
+    ['Escape', false],
+    ['Escape', true],
+    ['닫기', false],
+    ['닫기', true],
+  ])('leaves it on the lyrics buttons once the tip that opened the choice of AI is gone (%s, StrictMode %s)', async (how, strict) => {
+    resetTipsForTests();
+    await start({ ...over, closedTips: ['lyrics_translate', 'lyrics_reading'], aiSkipped: true }, <LyricsButtons />, strict);
+    button('AI 고르기')!.focus();
+    await click('AI 고르기');
+    expect(button('AI 고르기')).toBeUndefined();
+    const chooser = document.querySelector<HTMLElement>('[data-ai-chooser]')!;
+    expect(chooser.contains(document.activeElement)).toBe(true);
+    if (how === 'Escape') await key('Escape');
+    else await click('닫기', chooser);
+    expect(document.querySelector('[data-ai-chooser]')).toBeNull();
+    expect(document.activeElement).toBe(button('발음'));
   });
 
   it('puts it back inside the guide the key guide was opened from', async () => {

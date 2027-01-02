@@ -1745,6 +1745,7 @@ async function startAt(
   } catch (error) {
     if (token !== loadToken || (error instanceof Error && error.name === 'SupersededError')) return;
     const message = error instanceof Error ? error.message : String(error);
+    loadingPlace = null; // GRIFFIN
     if (startSec > 0) restoredPositionSec = startSec; // GRIFFIN: for the next try, and the time shown until then
     usePlayer.setState({ status: 'error', error: message });
     // A track the player reached on its own that can't play is skipped, as on the phone.

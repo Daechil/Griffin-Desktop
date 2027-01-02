@@ -1347,6 +1347,18 @@ describe('a song to go on with that could not be loaded', () => {
     expect(getPlayhead()?.sec).toBe(0);
   });
 
+  it('goes back to its start on Previous once the next try has failed too', async () => {
+    void connectPlayer.load([track('before7'), track('restoreFails7')], 1, 42, true, source);
+    (await loading('restoreFails7')).fail(new Error('offline'));
+    await settle();
+    expect(usePlayer.getState().status).toBe('error');
+    expect(getPlayhead()?.sec).toBe(42);
+    usePlayer.getState().previous();
+    await settle();
+    expect(playing()).toBe('restoreFails7');
+    expect(getPlayhead()).toEqual({ sec: 0, paused: true });
+  });
+
   it('can be left for the song before it while it loads', async () => {
     void connectPlayer.load([track('before6'), track('restoreFails6')], 1, 42, true, source);
     const load = await loading('restoreFails6');

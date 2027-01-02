@@ -120,7 +120,10 @@ export function Tip({ id, title, text, when = true, inFullScreen = false, action
           <button
             type="button"
             className={`${button} bg-key-bg text-white`}
-            onClick={() => {
+            onClick={(e) => {
+              // This button goes with the tip: a window it opens gives the keyboard back to the one beside the tip.
+              const beside = e.currentTarget.closest('aside')?.nextElementSibling;
+              if (beside instanceof HTMLElement) beside.focus({ preventScroll: true });
               closeTip(id);
               action.run();
             }}
