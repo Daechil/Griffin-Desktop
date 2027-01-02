@@ -11,6 +11,12 @@ import { adoptFirstRun, resetGuideForTests, useGuide } from './guideStore';
 import { useAiKeys } from './aiKeys';
 import { resetTipsForTests, showTipsAgain, Tip, useLyricsTip } from './tips';
 
+const keys = vi.hoisted(() => ({ status: async (): Promise<unknown> => null }));
+vi.mock('@/desktop', async (original) => ({
+  ...(await original<typeof import('@/desktop')>()),
+  desktop: { griffinClaude: { getDualStatus: () => keys.status() } },
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
@@ -30,6 +36,10 @@ const tips = (...ids: TipId[]) => ids.map((id) => <Tip key={id} id={id} text={id
 
 beforeEach(() => {
   localStorage.clear();
+  keys.status = async () => {
+    const { claude, gemini } = useAiKeys.getState();
+    return { claude: { hasKey: claude }, gemini: { hasKey: gemini } };
+  };
   listener();
   useUpdateDialog.setState({ open: false });
   useGriffinLossless.setState({ snapshot: null });
@@ -227,9 +237,9 @@ describe('the lyrics buttons’ tips', () => {
   it.each([
     ['offer an AI again', 'without any key', { claude: false, gemini: false }, ['lyrics_ai']],
     ['leave AI alone', 'with a key', { claude: false, gemini: true }, []],
-  ])('%s when asked for once more %s', async (_, __, keys, expected) => {
+  ])('%s when asked for once more %s', async (_, __, saved, expected) => {
     listener(TIP_IDS);
-    useAiKeys.setState(keys);
+    useAiKeys.setState(saved);
     await act(async () => showTipsAgain());
     act(() => {
       useGuide.getState().closeTip('lyrics_translate');
@@ -237,5 +247,20 @@ describe('the lyrics buttons’ tips', () => {
     });
     render(<Lyrics />);
     expect(shown()).toEqual(expected);
+  });
+
+  it('do not take a failed look at the keys for having none', async () => {
+    listener(TIP_IDS);
+    useAiKeys.setState({ claude: false, gemini: false });
+    keys.status = async () => {
+      throw new Error('no answer');
+    };
+    await act(async () => showTipsAgain());
+    expect(useGuide.getState().aiSkipped).toBe(false);
+    expect(closedTips()).toEqual([]);
+
+    keys.status = async () => ({ claude: { hasKey: false }, gemini: { hasKey: false } });
+    await act(async () => showTipsAgain());
+    expect(useGuide.getState().aiSkipped).toBe(true);
   });
 });

@@ -41,7 +41,7 @@ export async function showTipsAgain(): Promise<void> {
   useTips.setState({ seen: [], active: null });
   useGuide.getState().resetTips();
   // Nothing may have asked yet this session which keys there are.
-  await refreshAiKeys();
+  if (!(await refreshAiKeys())) return;
   const { claude, gemini } = useAiKeys.getState();
   if (!claude && !gemini) useGuide.getState().withoutKey();
 }

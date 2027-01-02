@@ -7,16 +7,18 @@ import { useGuide } from './guideStore';
 /** Whether each AI has a key saved. Only that: a key itself never comes back from secure storage. */
 export const useAiKeys = create<Record<AiProviderId, boolean>>()(() => ({ claude: false, gemini: false }));
 
-export async function refreshAiKeys(): Promise<void> {
+/** False when it could not be told which keys there are; the last answer stands then. */
+export async function refreshAiKeys(): Promise<boolean> {
   const api = desktop?.griffinClaude;
-  if (!api) return;
+  if (!api) return true;
   try {
     const status = api.getDualStatus
       ? await api.getDualStatus()
       : { claude: await api.getStatus('claude'), gemini: await api.getStatus('gemini') };
     useAiKeys.setState({ claude: status.claude.hasKey, gemini: status.gemini.hasKey });
+    return true;
   } catch {
-    // The last answer stands.
+    return false;
   }
 }
 

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -97,14 +97,15 @@ function Shell({ extra }: { extra?: React.ReactNode }) {
 
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
-async function start(record: object | null = { state: 'pending', closedTips: [], aiAsked: false, aiSkipped: false }, extra?: React.ReactNode) {
+async function start(record: object | null = { state: 'pending', closedTips: [], aiAsked: false, aiSkipped: false }, extra?: React.ReactNode, strict = false) {
   if (record) localStorage.setItem(GUIDE_KEY, JSON.stringify(record));
   resetGuideForTests();
-  act(() => root.render(
+  const app = (
     <MemoryRouter initialEntries={['/home']}>
       <Shell extra={extra} />
-    </MemoryRouter>,
-  ));
+    </MemoryRouter>
+  );
+  act(() => root.render(strict ? <StrictMode>{app}</StrictMode> : app));
   act(() => adoptFirstRun());
   await settle();
 }
@@ -178,6 +179,19 @@ describe('a guide window closed from the keyboard', () => {
     expect(document.querySelector(shown)!.contains(document.activeElement)).toBe(true);
     await key('Escape');
     expect(document.querySelector(shown)).toBeNull();
+    expect(document.activeElement).toBe(button('여는 버튼'));
+  });
+
+  // As `pnpm dev` draws the app: each effect is taken down once and set up again as a window opens.
+  it.each<[string, string, () => void]>([
+    ['the key guide', '[data-key-guide]', () => useGuide.getState().openKeyGuide('claude')],
+    ['the choice of AI', '[data-ai-chooser]', () => useGuide.getState().setChooser(true)],
+  ])('keeps the keyboard in %s under StrictMode, and gives it back once closed', async (_, shown, open) => {
+    await start(over, opener(open), true);
+    button('여는 버튼')!.focus();
+    await click('여는 버튼');
+    expect(document.querySelector(shown)!.contains(document.activeElement)).toBe(true);
+    await key('Escape');
     expect(document.activeElement).toBe(button('여는 버튼'));
   });
 

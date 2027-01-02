@@ -47,12 +47,13 @@ export function GuideWindow({
 
   // Back to where the keyboard was: asked while drawing, as a button with autoFocus has it before any effect runs.
   const [before] = useState(() => document.activeElement as HTMLElement | null);
-  useEffect(
-    () => () => {
-      if (before?.isConnected) before.focus({ preventScroll: true });
-    },
-    [before],
-  );
+  useEffect(() => {
+    const shown = card.current;
+    return () => {
+      // Still on the page: only StrictMode's trial run in development, and the window keeps the keyboard.
+      if (!shown?.isConnected && before?.isConnected) before.focus({ preventScroll: true });
+    };
+  }, [before]);
 
   return createPortal(
     <div
