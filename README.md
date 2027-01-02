@@ -25,7 +25,7 @@
 
 ---
 
-## 주요 기능 (v3.0.0-beta.1)
+## 주요 기능 (v3.0.0)
 
 - **처음 사용 안내 8쪽 & 도움말**: 처음 실행하면 짧은 안내가 한 번 나오고, 모든 쪽에서 건너뛸 수 있어요. 자세한 내용은 [아래](#처음-사용-안내와-도움말)에 있어요.
 - **BitChord-PC Electron 기반 & 독립 환경**: Electron 45 + React 19 기반으로 재구축했으며, 독립 앱 ID(`kr.daechil.griffin.desktop`) · `%APPDATA%\Griffin` · `Music/Griffin`을 사용해 원본 BitChord-PC와 충돌 없이 함께 설치·실행할 수 있어요.
@@ -42,7 +42,8 @@
 
 > [!NOTE]
 > - v2.x에서 v3.x로 전환할 때 기존 설정·로그인·캐시는 자동 이전되지 않아요. 설치 후 다시 로그인해 주세요.
-> - 현재 베타 빌드는 미서명 상태이므로 Windows SmartScreen 경고가 뜰 수 있어요(**추가 정보 › 실행**). 모든 릴리스에는 `SHA256SUMS`와 GitHub build provenance attestation이 함께 제공돼요.
+> - v2.x 무설치판(portable)은 자동으로 바뀌지 않아요. 릴리스의 설치 파일(`Griffin-<버전>-windows-x64-setup.exe`)을 받아 설치해 주세요.
+> - 현재 릴리스는 미서명 상태이므로 Windows SmartScreen 경고가 뜰 수 있어요(**추가 정보 › 실행**). 모든 릴리스에는 `SHA256SUMS`와 GitHub build provenance attestation이 함께 제공돼요.
 
 ---
 
