@@ -1317,6 +1317,44 @@ describe('a song to go on with that could not be loaded', () => {
     Object.defineProperty(last.audio, 'currentTime', { value: 43, writable: true, configurable: true });
     expect(getPlayhead()?.sec).toBe(43);
   });
+
+  it('shows the place it goes on from while the next try loads, not 0:00', async () => {
+    const { buffering, load } = await restored('restoreFails4');
+    load.fail(new Error('offline'));
+    await buffering;
+    usePlayer.getState().togglePlay();
+    const retry = await loading('restoreFails4');
+    expect(usePlayer.getState().status).toBe('loading');
+    expect(getPlayhead()?.sec).toBe(42);
+
+    // Once it is loaded, its element's own.
+    retry.answer();
+    await settle();
+    Object.defineProperty(retry.audio, 'currentTime', { value: 50, writable: true, configurable: true });
+    expect(getPlayhead()?.sec).toBe(50);
+  });
+
+  it('leaves its place behind when another song is started while it loads', async () => {
+    const { buffering, load } = await restored('restoreFails5');
+    load.fail(new Error('offline'));
+    await buffering;
+    usePlayer.getState().togglePlay();
+    const retry = await loading('restoreFails5');
+    Object.defineProperty(retry.audio, 'currentTime', { value: 0, writable: true, configurable: true });
+    usePlayer.getState().playTracks([track('restoreFails5b')], 0, source);
+    await loading('restoreFails5b');
+    expect(usePlayer.getState().status).toBe('loading');
+    expect(getPlayhead()?.sec).toBe(0);
+  });
+
+  it('can be left for the song before it while it loads', async () => {
+    void connectPlayer.load([track('before6'), track('restoreFails6')], 1, 42, true, source);
+    const load = await loading('restoreFails6');
+    Object.defineProperty(load.audio, 'currentTime', { value: 0, writable: true, configurable: true });
+    usePlayer.getState().previous();
+    await loading('before6');
+    expect(playing()).toBe('before6');
+  });
 });
 
 it('C: surfaces error state when Play was pressed during an in-flight prefetch that fails, unless superseded or moved to another song', async () => {

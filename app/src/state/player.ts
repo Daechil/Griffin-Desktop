@@ -221,6 +221,9 @@ let active = 0;
 let restoredPositionSec: number | null = null;
 /** GRIFFIN: where the song being loaded is to start. */
 let loadingFromSec = 0;
+/** GRIFFIN: the place a song is being loaded from, shown until it is there: its deck is still empty, or at the last song's. */
+let loadingPlace: { token: number; sec: number } | null = null;
+const loadingPlaceSec = (): number | null => (loadingPlace?.token === loadToken ? loadingPlace.sec : null);
 /** True while the active track was restored on startup (device cache or YouTube sync) rather than freshly started. */
 let restoredTrackActive = false;
 
@@ -294,6 +297,8 @@ export function getPlayhead(): { sec: number; paused: boolean } | null {
   }
   // GRIFFIN: shown but not loaded (yet, or it failed): its own place, not that of a deck without it.
   if (nowPlaying && restoredPositionSec !== null) return { sec: restoredPositionSec, paused: true };
+  const loadingSec = loadingPlaceSec();
+  if (nowPlaying && loadingSec !== null) return { sec: loadingSec, paused: audio?.paused ?? true };
   if (front?.engine.isExclusiveActive() && (!prefetching || prefetching.startPlay)) {
     return { sec: front.engine.currentTimeSec(), paused: front.engine.isPaused() };
   }
@@ -1291,7 +1296,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const r = remote();
     if (r) return r.previous();
     const { index, queue, repeat } = get();
-    const sec = getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0;
+    // GRIFFIN: a song still loading has nothing to go back to the start of.
+    const sec = loadingPlaceSec() !== null ? 0 : (getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0);
     if (sec > BACK_RESTARTS_AFTER_SEC) return get().seek(0);
     if (index > 0) void startAt(index - 1);
     else if (repeat === 'all' && queue.length > 1) void startAt(queue.length - 1);
@@ -1693,6 +1699,7 @@ async function startAt(
 
   const initialTrack = entry.track;
   const initialAliases = entry.aliasVideoIds;
+  if (startSec > 0) loadingPlace = { token, sec: startSec }; // GRIFFIN
   usePlayer.setState((s) => ({
     index: at,
     nowPlaying: preserveDisplay && s.nowPlaying ? s.nowPlaying : hintOf(initialTrack, initialAliases),
@@ -1722,6 +1729,7 @@ async function startAt(
     applyVolumes();
     const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, meta: metaOf(entry.track), inParty: inParty() });
     if (token !== loadToken) return;
+    loadingPlace = null; // GRIFFIN
     applyTrack(track, entry.track);
     if (deck.engine.isExclusiveActive()) usePlayer.setState({ status: autoplay ? 'playing' : 'paused' });
     else if (!autoplay) usePlayer.setState({ status: 'paused' });
