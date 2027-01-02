@@ -31,6 +31,7 @@ import { getExclusiveFallbackReason } from '@/playback/exclusiveTransport';
 import { toast } from '@/state/toast';
 // GRIFFIN: i18n
 import { t as i18nT } from '@/i18n';
+import { loadFailureText } from '@/griffin/loadFailure';
 import { equalPowerCrossfade } from '@/playback/equalPowerFade';
 import { hasLocalDownload, updateDownloadedDuration } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
@@ -1699,7 +1700,7 @@ async function startAt(
 
   const initialTrack = entry.track;
   const initialAliases = entry.aliasVideoIds;
-  if (startSec > 0) loadingPlace = { token, sec: startSec }; // GRIFFIN
+  loadingPlace = { token, sec: startSec }; // GRIFFIN
   usePlayer.setState((s) => ({
     index: at,
     nowPlaying: preserveDisplay && s.nowPlaying ? s.nowPlaying : hintOf(initialTrack, initialAliases),
@@ -1746,8 +1747,12 @@ async function startAt(
     if (token !== loadToken || (error instanceof Error && error.name === 'SupersededError')) return;
     const message = error instanceof Error ? error.message : String(error);
     loadingPlace = null; // GRIFFIN
-    if (startSec > 0) restoredPositionSec = startSec; // GRIFFIN: for the next try, and the time shown until then
-    usePlayer.setState({ status: 'error', error: message });
+    restoredPositionSec = startSec; // GRIFFIN: for the next try, and the time shown until then
+    usePlayer.setState({ status: 'error', error: loadFailureText(error) });
+    // GRIFFIN: a load that failed early left the last song playing on this deck, under this one's name.
+    const front = decks?.[active];
+    front?.audio.pause();
+    void front?.engine.stop().catch(() => {});
     // A track the player reached on its own that can't play is skipped, as on the phone.
     if (auto && planNext(true)) {
       trackLog.w(`skipping: ${message}`, entry.track.videoId);
@@ -1799,6 +1804,8 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
     return;
   }
   if (plan.kind === 'repeat-one') {
+    // GRIFFIN: a song that failed to load has nothing on its deck to repeat.
+    if (usePlayer.getState().status === 'error') return startAt(usePlayer.getState().index, { autoplay });
     restoredTrackActive = false;
     const front = decks?.[active];
     const audio = front?.audio;
@@ -3207,8 +3214,7 @@ export async function prefetchRestoredTrack(): Promise<void> {
       !isSuperseded &&
       usePlayer.getState().nowPlaying?.videoId === entry.track.videoId
     ) {
-      const message = error instanceof Error ? error.message : String(error);
-      usePlayer.setState({ status: 'error', error: message });
+      usePlayer.setState({ status: 'error', error: loadFailureText(error) });
     }
     if (session === prefetchSession && error instanceof Error && error.name === 'UnplayableError') {
       unplayablePrefetch = entry.track.videoId;

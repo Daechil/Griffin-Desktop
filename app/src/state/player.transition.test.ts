@@ -17,7 +17,7 @@ const engines = vi.hoisted(() => [] as { audio: HTMLAudioElement; promotePrefetc
 /** Every load waits here for the test to answer it. */
 const loads = vi.hoisted(() => [] as { videoId: string; options: { prefetch?: boolean; allowExclusive?: boolean; preferAddonWaitMs?: number }; audio: HTMLAudioElement; done: Deferred<LoadedTrack> }[]);
 const stopped = vi.hoisted(() => [] as HTMLAudioElement[]);
-const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {} } }));
+const automix = vi.hoisted(() => ({ host: null as null | AutomixHost, dj: { mixing: false, loopMixing: false, cancel: () => {}, stop: () => {}, start: () => {}, forceHandoff: () => false } }));
 const radio = vi.hoisted(() => ({ answer: null as null | Deferred<{ candidates: Candidate[]; seedIsVideo: boolean }>, calls: 0 }));
 const fetchAudioVersion = vi.hoisted(() => vi.fn());
 const otherVersionOf = vi.hoisted(() => vi.fn());
@@ -1366,6 +1366,87 @@ describe('a song to go on with that could not be loaded', () => {
     usePlayer.getState().previous();
     await loading('before6');
     expect(playing()).toBe('before6');
+  });
+});
+
+describe('a next song that could not be loaded while the last one played', () => {
+  const failNext = async (error: Error) => {
+    const audio = await playList('kept', 'unloaded', 'after');
+    usePlayer.getState().next();
+    const load = await loading('unloaded');
+    stopped.length = 0;
+    load.fail(error);
+    await settle();
+    expect(usePlayer.getState().status).toBe('error');
+    return audio;
+  };
+
+  it('ends the last song’s sound, and shows its own start', async () => {
+    const audio = await failNext(new Error('TypeError: Failed to fetch'));
+    expect(playing()).toBe('unloaded');
+    expect(stopped).toContain(audio);
+    expect(getPlayhead()).toEqual({ sec: 0, paused: true });
+  });
+
+  it('is left for the song before it on Previous, shown and heard', async () => {
+    await failNext(new Error('TypeError: Failed to fetch'));
+    usePlayer.getState().previous();
+    const before = await loading('kept');
+    before.answer();
+    await settle();
+    expect(playing()).toBe('kept');
+    expect(usePlayer.getState().nowPlaying?.videoId).toBe('kept');
+    expect(usePlayer.getState().error).toBeNull();
+  });
+
+  it('starts from its own beginning on Play, not from where the last song was', async () => {
+    await failNext(new Error('TypeError: Failed to fetch'));
+    usePlayer.getState().togglePlay();
+    expect((await loading('unloaded')).options).toMatchObject({ startSec: 0 });
+  });
+
+  it('can be left for the song before it while it still loads', async () => {
+    await playList('kept', 'unloaded');
+    usePlayer.getState().next();
+    await loading('unloaded');
+    expect(getPlayhead()?.sec).toBe(0);
+    usePlayer.getState().previous();
+    await loading('kept');
+    expect(playing()).toBe('kept');
+  });
+
+  it('says in the listener’s language that there is no connection', async () => {
+    const before = getLocale();
+    try {
+      setLocale('ko');
+      await failNext(new Error('TypeError: Failed to fetch'));
+      expect(usePlayer.getState().error).toBe('인터넷에 연결하지 못했어요. 연결을 확인하고 다시 재생해 주세요');
+      setLocale('en');
+      await failNext(new TypeError('Failed to fetch'));
+      expect(usePlayer.getState().error).toBe('Couldn’t connect to the internet. Check your connection and play it again');
+    } finally {
+      setLocale(before);
+    }
+  });
+
+  it('is tried again, not played from an empty deck, when Repeat One was turned on meanwhile', async () => {
+    const audio = await playList('kept', 'unloaded');
+    audio.dispatchEvent(new Event('ended'));
+    const load = await loading('unloaded');
+    usePlayer.setState({ repeat: 'one' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      load.fail(new Error('TypeError: Failed to fetch'));
+      await vi.advanceTimersByTimeAsync(1501);
+    } finally {
+      vi.useRealTimers();
+    }
+    await loading('unloaded');
+  });
+
+  it('still says why YouTube won’t play it', async () => {
+    await failNext(Object.assign(new Error('This video is private'), { name: 'UnplayableError' }));
+    expect(usePlayer.getState().error).toBe('This video is private');
   });
 });
 
